@@ -121,7 +121,7 @@ def test_reset_legendary_resource_noops_for_non_legendary_creatures():
 
 def test_set_legendary_resource_embeds_value():
     js = scripts.set_legendary_resource("Actor.dragon123", 2)
-    assert "system.resources.legact.value': 2" in js
+    assert "system.resources.legact.spent': Math.clamp(max - 2, 0, max)" in js
 
 
 def test_find_actors_needing_portraits_checks_both_flags():
@@ -173,3 +173,29 @@ def test_get_initiative_order_reads_combat_turns():
     js = scripts.get_initiative_order()
     assert "game.combat" in js
     assert "t.token?.id" in js
+
+
+def test_attack_damage_keeps_each_type_separate_and_doubles_dice_on_a_crit():
+    js = scripts.resolve_item_attack("Actor.x", "Sword", "t1")
+    assert "damageTotal / damageTypes.length" not in js  # an even split mis-hit resistances
+    assert "isCritical: isCrit" in js
+    assert "!attackRoll.isFumble" in js
+
+
+def test_item_save_reads_the_computed_dc_and_rolls_the_targets_own_save():
+    js = scripts.resolve_item_save("Actor.x", "Breath", ["t1"], ["t1"])
+    assert "activity.save.ability[0]" not in js  # it is a Set, so [0] was undefined
+    assert "[...activity.save.ability][0]" in js
+    assert "activity.save.dc.value" in js
+    assert "targetActor.rollSavingThrow({ability}" in js
+
+
+def test_environmental_save_maps_a_full_ability_name_to_the_dnd5e_key():
+    js = scripts.resolve_environmental_save("Dexterity", 12, "2d6", True, ["t1"], ["t1"])
+    assert 'const ability = "dexterity".slice(0, 3);' in js
+
+
+def test_contested_check_uses_the_systems_rolls():
+    js = scripts.contested_check("Actor.a", "Actor.b")
+    assert "Math.random" not in js
+    assert "rollSkill({skill: 'ath'}" in js and "rollAbilityCheck({ability}" in js

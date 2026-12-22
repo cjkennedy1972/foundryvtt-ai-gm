@@ -833,9 +833,9 @@ def generate_campaign_prompt(user_input: str, active_modules: dict = None, level
             "jb2a_patreon":          "JB2A Assets (patreon) — extended animation pack; wider spell/weapon coverage",
             "sequencer":             "Sequencer — animation sequencing engine; pairs with autoanimations; always active when autoanimations is installed",
             # ── Combat & Mechanics ────────────────────────────────────────────
-            "midi-qol":              "Midi QOL — REQUIRED: add `spells` array (with `save`, `save_dc`, `damage`, `aoe`) to caster NPCs; add `critical_threshold` and `concentration_caster` to spellcasters",
+            "midi-qol":              "Midi QOL — REQUIRED: add `spells` array (with `save`, `save_dc`, `damage`, `aoe`) to caster NPCs",
             "dae":                   "Dynamic Active Effects — add `active_effects` array to NPCs for persistent buffs/debuffs/auras",
-            "times-up":              "Times Up — active effects expire by time/round; pair with dae `active_effects` durations",
+            "times-up":              "Times Up — active effects expire by time/round",
             "combat-tracker-dock":   "Carousel Combat Tracker — rich combat UI; initiative ties broken by Dex modifier automatically",
             "ready-set-go":          "Ready Set Go — readied action support; no extra fields needed",
             "simbuls-creature-aide": "Simbul's Creature Aid — auto-links NPC damage resistances to system traits; ensure `damage_resistances`, `damage_immunities`, `damage_vulnerabilities` are set",
@@ -866,7 +866,7 @@ def generate_campaign_prompt(user_input: str, active_modules: dict = None, level
             "fxmaster":              "FX Master — particle FX and weather particles; pairs with scenes having dramatic atmosphere",
             # ── Token & NPC Behavior ──────────────────────────────────────────
             "bossbar":               "Bossbar — dramatic on-screen health bar. Add `boss:true` ONLY to a climactic villain or elite solo enemy (act finale / named boss); never mooks or groups. The AI GM spotlights it during its fight.",
-            "patrol":                "Patrol — add `npc_type:'guard'` and `patrol_route` (list of waypoint names) to guard/sentinel NPCs",
+            "patrol":                "Patrol — add `npc_type:'guard'` to guard/sentinel NPCs so they walk around outside combat",
             "token-notes":           "Token Notes — REQUIRED: add `gm_token_note` to every NPC with secret info, plot hooks, or hidden motivations",
             "token-mold":            "Token Mold — randomises tokens from name/HP pools; no extra fields needed",
             "token-attacher":        "Token Attacher — attach objects/lights to tokens; no extra fields needed",

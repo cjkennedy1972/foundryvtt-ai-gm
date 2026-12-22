@@ -123,12 +123,9 @@ def test_npc_hooks_prototype_token_flags():
 def test_npc_hooks_patrol_only_for_guards():
     npc = _full_npc()
     npc["npc_type"] = "guard"
-    npc["patrol_route"] = [[1, 1], [2, 2]]
     ctx = NpcContext(npc=npc, mods=ALL_MODS, flags={}, system={"attributes": {}})
     run_npc_hooks(ctx)
-    assert ctx.prototype_token["flags"]["patrol"] == {
-        "active": True, "speed": 1, "pause": 3000, "route": [[1, 1], [2, 2]],
-    }
+    assert ctx.prototype_token["flags"]["patrol"] == {"enablePatrol": True}
     # merchant-only flags must not appear on a guard
     assert "item-piles" not in ctx.flags
 
@@ -189,27 +186,18 @@ def test_npc_hooks_vision_5e_writes_into_existing_attributes():
     ctx = NpcContext(npc=_full_npc(), mods=ALL_MODS, flags={}, system=system)
     run_npc_hooks(ctx)
     assert ctx.system["attributes"]["senses"] == {
-        "darkvision": 60, "blindsight": 10, "tremorsense": 0, "truesight": 0, "units": "ft",
+        "ranges": {"darkvision": 60, "blindsight": 10, "tremorsense": 0, "truesight": 0}, "units": "ft",
     }
     assert ctx.system["attributes"]["hp"] == {"value": 10}  # untouched
 
 
-def test_npc_hooks_dae_effects_with_times_up_duration():
-    # times-up isn't a registered module (see dae.py's docstring) — it's only
-    # ever checked as a raw key in ctx.mods, so it must be added explicitly.
-    mods_with_times_up = {**ALL_MODS, "times-up": {"title": "times-up", "version": "1.0"}}
-    ctx = NpcContext(npc=_full_npc(), mods=mods_with_times_up, flags={}, system={"attributes": {}})
+def test_npc_hooks_dae_effects_keep_their_duration_without_times_up():
+    # Foundry v14 expires effects itself, so the duration must not wait for times-up.
+    ctx = NpcContext(npc=_full_npc(), mods=ALL_MODS, flags={}, system={"attributes": {}})
     run_npc_hooks(ctx)
     assert len(ctx.effects) == 1
     assert ctx.effects[0]["name"] == "Blessed"
     assert ctx.effects[0]["duration"] == {"rounds": 3}
-
-
-def test_npc_hooks_dae_effects_without_times_up_no_duration():
-    # ALL_MODS never contains times-up (it's not in MODULE_REGISTRY at all).
-    ctx = NpcContext(npc=_full_npc(), mods=ALL_MODS, flags={}, system={"attributes": {}})
-    run_npc_hooks(ctx)
-    assert "duration" not in ctx.effects[0]
 
 
 def test_npc_hooks_empty_mods_produce_no_addon_flags():

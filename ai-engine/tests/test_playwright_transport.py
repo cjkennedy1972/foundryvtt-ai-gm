@@ -7,6 +7,7 @@ import asyncio
 
 import pytest
 
+from fake_join import JoinResponse
 from foundry.client import FoundryClient
 from foundry.playwright_transport import PlaywrightTransport
 
@@ -358,6 +359,9 @@ class _FakePW:
 
             async def click(self, *a):
                 pass
+
+            def expect_response(self, *a, **k):
+                return JoinResponse()
 
             async def query_selector(self, *a):
                 return None  # no user dropdown: the typed user-name field is used

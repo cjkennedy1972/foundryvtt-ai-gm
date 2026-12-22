@@ -366,7 +366,8 @@ class CombatLoop:
         features = []
 
         if self._has_midi_qol:
-            features.append("• MIDI QOL: Attacks auto-resolve. Specify targets and damage type.")
+            features.append("• MIDI QOL: a player's attack from their sheet may already have applied its damage. "
+                            "Check the target's current HP before applying damage for a reported roll.")
 
         if self._has_dae:
             features.append("• DAE: Active effects auto-apply/remove. Buffs and conditions tracked.")

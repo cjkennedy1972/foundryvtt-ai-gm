@@ -88,7 +88,7 @@ def test_passing_does_not_decrement_the_resource():
     loop = _loop(f, llm_actions=[{"type": "narrate", "text": "The dragon watches, biding its time."}])
     asyncio.run(loop._maybe_legendary_actions({"id": "tok1", "name": "Beringar"}))
     loop.llm.generate.assert_awaited_once()
-    set_calls = [c for c in f.execute_js.await_args_list if "legact.value': 2" in c.args[0]]
+    set_calls = [c for c in f.execute_js.await_args_list if "legact.spent': Math.clamp(max - 2" in c.args[0]]
     assert not set_calls  # narrate-only = pass, resource untouched
 
 
@@ -96,7 +96,7 @@ def test_acting_decrements_the_resource():
     f = _foundry(legact_value=3)
     loop = _loop(f)
     asyncio.run(loop._maybe_legendary_actions({"id": "tok1", "name": "Beringar"}))
-    set_calls = [c for c in f.execute_js.await_args_list if "legact.value': 2" in c.args[0]]
+    set_calls = [c for c in f.execute_js.await_args_list if "legact.spent': Math.clamp(max - 2" in c.args[0]]
     assert set_calls  # 3 -> 2 after spending one
 
 

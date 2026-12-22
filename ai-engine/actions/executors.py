@@ -1337,7 +1337,7 @@ async def execute_use_save_item(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{result.get('ability', '').title()}** saving throw (DC {result.get('dc')}) "
+            f"**{(result.get('ability') or '').title()}** saving throw (DC {result.get('dc')}) "
             f"against {item_name}! (Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )

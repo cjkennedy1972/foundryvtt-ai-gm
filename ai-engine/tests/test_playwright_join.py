@@ -2,14 +2,16 @@ import asyncio
 
 import pytest
 
+from fake_join import JoinResponse
 from foundry.playwright_transport import PlaywrightTransport
 
 
 class _JoinPage:
     """Just the calls _join makes. `options` maps the dropdown's user name to its value."""
 
-    def __init__(self, options=None):
+    def __init__(self, options=None, status=200):
         self.options = options
+        self.status = status
         self.calls = []
 
     async def wait_for_selector(self, selector, **k):
@@ -31,6 +33,9 @@ class _JoinPage:
 
     async def click(self, selector):
         self.calls.append(("click", selector))
+
+    def expect_response(self, predicate, **k):
+        return JoinResponse(self.status)
 
 
 def _join(page, username="Chris", password="pw"):
@@ -65,3 +70,9 @@ def test_falls_back_to_the_typed_user_name_on_older_builds():
 
     assert ("fill", "input[name=username]", "Chris") in page.calls
     assert not any(c[0] == "select" for c in page.calls)
+
+
+def test_a_rejected_password_fails_at_once_and_says_what_to_check():
+    with pytest.raises(RuntimeError, match="refused the login for 'Chris'.*FOUNDRY_PASSWORD") as err:
+        _join(_JoinPage(options={"Chris": "u-chris"}, status=401), password="wrong-secret")
+    assert "wrong-secret" not in str(err.value)

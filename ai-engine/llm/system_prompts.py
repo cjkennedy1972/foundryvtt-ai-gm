@@ -309,18 +309,15 @@ def _get_module_guidance(active_modules: List[str]) -> str:
     """
     module_guidance = {
         "midi-qol": """
-**Midi QOL** - Automated combat mechanics and roll resolution
-- NPC field: `attack_bonus` (int, e.g., +3) for auto-apply attack rolls
-- NPC field: `combat_type: "automated"` to enable auto-resolve
-- NPCs with attack_bonus will auto-roll attacks in combat with DAM calculation
-- Use for monsters with clear attack sequences (goblins, bandits, etc.)
-- Encounters: Set `midi_qol: {use_midi_rolls: true}` for auto-damage application
-- DO NOT use for creatures with complex conditional attacks
+**Midi QOL** - Automates attacks players make from their own sheets
+- NPC attacks do not go through it: use `attack_with_item` or `use_save_item`, which roll, check AC or saves, and apply damage
+- A player's sheet attack may already have applied its damage: check the target's current HP before applying damage for a reported roll
+- NPC field: `attack_bonus` (int, e.g., 3) adds to the NPC's weapon attacks
 """,
         "dae": """
 **Dynamic Active Effects (DAE)** - Automated buffs, debuffs, and conditions
 - NPC field: `active_effects` array with status effects (Bless, Bane, etc.)
-- Format: {name: "Bless", changes: [{key: "data.attributes.ac", mode: "add", value: 1}]}
+- Format: {name: "Bless", changes: [{key: "system.attributes.ac.bonus", type: "add", value: "1"}], duration: {value: 1, units: "minutes"}}
 - Common effects: Bless (+1d4 to attacks/saves), Bane (-1d4), Haste, Slow
 - DAE auto-applies/removes these as combat progresses
 - Use for casters, enhanced creatures, bosses with magical auras
@@ -385,7 +382,7 @@ def _get_module_guidance(active_modules: List[str]) -> str:
         "patrol": """
 **Patrol** - NPC patrol behaviors and waypoint routes
 - NPC field: `npc_type: "guard"` for patrol-enabled creatures
-- Guards and soldiers auto-patrol their assigned routes
+- Guards wander outside combat and stop when a fight starts
 - Encounters can use patrol mechanics for sneaking challenges
 - Useful for castle guards, dungeon sentries, perimeter patrols
 """,
@@ -499,7 +496,6 @@ def _get_module_guidance(active_modules: List[str]) -> str:
 
 **Encounters**: Enhance encounters with module configuration:
 - Set `difficulty` for combat-booster tracking
-- Set `midi_qol: {use_midi_rolls: true}` for auto-combat
 - Set `autoanimations` flags for visual effects
 
 **Loot**: Use appropriate module for loot distribution:
