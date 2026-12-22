@@ -562,7 +562,7 @@ def test_npc_context_lists_party_and_tokens_with_registry_personality():
     ll.foundry.get_scene_tokens = AsyncMock(return_value=[
         {"id": "t1", "name": "Goblin", "disposition": -1, "x": 100.5, "y": 200},
     ])
-    ll.foundry.get_scene_details = AsyncMock(return_value={"data": {"flags": {"ai-gm": {"atmosphere": "dusty"}}}})
+    ll.foundry.get_scene_details = AsyncMock(return_value={"data": {"flags": {"ai-gm": {"atmosphere": "dusty", "weather": "rain"}}}})
     ll._ambient_manager = MagicMock()
     ll._ambient_manager.get_atmosphere_description = MagicMock(return_value="Noon, clear")
     blocks = run(ll._get_npc_context("the Goblin"))
@@ -572,6 +572,7 @@ def test_npc_context_lists_party_and_tokens_with_registry_personality():
     assert "  Gruff and suspicious" in chars and "..." in chars
     texts = [b.text for b in blocks]
     assert "Scene mood: dusty" in texts
+    assert "Weather showing on this map: rain" in texts
     assert not any("Atmosphere:" in t for t in texts)          # authored mood suppresses the generic sim
 
 

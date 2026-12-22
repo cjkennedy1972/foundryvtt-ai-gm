@@ -13,6 +13,7 @@ from typing import Optional
 from foundry.client import FoundryClient
 from config import settings
 from immersion.cinema import CinemaDirector, reading_time
+from immersion.weather_fx import show_weather
 from tts import playback as tts_playback
 from utils.tasks import spawn
 
@@ -1510,9 +1511,9 @@ async def execute_tactical_analysis(
 
 
 async def execute_set_weather(
-    weather: str, app_state = None, source: Optional[str] = None
+    weather: str, foundry: FoundryClient = None, app_state = None, source: Optional[str] = None
 ) -> dict:
-    """Set weather and atmosphere."""
+    """Set weather and atmosphere, and show it on the map when FXMaster is active."""
     if not app_state or not hasattr(app_state, 'ambient_manager'):
         return {"type": "set_weather", "error": "Ambient manager not available"}
 
@@ -1520,8 +1521,9 @@ async def execute_set_weather(
     try:
         weather_type = WeatherType(weather.lower())
         result = app_state.ambient_manager.set_weather(weather_type)
-        logger.info(f"[Weather] Set to {weather}")
-        return {"type": "set_weather", "result": result}
+        shown = await show_weather(foundry, weather_type)
+        logger.info(f"[Weather] Set to {weather} (shown on map: {shown})")
+        return {"type": "set_weather", "result": result, "shown_on_map": shown}
     except ValueError:
         logger.error(f"[Weather] Invalid weather type: {weather}")
         return {"type": "set_weather", "error": f"Unknown weather type: {weather}"}

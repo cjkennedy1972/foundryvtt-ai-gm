@@ -463,7 +463,7 @@ Update vision range or lighting.
 ### Weather
 **POST** `/api/immersion/weather`
 
-Change scene weather (rain, storm, fog).
+Change scene weather (rain, thunderstorm, fog). `shown_on_map` in the response is true when FXMaster is active and displays it.
 
 ---
 
