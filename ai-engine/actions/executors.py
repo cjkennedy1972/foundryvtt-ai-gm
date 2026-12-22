@@ -942,7 +942,8 @@ async def execute_saving_throw(
         "advantage": advantage,
         "result": result,
     }
-    total = result.get("total") if isinstance(result, dict) else None
+    roll = result.get("data") if isinstance(result, dict) else None
+    total = roll.get("total") if isinstance(roll, dict) else None
     if isinstance(total, (int, float)) and total < dc:
         # What a bare save is for is unknown, so a legendary creature always resists it.
         spent = await foundry.spend_legendary_resistance(actor_uuid)

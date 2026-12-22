@@ -6,12 +6,15 @@ import asyncio
 import json
 import shutil
 import subprocess
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from actions import executors as ex
 from foundry import scripts
+from foundry.client import FoundryClient
+from foundry.playwright_transport import HANDLERS
 
 needs_node = pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 
@@ -90,9 +93,14 @@ def test_a_trap_with_no_damage_is_about_something_lasting():
 
 
 def _bare_save(total, used):
-    f = AsyncMock()
-    f.request_saving_throw.return_value = {"total": total}
-    f.spend_legendary_resistance.return_value = {"ok": True, "used": used, "name": "Lord Soth"}
+    """Runs the real client and the transport's own reply handlers; only the Foundry page is faked."""
+    page = AsyncMock()
+    page.evaluate.return_value = {"actorUuid": "Actor.s", "ability": "wis", "total": total}
+    f = FoundryClient()
+    f._pw = AsyncMock()
+    f._pw.send = lambda msg_type, **params: HANDLERS[msg_type](SimpleNamespace(_page=page), params)
+    f.spend_legendary_resistance = AsyncMock(return_value={"ok": True, "used": used, "name": "Lord Soth"})
+    f.chat_message = AsyncMock()
     with patch.object(ex, "_player_actor_name_strict", AsyncMock(return_value=None)):
         return asyncio.run(ex.execute_saving_throw("Actor.s", "wisdom", 15, foundry=f)), f
 
