@@ -11,8 +11,12 @@ Run:
     cd ai-engine && python -m pytest tests/test_llm_output_cap.py -v
 """
 
+import json
 import os
 import sys
+
+import httpx
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -28,6 +32,30 @@ def test_manager_uses_configured_cap():
     mgr = LLMManager()
     assert mgr._max_tokens == (settings.llm_max_output_tokens or 2048)
     assert mgr._max_tokens != 8192
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effort", ["", "none"])
+async def test_reasoning_effort_reaches_every_kind_of_turn_only_when_set(monkeypatch, effort):
+    sent = []
+
+    def reply(request):
+        sent.append(json.loads(request.content))
+        message = {"content": '{"actions": []}'}
+        if sent[-1].get("stream"):
+            return httpx.Response(200, text="data: " + json.dumps({"choices": [{"delta": message}]}) + "\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    monkeypatch.setattr(settings, "llm_reasoning_effort", effort)
+    monkeypatch.setattr(settings, "llm_min_call_interval", 0)
+    mgr = LLMManager()
+    mgr._http = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    await mgr.generate("hi")
+    await mgr.generate_text("hi")
+    async for _ in mgr.generate_stream("hi"):
+        pass
+    assert [p.get("reasoning_effort") for p in sent] == [effort or None] * 3
 
 
 if __name__ == "__main__":

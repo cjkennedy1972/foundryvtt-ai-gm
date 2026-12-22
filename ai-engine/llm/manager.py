@@ -94,6 +94,8 @@ class LLMManager:
         # (was 8192) collides with small model context windows — prompt+max_tokens
         # exceeds n_ctx and the server 400s — and inflates the history-trim margin.
         self._max_tokens = settings.llm_max_output_tokens or 2048
+        effort = settings.llm_reasoning_effort
+        self._reasoning = {"reasoning_effort": effort} if effort else {}
         # Total context budget — driven by config so it tracks the model's real
         # window instead of a hardcoded value that could silently overflow it.
         self._max_history_tokens = settings.max_context_tokens or 50000
@@ -495,6 +497,7 @@ class LLMManager:
                         "messages": _template_safe(attempt_messages),
                         "temperature": self._temperature,
                         "max_tokens": self._max_tokens,
+                        **self._reasoning,
                         "top_p": 0.9,
                         "response_format": {"type": "json_object"},
                     }
@@ -610,6 +613,7 @@ class LLMManager:
             "messages": _template_safe(messages),
             "temperature": self._temperature,
             "max_tokens": self._max_tokens,
+            **self._reasoning,
             "top_p": 0.9,
         }
         await self._before_llm_call(messages)
@@ -649,6 +653,7 @@ class LLMManager:
                 "messages": _template_safe(messages),
                 "temperature": self._temperature,
                 "max_tokens": self._max_tokens,
+                **self._reasoning,
                 "stream": True,
                 "response_format": {"type": "json_object"},
             }
