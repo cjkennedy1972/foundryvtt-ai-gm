@@ -275,6 +275,13 @@ describe('CampaignBuilder', () => {
     expect(screen.queryByText(/campaign build initiated/i)).not.toBeInTheDocument()
   })
 
+  it('shows only the error when a build failed', () => {
+    seed({ buildError: 'Wrong world', buildResult: { status: 'error', error: 'Wrong world' } })
+
+    expect(screen.getByText(/Wrong world/)).toBeInTheDocument()
+    expect(screen.queryByText(/campaign build initiated/i)).not.toBeInTheDocument()
+  })
+
   it('names the prompt the build was queued under', () => {
     seed({ buildResult: { prompt_id: 'p-42' } })
 
