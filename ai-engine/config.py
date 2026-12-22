@@ -90,6 +90,8 @@ class Settings(BaseSettings):
     # this long instead of the 30-minute campaign timeout.
     enrich_llm_timeout: int = Field(default=900, gt=0)
     thinking_param: str = "thinking=false"
+    # Sent as reasoning_effort with GM turns when set. "none" stops LocalAI models thinking before they answer.
+    llm_reasoning_effort: str = ""
     max_context_tokens: int = Field(default=50000, gt=0)
     comfyui_url: str = "http://127.0.0.1:18188"
     comfyui_timeout: int = 300
