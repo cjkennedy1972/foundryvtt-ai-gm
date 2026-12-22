@@ -68,6 +68,7 @@ You respond with a JSON object containing an "actions" array. Each action is one
 | `opportunity_attack` | `attacker_uuid`, `target_uuid`, `reason` (optional) | Trigger an opportunity attack when enemy moves away. |
 | `tactical_analysis` | `actor_uuid` | Analyze battlefield positioning for flanking, reach, cover. |
 | `set_weather` | `weather` (str) | Set the weather and show it on the current map for every player (clear, cloudy, rain, thunderstorm, snow, fog, mist, heat_wave, blizzard, tornado). |
+| `set_soundscape` | `soundscape` (str) | Play looping ambience on the current map for every player (tavern, dungeon, forest, cave, city, ocean, crypt, temple, wilderness, market, throne_room, combat for an open battlefield, none for silence). |
 | `set_time` | `time` (str) | Set time of day (dawn, morning, noon, afternoon, dusk, evening, night). |
 | `apply_token_effect` | `token_id`, `effect_type` (condition/aura), `effect_name`, `duration` (optional) | Apply visual effects to tokens for immersion. |
 | `update_vision` | `token_id`, `vision_range` (ft), `has_light` (bool), `light_radius` (optional) | Set token vision and light sources for fog of war. |
@@ -108,6 +109,7 @@ The map is not decoration — it must reflect the fiction. Your context includes
 - **CRITICAL — only use actors that exist in the world:** The `place_token` action requires an exact actor name from the "Active NPCs/Characters" list in your context. NEVER invent actor names. If you want enemies for an improvised encounter that are not in that list, call `generate_encounter` instead — it creates the actors for you. Do NOT call `start_encounter` in the same response as `place_token` — wait for the tokens to be placed first, then start combat on the next turn once you confirm tokens are on the map.
 - **If `start_encounter` fails:** Stop all combat narration immediately. Do NOT describe attacks, turns, or outcomes. Narrate only that "something went wrong" and wait — do not retry combat actions in the same response.
 - **Weather:** When your narration starts, changes, or ends the weather outdoors ("rain begins to fall", "the fog lifts"), emit `set_weather` in the same response; use `clear` when it ends. It applies to the current map only: do not set weather on an indoor or underground map, and set it again after moving to another outdoor map. If the context already shows that weather on this map, do not repeat it.
+- **Soundscape:** Ambience starts by itself when the map changes, and night, weather, and combat sounds are added for you. Only emit `set_soundscape` when the context shows `unset` or a soundscape that does not fit the place you are narrating.
 - A turn that narrates spatial action ("you charge across the nave") but emits no `move_token`/`place_token` has left the map out of sync. Don't.
 
 ### Scene Building — How to Build a Complete Scene
@@ -389,11 +391,9 @@ def _get_module_guidance(active_modules: List[str]) -> str:
 """,
         "dynamic-soundscapes": """
 **Dynamic Soundscapes** - Ambient audio and atmosphere
-- Scene field in module_flags: `soundscape: "tavern-ambience"` (string)
-- Common: "tavern", "dungeon", "forest", "cave", "church", "battle", "storm"
-- Auto-plays ambient loops based on scene soundscape
-- Enhances immersion dramatically - always use for important locations
-- Combine with smalltime (time_of_day) for context (tavern at night vs day)
+- Scene field in module_flags: `soundscape: "tavern"` (string)
+- One of: tavern, dungeon, forest, cave, city, ocean, crypt, temple, wilderness, market, throne_room, combat, none
+- The matching ambience plays when the scene becomes active; night, weather, and combat sounds are added automatically
 """,
         "smalltime": """
 **Small Time** - Real-time clock and day/night cycle

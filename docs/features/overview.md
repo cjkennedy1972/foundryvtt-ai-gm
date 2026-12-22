@@ -16,6 +16,12 @@ Social scenes (taverns, settlements, temples, courts, etc.) can receive an estab
 
 When the GM narrates a change in the weather outdoors, the `set_weather` action also plays the matching [FXMaster](https://foundryvtt.com/packages/fxmaster) effect on the current map for every player. The effect stays with that map until the weather clears. Without FXMaster, weather only shapes the narration.
 
+### Soundscapes
+
+With [Dynamic Soundscapes](https://foundryvtt.com/packages/dynamic-soundscapes) active, each map plays ambience for its kind of place (tavern, cave, forest, and so on) when it becomes the active map. The place comes from the campaign or the map's name, and the GM can change it with the `set_soundscape` action. Night, FXMaster weather, and combat add their own layers.
+
+All the sounds sit in one playlist, "AI GM Soundscapes", which the engine creates once and never overwrites. Replace or add sounds there in Foundry. Delete the playlist to get the original back.
+
 ### Player interaction
 
 - **`/npc` chat** — Players talk directly to NPCs; the NPC answers from its record, goals, and vault lore.

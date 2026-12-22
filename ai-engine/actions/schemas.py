@@ -211,6 +211,16 @@ class SetWeatherAction(BaseModel):
     model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
 
 
+class SetSoundscapeAction(BaseModel):
+    source: Optional[str] = Field(None)
+    """play the ambience for a kind of place on the current map."""
+
+    soundscape: str = Field(..., min_length=1, max_length=50,
+                            description="Kind of place (tavern, dungeon, forest, cave, etc), or none for silence")
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
+
+
 class SetTimeAction(BaseModel):
     source: Optional[str] = Field(None)
     """set time of day for atmosphere."""
@@ -724,6 +734,7 @@ ACTION_SCHEMAS: dict[str, type[BaseModel]] = {
     "opportunity_attack": OpportunityAttackAction,
     "tactical_analysis": TacticalAnalysisAction,
     "set_weather": SetWeatherAction,
+    "set_soundscape": SetSoundscapeAction,
     "set_time": SetTimeAction,
     "apply_token_effect": ApplyTokenEffectAction,
     "update_vision": UpdateVisionAction,

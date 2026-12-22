@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from foundry.client import FoundryClient
 from state.tracker import GameStateTracker
 from context.loader import CampaignLoader
+from immersion.soundscape import play_soundscape
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +175,8 @@ class SceneAwareness:
 
         if gen != self._scene_gen:
             return  # a newer scene change took over while this one loaded
+
+        await play_soundscape(self.foundry)
 
         # Notify chat listener to update NPC context and encounter briefs
         if self.campaign_loader:

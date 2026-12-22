@@ -13,6 +13,7 @@ from typing import Optional
 from foundry.client import FoundryClient
 from config import settings
 from immersion.cinema import CinemaDirector, reading_time
+from immersion.soundscape import NONE, PLACES, play_soundscape
 from immersion.weather_fx import show_weather
 from tts import playback as tts_playback
 from utils.tasks import spawn
@@ -1529,6 +1530,17 @@ async def execute_set_weather(
         return {"type": "set_weather", "error": f"Unknown weather type: {weather}"}
 
 
+async def execute_set_soundscape(
+    soundscape: str, foundry: FoundryClient = None, source: Optional[str] = None
+) -> dict:
+    """Play the ambience for a kind of place on the current map, and remember it for that map."""
+    place = soundscape.strip().lower().replace(" ", "_")
+    if place not in (*PLACES, NONE):
+        return {"type": "set_soundscape", "error": f"Unknown soundscape: {soundscape}. Use one of: "
+                                                   f"{', '.join((*PLACES, NONE))}"}
+    return {"type": "set_soundscape", "soundscape": place, "playing": await play_soundscape(foundry, place)}
+
+
 async def execute_set_time(
     time: str, app_state = None, source: Optional[str] = None
 ) -> dict:
@@ -2039,6 +2051,7 @@ async def execute_generate_map(
         if switch_to_scene:
             await asyncio.sleep(0.5)  # let Foundry finish creating the scene
             await foundry.set_active_scene(scene_name)
+            await play_soundscape(foundry)
 
         # Narrate the new location so players know where they are
         if narration and foundry:
@@ -2098,6 +2111,7 @@ ACTION_HANDLERS = {
     "opportunity_attack": execute_opportunity_attack,
     "tactical_analysis": execute_tactical_analysis,
     "set_weather": execute_set_weather,
+    "set_soundscape": execute_set_soundscape,
     "set_time": execute_set_time,
     "apply_token_effect": execute_apply_token_effect,
     "update_vision": execute_update_vision,
