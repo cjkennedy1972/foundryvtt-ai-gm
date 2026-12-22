@@ -177,6 +177,8 @@ class SceneAwareness:
             return  # a newer scene change took over while this one loaded
 
         await play_soundscape(self.foundry)
+        if gen != self._scene_gen:
+            return  # or while the ambience was set up
 
         # Notify chat listener to update NPC context and encounter briefs
         if self.campaign_loader:

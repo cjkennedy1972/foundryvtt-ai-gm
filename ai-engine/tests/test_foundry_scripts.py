@@ -1,9 +1,13 @@
 """Checks for foundry/scripts.py — named execute_js snippet builders (Phase 5)."""
 
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+import pytest
 
 from foundry import scripts
 
@@ -141,6 +145,21 @@ def test_teardown_by_flag_covers_all_collections():
     js = scripts.teardown_by_flag()
     for label in ["actors", "journal", "tables", "playlists", "scenes"]:
         assert f'"{label}"' in js
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_teardown_spares_the_users_maps_that_only_note_weather_or_ambience():
+    stub = """
+      const gone = [], col = (...docs) => Object.assign(docs, {documentClass: {deleteDocuments: async ids => gone.push(...ids)}});
+      const scene = (id, flags) => ({id, flags});
+      globalThis.game = {actors: col(), journal: col(), tables: col(), playlists: col(), scenes: col(
+        scene('plain', {}), scene('rainy', {'ai-gm': {weather: 'rain'}}), scene('dry', {'ai-gm': {weather: null}}),
+        scene('cave', {'ai-gm': {soundscape: 'cave', weather: 'fog'}}),
+        scene('generated', {'ai-gm': {atmosphere: 'damp', soundscape: 'cave'}}))};
+    """
+    js = f"{stub}(async () => {{ {scripts.teardown_by_flag()} }})().then(() => console.log(gone.join()))"
+    out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+    assert out.stdout.strip() == "generated", out.stderr
 
 
 def test_teardown_by_uuid_map_embeds_json_payload():

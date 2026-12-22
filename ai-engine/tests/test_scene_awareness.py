@@ -369,3 +369,15 @@ def test_failed_first_load_is_retried_on_next_change_event():
         f2.get_scene_details.assert_awaited()
 
     asyncio.run(run())
+
+
+def test_scene_change_overtaken_while_ambience_starts_leaves_the_newer_context(monkeypatch):
+    from scene import awareness as module
+    aw = make_awareness(loader=make_loader(encounter="brief"), llm=MagicMock())
+
+    async def overtaken(_foundry):
+        if aw._current_scene == "Cave":
+            await aw.on_scene_change("Tavern")
+    monkeypatch.setattr(module, "play_soundscape", overtaken)
+    asyncio.run(aw.on_scene_change("Cave"))
+    assert [c.args[0] for c in aw._llm_manager.set_current_scene.call_args_list] == ["Tavern"]

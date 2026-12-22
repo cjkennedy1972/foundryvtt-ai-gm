@@ -779,10 +779,14 @@ def teardown_by_flag() -> str:
     """Delete every document (actors/journal/tables/playlists/scenes) flagged
     flags['ai-gm'] — one round-trip regardless of how many entities exist.
 
+    Weather and ambience are noted on any map the party visits, the user's own included, so those two flags alone do
+    not make a document ours to delete.
+
     Returns {label: deletedCount} per collection.
     """
     return r"""
 const results = {};
+const ours = d => Object.keys(d.flags?.["ai-gm"] ?? {}).some(k => !["weather", "soundscape"].includes(k));
 const collections = [
   ["actors",    game.actors],
   ["journal",   game.journal],
@@ -791,7 +795,7 @@ const collections = [
   ["scenes",    game.scenes],
 ];
 for (const [label, col] of collections) {
-  const toDelete = col.filter(d => d.flags?.["ai-gm"]).map(d => d.id);
+  const toDelete = col.filter(ours).map(d => d.id);
   results[label] = toDelete.length;
   if (toDelete.length > 0) {
     await col.documentClass.deleteDocuments(toDelete);
