@@ -36,6 +36,21 @@
   const idFromUuid = (uuid) => (uuid ? uuid.split(".").pop() : undefined);
   const CANVAS_COLLECTIONS = new Set(["tokens", "tiles", "drawings", "lights", "sounds", "notes",
     "templates", "walls", "regions"]);
+  // The engine still writes the flat scene lighting fields; v14 drops them without an error.
+  const modernSceneData = (data) => {
+    const out = {...data};
+    const move = (key, path, convert = v => v) => {
+      if (!(key in out)) return;
+      const value = convert(out[key]);
+      delete out[key];
+      foundry.utils.setProperty(out, path, value);
+    };
+    const {DISABLED, INDIVIDUAL} = CONST.FOG_EXPLORATION_MODES;
+    move("darkness", "environment.darknessLevel");
+    move("globalLight", "environment.globalLight.enabled");
+    move("fogExploration", "fog.mode", on => (on ? INDIVIDUAL : DISABLED));
+    return out;
+  };
   // Attribute changes, entity CRUD, and scene updates (module: entity.ts, scene.ts).
   const applyAttribute = async (d, sign) => {
     if (!d.uuid && !d.selected) throw new Error("UUID or selected is required");
@@ -176,19 +191,19 @@
         if (actor.effects?.find(e => e.statuses?.has(d.statusId))) {
           throw new Error(`Actor '${actor.name}' already has status '${d.statusId}'`);
         }
-        if (document.documentName === "Token" && document.object?.toggleActiveEffect) {
-          await document.object.toggleActiveEffect(statusEffect, {active: true});
-          created = actor.effects?.find(e => e.statuses?.has(d.statusId));
-        } else {
-          const payload = {name: statusEffect.name || statusEffect.label || d.statusId,
-            icon: statusEffect.icon || statusEffect.img, statuses: [d.statusId]};
-          [created] = await actor.createEmbeddedDocuments("ActiveEffect", [payload]);
+        // The system's own toggle: right icon and changes, and one effect rather than two.
+        await actor.toggleStatusEffect(d.statusId, {active: true});
+        created = actor.effects?.find(e => e.statuses?.has(d.statusId));
+        // Durations arrive as text ("1 minute", "3 rounds"); anything else lasts until removed.
+        const time = /(\d+)\s*(second|round|turn|minute|hour|day)s?\b/i.exec(d.duration ?? "");
+        if (created && time) {
+          await created.update({duration: {value: Number(time[1]), units: `${time[2].toLowerCase()}s`}});
         }
       } else {
         [created] = await actor.createEmbeddedDocuments("ActiveEffect", [d.effectData]);
       }
       return {uuid: actor.uuid, effect: created ? {id: created.id, uuid: created.uuid,
-        name: created.name || created.label, icon: created.icon || created.img,
+        name: created.name || created.label, icon: created.img,
         statuses: Array.from(created.statuses || [])} : null};
     },
     startEncounter: async (d) => {
@@ -243,7 +258,8 @@
       if (d.entityType === "Macro") throw new Error("Macro writes are not ported to the playwright backend yet");
       const DocumentClass = CONFIG[d.entityType]?.documentClass;
       if (!DocumentClass) throw new Error(`Invalid entity type: ${d.entityType}`);
-      const createData = {...d.data, folder: d.folder || null};
+      const data = d.entityType === "Scene" ? modernSceneData(d.data) : d.data;
+      const createData = {...data, folder: d.folder || null};
       const options = (d.keepId && createData._id) ? {keepId: true} : {};
       if (createData._id && game.collections.get(d.entityType)?.get(createData._id)) {
         throw new Error(`Entity with ID '${createData._id}' already exists. Set override=true to replace it.`);
@@ -264,7 +280,7 @@
     updateScene: async (d) => {
       const scene = d.name ? game.scenes?.find(s => s.name.toLowerCase() === d.name.toLowerCase()) : sceneFor(d);
       if (!scene) throw new Error("Scene not found");
-      const sceneData = {...d.data};
+      const sceneData = modernSceneData(d.data);
       // v14 moved background and foreground onto the scene's first Level document.
       if ("background" in sceneData || "foreground" in sceneData) {
         const levelUpdate = {};

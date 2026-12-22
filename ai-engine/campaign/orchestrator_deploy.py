@@ -1071,6 +1071,7 @@ class DeploymentMixin:
                     "alpha": light.get("alpha", 0.5),
                     "angle": 360,
                 },
+                "flags": {"light-switch": {"isLighswitch": True}},  # the module's own spelling
             })
 
         # --- Sounds ---

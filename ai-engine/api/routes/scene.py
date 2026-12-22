@@ -1,6 +1,5 @@
 """Scene management endpoints: switch, list, current, background."""
 
-import json
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -16,11 +15,10 @@ async def set_scene_background_endpoint(scene_name: str = "", background_src: st
     if not state.foundry_client:
         return JSONResponse(status_code=503, content={"error": "Not connected to Foundry"})
     try:
-        if scene_name:
-            js = f"const s=game.scenes.getName({json.dumps(scene_name)});if(s){{await s.update({{background:{{src:{json.dumps(background_src)}}}}});return 'ok'}}return 'not found'"
-        else:
-            js = f"await canvas.scene.update({{background:{{src:{json.dumps(background_src)}}}}});return 'ok'"
-        result = await state.foundry_client.execute_js(js)
+        result = await state.foundry_client.configure_scene(
+            {"background": {"src": background_src}}, scene_name or None)
+        if isinstance(result, dict) and result.get("error"):
+            raise RuntimeError(result["error"])
         return {"status": "ok", "result": result}
     except Exception as e:
         return internal_error("Scene update failed", e)

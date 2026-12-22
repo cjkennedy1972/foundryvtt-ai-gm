@@ -39,3 +39,6 @@ ai-engine/evals/results/
 
 # Stray pip download artifacts
 *.whl
+
+# Built locally by launcher/make_app.sh
+/AI GM.app/

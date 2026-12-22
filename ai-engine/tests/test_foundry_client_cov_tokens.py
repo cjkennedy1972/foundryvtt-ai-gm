@@ -200,6 +200,12 @@ def test_configure_scene_with_name_updates_that_scene():
     assert c._pw.sent == [("update-scene", {"name": "Crypt", "data": {"darkness": 1}})]
 
 
-def test_configure_scene_js_failure_returns_error_dict():
-    out = run(client_with_pw({"execute-js": RuntimeError("no canvas")}).configure_scene({"a": 1}))
+def test_configure_scene_without_a_name_updates_the_active_scene():
+    c = client_with_pw({"update-scene": {"ok": 1}})
+    assert run(c.configure_scene({"darkness": 1})) == {"ok": 1}
+    assert c._pw.sent == [("update-scene", {"data": {"darkness": 1}})]
+
+
+def test_configure_scene_failure_returns_error_dict():
+    out = run(client_with_pw({"update-scene": RuntimeError("no canvas")}).configure_scene({"a": 1}))
     assert out == {"error": "no canvas"}

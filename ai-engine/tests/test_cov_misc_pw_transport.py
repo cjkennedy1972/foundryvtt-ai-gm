@@ -7,6 +7,7 @@ import types
 import pytest
 
 from config import settings
+from fake_join import JoinResponse
 from foundry import playwright_transport as pt
 from foundry.playwright_transport import PlaywrightTransport
 
@@ -41,6 +42,9 @@ class Page:
 
     async def click(self, sel):
         self.calls.append(("click", sel))
+
+    def expect_response(self, predicate, **kw):
+        return JoinResponse()
 
     async def wait_for_function(self, js, **kw):
         self.calls.append(("ready", js))

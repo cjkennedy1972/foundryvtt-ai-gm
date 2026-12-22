@@ -8,10 +8,7 @@ def on_npc(ctx: NpcContext) -> None:
     if not senses:
         return
     ctx.system.setdefault("attributes", {})["senses"] = {
-        "darkvision": senses.get("darkvision", 0),
-        "blindsight": senses.get("blindsight", 0),
-        "tremorsense": senses.get("tremorsense", 0),
-        "truesight": senses.get("truesight", 0),
+        "ranges": {k: senses.get(k, 0) for k in ("darkvision", "blindsight", "tremorsense", "truesight")},
         "units": "ft",
     }
 

@@ -242,7 +242,7 @@ const CampaignBuilder = () => {
         </div>
       )}
 
-      {campaignWizard.buildResult && (
+      {campaignWizard.buildResult && !campaignWizard.buildError && (
         <div style={{ marginTop: '16px', padding: '12px', background: '#1f3a1f', borderRadius: '6px', border: '1px solid #306a30' }}>
           <p style={{ color: '#99ff99', fontSize: '13px', margin: '0 0 6px' }}>✅ Campaign build initiated ({campaignWizard.buildResult.prompt_id || 'processing'})</p>
           {campaignWizard.buildResult.status === 'ok' && (

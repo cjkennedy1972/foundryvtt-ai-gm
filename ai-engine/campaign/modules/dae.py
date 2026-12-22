@@ -1,9 +1,4 @@
-"""Dynamic Active Effects (DAE) — active effects on NPCs, plus encounter journal flags.
-
-times-up isn't its own top-level integration: it only ever modified DAE's
-per-effect duration field in the original code, so it's checked here as a
-modifier, not registered as a standalone module.
-"""
+"""Dynamic Active Effects (DAE) — active effects on NPCs, plus encounter journal flags."""
 
 from campaign.modules.registry import ModuleIntegration, NpcContext, register
 
@@ -15,13 +10,13 @@ def on_npc(ctx: NpcContext) -> None:
     for ae in active_effects:
         effect_data = {
             "name": ae.get("name") or ae.get("label") or "Effect",
-            "icon": ae.get("icon", "icons/svg/aura.svg"),
+            "img": ae.get("img") or ae.get("icon") or "icons/svg/aura.svg",
             "description": ae.get("description", ""),
             "disabled": ae.get("disabled", False),
             "transfer": ae.get("transfer", True),
             "changes": ae.get("changes", []),
         }
-        if "times-up" in ctx.mods and ae.get("duration"):
+        if ae.get("duration"):
             effect_data["duration"] = ae["duration"]
         ctx.effects.append(effect_data)
 

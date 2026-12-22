@@ -275,21 +275,19 @@ class TestScene:
         state.foundry_client = None
         assert self._c(state).post("/api/scene/background").status_code == 503
 
-    def test_background_named_scene_escapes_input_into_js(self, state):
-        state.foundry_client.execute_js.return_value = "ok"
-        evil = 'x"); alert(1); ("'
-        r = self._c(state).post("/api/scene/background", params={"scene_name": evil, "background_src": "a.webp"})
-        js = state.foundry_client.execute_js.await_args.args[0]
-        assert r.json() == {"status": "ok", "result": "ok"}
-        # the quote is escaped, so the payload cannot terminate the string literal
-        assert '\\"); alert(1)' in js and 'getName("x")' not in js
+    def test_background_of_a_named_scene_goes_through_configure_scene(self, state):
+        state.foundry_client.configure_scene = AsyncMock(return_value={"ok": True})
+        r = self._c(state).post("/api/scene/background", params={"scene_name": "Crypt", "background_src": "a.webp"})
+        assert r.json() == {"status": "ok", "result": {"ok": True}}
+        state.foundry_client.configure_scene.assert_awaited_once_with({"background": {"src": "a.webp"}}, "Crypt")
 
     def test_background_active_scene_when_name_omitted(self, state):
+        state.foundry_client.configure_scene = AsyncMock(return_value={})
         self._c(state).post("/api/scene/background", params={"background_src": "a.webp"})
-        assert "canvas.scene.update" in state.foundry_client.execute_js.await_args.args[0]
+        state.foundry_client.configure_scene.assert_awaited_once_with({"background": {"src": "a.webp"}}, None)
 
     def test_background_failure_is_500(self, state):
-        state.foundry_client.execute_js.side_effect = RuntimeError("/secret")
+        state.foundry_client.configure_scene = AsyncMock(side_effect=RuntimeError("/secret"))
         r = self._c(state).post("/api/scene/background")
         assert r.status_code == 500 and "secret" not in r.text
 

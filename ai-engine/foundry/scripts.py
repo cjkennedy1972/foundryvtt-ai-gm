@@ -61,10 +61,8 @@ def resolve_item_attack(
     """Resolve a real weapon/spell attack: roll attack, check hit vs the
     target's AC, roll damage on a hit, apply it, and post one chat message.
 
-    Bypasses midi-qol's own chat-card workflow (verified live: its config
-    overrides for auto-rolling attack+damage work, but auto-*applying*
-    damage does not reliably fire headless — the hit-check step never
-    populates). Uses the same underlying dnd5e Activity methods
+    Bypasses midi-qol's own chat-card workflow, which depends on the world's
+    midi settings and takes about 8 s per attack. Uses the same underlying dnd5e Activity methods
     (activity.rollAttack/.rollDamage — real formulas, real ability/
     proficiency/bonus data) but resolves hit/damage/application directly,
     which is fully within our control and was verified reliable end-to-end
@@ -102,32 +100,32 @@ if (!targetPlaceable) return {{ok: false, error: 'target token not found on acti
 const targetActor = targetPlaceable.actor;
 const targetAc = targetActor.system.attributes.ac.value;
 const hpBefore = targetActor.system.attributes.hp.value;
+// Modifiers that depend on the target need it targeted while the rolls are made.
+targetPlaceable.setTarget(true, {{releaseOthers: true}});
 
 const attackRolls = await activity.rollAttack({{event: null, advantage: {advantage_json}, disadvantage: {disadvantage_json}}}, {{configure: false, chooseModifier: false}}, {{create: false}});
 const attackRoll = Array.isArray(attackRolls) ? attackRolls[0] : attackRolls;
 if (!attackRoll) return {{ok: false, error: 'attack roll failed'}};
 const attackTotal = attackRoll.total;
 const isCrit = attackRoll.isCritical ?? false;
-const hit = isCrit || attackTotal >= targetAc;
+const hit = isCrit || (!attackRoll.isFumble && attackTotal >= targetAc);
 
 let damageTotal = 0;
 const damageTypes = [];
 if (hit) {{
-    const damageRolls = await activity.rollDamage({{event: null}}, {{configure: false}}, {{create: false}});
-    const rolls = Array.isArray(damageRolls) ? damageRolls : [damageRolls];
-    for (const r of rolls) {{
-        if (!r) continue;
-        damageTotal += r.total;
-        const ty = r.options?.type;
-        if (ty && !damageTypes.includes(ty)) damageTypes.push(ty);
-    }}
-    if (damageTotal > 0) {{
-        const parts = damageTypes.length
-            ? damageTypes.map(ty => ({{value: damageTotal / damageTypes.length, type: ty}}))
-            : [{{value: damageTotal, type: 'bludgeoning'}}];
+    const damageRolls = await activity.rollDamage({{event: null, isCritical: isCrit}}, {{configure: false}}, {{create: false}});
+    // One entry per roll: each damage type meets the target's resistances with its own amount.
+    const parts = (damageRolls ?? []).map(r => ({{
+        value: r.total, type: r.options?.type ?? 'bludgeoning', properties: new Set(r.options?.properties ?? []),
+    }}));
+    for (const p of parts) if (!damageTypes.includes(p.type)) damageTypes.push(p.type);
+    if (parts.length) {{
+        // What the target really takes, after immunity, resistance and vulnerability.
+        damageTotal = targetActor.calculateDamage(parts)?.amount ?? 0;
         await targetActor.applyDamage(parts);
     }}
 }}
+targetPlaceable.setTarget(false, {{releaseOthers: false}});
 
 const flavor = hit
     ? `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: ${{isCrit ? 'CRITICAL HIT!' : 'Hit!'}} (${{attackTotal}} vs AC ${{targetAc}}) \\u2014 ${{damageTotal}} ${{damageTypes.join('/')}} damage to ${{targetActor.name}}.`
@@ -149,20 +147,15 @@ def resolve_item_save(
 
     Mirrors resolve_item_attack's approach (real dnd5e Activity data, damage
     applied directly via actor.applyDamage) but for a 'save' Activity instead
-    of 'attack': rolls 1d20 + the target's real save modifier
-    (actor.system.abilities[ability].save) against the activity's DC, and on
-    a failed save applies full damage, on a success applies half (per the
-    activity's onSave setting) — same shape build_save_activity() writes when
-    the campaign generator creates monster breath weapons/AoE spells.
+    of 'attack': rolls the target's own saving throw against the activity's
+    computed DC, rolls the item's damage once for every target, and applies
+    it in full on a failed save or per the activity's onSave on a success.
 
     Only targets whose token id is in auto_resolve_token_ids are actually
     rolled — callers exclude player-owned targets so those saves stay with
     the player (returned as {deferred: true} entries instead). ability/dc
     are still read from the item and returned even when every target is
     deferred, so the caller can build the "make your save" chat prompt.
-
-    Unlike resolve_item_attack, this has NOT been verified against a live
-    Foundry world yet — test before relying on it in a real session.
 
     Returns {ok, itemName, ability, dc, results: [{tokenId, targetName,
     deferred} | {tokenId, targetName, ability, dc, saveTotal, success,
@@ -184,11 +177,17 @@ if (!item) {{
 const activity = item.system.activities?.contents?.find(a => a.type === 'save');
 if (!activity) return {{ok: false, error: 'item has no save activity', itemName: item.name}};
 
-const ability = activity.save.ability[0];
-const dc = Number(activity.save.dc.formula) || 10;
-const damageParts = activity.damage?.parts || [];
+const ability = [...activity.save.ability][0];  // a Set
+const dc = activity.save.dc.value ?? 10;  // the computed DC; .formula is only the author's override
 const onSave = activity.damage?.onSave || 'half';
 const autoIds = new Set({auto_ids_json});
+let parts = [];
+if (activity.damage?.parts?.length && autoIds.size) {{
+    const damageRolls = await activity.rollDamage({{event: null}}, {{configure: false}}, {{create: false}});
+    parts = (damageRolls ?? []).map(r => ({{
+        value: r.total, type: r.options?.type ?? 'bludgeoning', properties: new Set(r.options?.properties ?? []),
+    }}));
+}}
 
 const results = [];
 for (const tokenId of {target_ids_json}) {{
@@ -200,19 +199,17 @@ for (const tokenId of {target_ids_json}) {{
         results.push({{tokenId, targetName, deferred: true}});
         continue;
     }}
-    const saveField = targetActor?.system?.abilities?.[ability]?.save;
-    // dnd5e 4.x+ stores an object (value, ...); older versions a bare number.
-    const mod = Number(typeof saveField === 'object' && saveField !== null ? (saveField.value ?? saveField.mod ?? 0) : (saveField ?? 0)) || 0;
-    const saveRoll = await new Roll(`1d20 + ${{mod}}`).evaluate();
-    const total = saveRoll.total;
+    // The system's own save, so proficiency, bonuses and condition effects all count.
+    const saveRolls = await targetActor.rollSavingThrow({{ability}}, {{configure: false}}, {{create: false}});
+    if (!saveRolls?.length) {{ results.push({{tokenId, targetName, error: `could not roll a ${{ability}} save`}}); continue; }}
+    const total = saveRolls[0].total;
     const success = total >= dc;
 
     let damageDealt = 0;
-    if (damageParts.length) {{
-        const formula = damageParts.map(p => `${{p.number}}d${{p.denomination}}${{p.bonus ? '+' + p.bonus : ''}}`).join(' + ');
-        const dmgRoll = await new Roll(formula).evaluate();
-        damageDealt = success ? (onSave === 'half' ? Math.floor(dmgRoll.total / 2) : 0) : dmgRoll.total;
-        if (damageDealt > 0) await (targetActor ?? placeable).applyDamage(damageDealt);
+    const multiplier = !success || onSave === 'full' ? 1 : onSave === 'half' ? 0.5 : 0;
+    if (parts.length && multiplier) {{
+        damageDealt = targetActor.calculateDamage(parts, {{multiplier}})?.amount ?? 0;
+        await targetActor.applyDamage(parts, {{multiplier}});
     }}
     results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, damageDealt}});
 }}
@@ -241,21 +238,18 @@ def resolve_environmental_save(
     callers exclude player-owned targets so those saves stay with the
     player (returned as {deferred: true} entries instead).
 
-    Like resolve_item_save, this has NOT been verified against a live
-    Foundry world yet — test before relying on it in a real session.
-
     Returns {ok, ability, dc, results: [{tokenId, targetName, deferred} |
     {tokenId, targetName, ability, dc, saveTotal, success, damageDealt}]}
     or {ok: false, error, ...}.
     """
-    ability_json = json.dumps(ability)
+    ability_json = json.dumps(ability.strip().lower())
     dc_json = json.dumps(int(dc))
     formula_json = json.dumps(damage_formula) if damage_formula else "null"
     half_on_save_json = "true" if half_on_save else "false"
     target_ids_json = json.dumps(target_token_ids)
     auto_ids_json = json.dumps(auto_resolve_token_ids)
     return f"""
-const ability = {ability_json};
+const ability = {ability_json}.slice(0, 3);  // the model says "dexterity"; dnd5e keys on "dex"
 const dc = {dc_json};
 const damageFormula = {formula_json};
 const halfOnSave = {half_on_save_json};
@@ -271,11 +265,10 @@ for (const tokenId of {target_ids_json}) {{
         results.push({{tokenId, targetName, deferred: true}});
         continue;
     }}
-    const saveField = targetActor?.system?.abilities?.[ability]?.save;
-    // dnd5e 4.x+ stores an object (value, ...); older versions a bare number.
-    const mod = Number(typeof saveField === 'object' && saveField !== null ? (saveField.value ?? saveField.mod ?? 0) : (saveField ?? 0)) || 0;
-    const saveRoll = await new Roll(`1d20 + ${{mod}}`).evaluate();
-    const total = saveRoll.total;
+    // The system's own save, so proficiency, bonuses and condition effects all count.
+    const saveRolls = await targetActor.rollSavingThrow({{ability}}, {{configure: false}}, {{create: false}});
+    if (!saveRolls?.length) {{ results.push({{tokenId, targetName, error: `could not roll a ${{ability}} save`}}); continue; }}
+    const total = saveRolls[0].total;
     const success = total >= dc;
 
     let damageDealt = 0;
@@ -323,7 +316,7 @@ def reset_legendary_resource(actor_uuid: str) -> str:
 const actor = await fromUuid({actor_uuid_json});
 if (!actor) return {{ok: false}};
 const max = actor.system.resources?.legact?.max ?? 0;
-if (max > 0) await actor.update({{'system.resources.legact.value': max}});
+if (max > 0) await actor.update({{'system.resources.legact.spent': 0}});
 return {{ok: true, max}};
 """
 
@@ -336,7 +329,9 @@ def set_legendary_resource(actor_uuid: str, value: int) -> str:
     return f"""
 const actor = await fromUuid({actor_uuid_json});
 if (!actor) return {{ok: false}};
-await actor.update({{'system.resources.legact.value': {int(value)}}});
+// dnd5e stores what was spent and derives .value from it, so a write to .value is dropped.
+const max = actor.system.resources?.legact?.max ?? 0;
+await actor.update({{'system.resources.legact.spent': Math.clamp(max - {int(value)}, 0, max)}});
 return {{ok: true}};
 """
 
@@ -367,7 +362,7 @@ const legres = actor.system.resources?.legres ?? {{}};
 const current = legres.value ?? 0;
 if (current <= 0) return {{ok: true, used: false, remaining: 0}};
 const newValue = current - 1;
-await actor.update({{'system.resources.legres.value': newValue}});
+await actor.update({{'system.resources.legres.spent': legres.max - newValue}});
 return {{ok: true, used: true, remaining: newValue}};
 """
 
@@ -509,33 +504,14 @@ return {{ok: true, previousLevel, newLevel}};
 
 
 def get_passive_perception(actor_uuid: str) -> str:
-    """Get a creature's passive perception score (10 + WIS mod + proficiency if trained).
+    """Get a creature's passive perception as dnd5e computes it (proficiency, expertise and bonuses included).
 
-    Returns {passivePerception, wisdomMod, proficiency, trained}.
+    Returns {passivePerception}.
     """
     actor_uuid_json = json.dumps(actor_uuid)
     return f"""
 const actor = await fromUuid({actor_uuid_json});
-if (!actor) return {{passivePerception: 10}};
-
-// Passive Perception = 10 + WIS modifier + proficiency bonus (if trained)
-const wisMod = actor.system?.abilities?.wis?.mod || 0;
-const profBonus = actor.system?.attributes?.prof || 0;
-
-// Check if trained in Perception (Wisdom skill)
-const perceptionSkill = actor.system?.skills?.prc || {{}};
-const trained = (perceptionSkill.proficient || 0) > 0;
-const proficiencyApplied = trained ? profBonus : 0;
-
-const passivePerception = 10 + wisMod + proficiencyApplied;
-
-return {{
-    passivePerception: passivePerception,
-    wisdomMod: wisMod,
-    proficiencyBonus: profBonus,
-    trained: trained,
-    calculation: `10 + ${{wisMod}} (WIS) + ${{proficiencyApplied}} (proficiency)`
-}};
+return {{passivePerception: actor?.system?.skills?.prc?.passive ?? 10}};
 """
 
 
@@ -557,29 +533,16 @@ if (!initiator || !target) return {{error: 'Invalid UUID'}};
 const initiatorAbility = {initiator_ability_json};
 const targetAbility = {target_ability_json};
 
-// Roll contested checks using actor.roll() via the standard D&D 5e system
-const initiatorFormula = '1d20 + @abilities.' + initiatorAbility + '.mod';
-const targetFormula = '1d20 + @abilities.' + targetAbility + '.mod';
-
-let initiatorRoll = 0, targetRoll = 0;
-
-try {{
-    const iRoll = await initiator.roll(initiatorFormula, {{fastForward: true}});
-    initiatorRoll = iRoll.total || 0;
-}} catch (e) {{
-    // Fallback: manual roll with ability mod
-    const mod = initiator.system?.abilities?.[initiatorAbility]?.mod || 0;
-    initiatorRoll = Math.floor(Math.random() * 20) + 1 + mod;
-}}
-
-try {{
-    const tRoll = await target.roll(targetFormula, {{fastForward: true}});
-    targetRoll = tRoll.total || 0;
-}} catch (e) {{
-    // Fallback: manual roll with ability mod
-    const mod = target.system?.abilities?.[targetAbility]?.mod || 0;
-    targetRoll = Math.floor(Math.random() * 20) + 1 + mod;
-}}
+// The system's own rolls: Athletics for a Strength contest, a plain ability check otherwise.
+const check = async (actor, ability) => {{
+    const rolls = ability === 'str'
+        ? await actor.rollSkill({{skill: 'ath'}}, {{configure: false}}, {{create: false}})
+        : await actor.rollAbilityCheck({{ability}}, {{configure: false}}, {{create: false}});
+    if (!rolls?.length) throw new Error(`could not roll a ${{ability}} check for ${{actor.name}}`);
+    return rolls[0].total;
+}};
+const initiatorRoll = await check(initiator, initiatorAbility);
+const targetRoll = await check(target, targetAbility);
 
 return {{
     initiatorRoll: initiatorRoll,
@@ -868,7 +831,7 @@ return fbResults;
 
 
 def get_active_effects(actor_uuid: str) -> str:
-    """Active effects (name, remaining rounds, disabled) on an actor by UUID.
+    """Active effects (name, remaining duration and its units, disabled) on an actor by UUID.
 
     The only builder in this file that interpolated a bare value into a JS
     string literal; the other 39 go through json.dumps. The UUID comes from
@@ -881,7 +844,8 @@ const actor = await fromUuid({actor_uuid_json});
 if (!actor) return [];
 return actor.effects.map(e => ({{
     name: e.name,
-    duration: e.duration?.rounds || 0,
+    duration: Number.isFinite(e.duration?.remaining) ? e.duration.remaining : 0,
+    units: e.duration?.units ?? null,
     disabled: e.disabled
 }}));
 """

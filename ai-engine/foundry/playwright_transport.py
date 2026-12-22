@@ -81,9 +81,7 @@ _INSTALL_CHANNEL = """(channel) => {
   if (channel === "chat-events" || channel === "roll-events") {
     if (!window.__aigmChatHooks) {
       window.__aigmChatHooks = true;
-      Hooks.on("createChatMessage", (m) => {
-        if (channels.has("roll-events") && m.isRoll && m.rolls?.length) {
-          const r = m.rolls[0];
+      const emitRoll = (m, r) => {
           const roll = {id: m.id, messageId: m.id, user: {id: m.author?.id, name: m.author?.name},
             speaker: m.speaker?.alias ?? m.author?.name ?? "Unknown", flavor: m.flavor || "",
             formula: r.formula, rollTotal: r.total, roll: r.total, total: r.total,
@@ -92,10 +90,16 @@ _INSTALL_CHANNEL = """(channel) => {
               results: (d.results || []).map(x => ({result: x.result, active: x.active}))})),
             timestamp: Date.now()};
           emit({type: "roll-event", roll, data: roll});
-        }
+      };
+      Hooks.on("createChatMessage", (m) => {
+        if (channels.has("roll-events") && m.isRoll && m.rolls?.length) emitRoll(m, m.rolls[0]);
         if (channels.has("chat-events")) {
           emit({type: "chat-event", data: {eventType: "create", data: serializeMessage(m)}});
         }
+      });
+      // midi-qol creates an empty card, then adds the attack and damage rolls by updating it.
+      Hooks.on("updateChatMessage", (m, changed) => {
+        if (channels.has("roll-events") && changed.rolls && m.rolls?.length) emitRoll(m, m.rolls.at(-1));
       });
       Hooks.on("deleteChatMessage", (m) => {
         if (channels.has("chat-events")) {
@@ -257,7 +261,15 @@ class PlaywrightTransport:
         else:
             await self._page.fill("input[name=username]", username)
         await self._page.fill("input[name=password]", password)
-        await self._page.click("button[name=join]")
+        async with self._page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.split("?")[0].endswith("/join"), timeout=30000,
+        ) as answer:
+            await self._page.click("button[name=join]")
+        status = (await answer.value).status
+        if status >= 400:
+            raise RuntimeError(
+                f"Foundry refused the login for '{username}' (HTTP {status}); check FOUNDRY_USERNAME and "
+                "FOUNDRY_PASSWORD in ai-engine/.env")
 
     async def _teardown(self) -> None:
         browser, playwright = self._browser, self._playwright

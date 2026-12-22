@@ -51,17 +51,16 @@ def test_spend_spell_slot_prefers_regular_slot():
 
 
 @needs_node
-@pytest.mark.parametrize("save", [3, {"value": 3}])
-def test_environmental_save_accepts_number_or_object_and_has_no_undefined_refs(save):
-    body = scripts.resolve_environmental_save("dex", 10, "1d6", True, ["t1"], ["t1"])
+def test_environmental_save_uses_the_actors_own_save_and_has_no_undefined_refs():
+    body = scripts.resolve_environmental_save("dexterity", 10, "1d6", True, ["t1"], ["t1"])
     extra = """
     globalThis.canvas = {tokens: {placeables: [{id: 't1', name: 'T', actor: {name: 'T',
-      system: {abilities: {dex: {save: %s}}}, applyDamage: async (n) => { globalThis.dmg = n; }}}]}};
-    globalThis.Roll = class { constructor(f) { this.f = f; } async evaluate() { this.total = this.f.startsWith('1d20') ? 1 + Number(this.f.split('+')[1]) : 8; return this; } };
+      rollSavingThrow: async ({ability}) => (ability === 'dex' ? [{total: 4}] : []), applyDamage: async (n) => { globalThis.dmg = n; }}}]}};
+    globalThis.Roll = class { constructor(f) { this.f = f; } async evaluate() { this.total = 8; return this; } };
     globalThis.ChatMessage = {create: async () => ({})};
-    """ % json.dumps(save)
+    """
     r, _ = _run_js(body, {}, extra)
-    assert r["ok"] is True and r["results"][0]["saveTotal"] == 4  # 1 + 3, not NaN / [object Object]
+    assert r["ok"] is True and r["results"][0]["saveTotal"] == 4
     assert r["results"][0]["success"] is False and r["results"][0]["damageDealt"] == 8
 
 

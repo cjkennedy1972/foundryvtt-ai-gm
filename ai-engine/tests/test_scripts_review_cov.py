@@ -48,7 +48,7 @@ def test_string_arguments_arrive_as_json_literals(name, fn):
 
 
 def test_numeric_arguments_are_coerced_so_a_string_cannot_inject():
-    assert "update({'system.resources.legact.value': 3})" in scripts.set_legendary_resource("a", "3")
+    assert "Math.clamp(max - 3, 0, max)" in scripts.set_legendary_resource("a", "3")
     assert "Math.min(6, 3)" in scripts.set_exhaustion_level("a", "3")
     for call in (lambda: scripts.set_legendary_resource("a", "3); alert(1"), lambda: scripts.set_combat_turn("1; x", 1),
                  lambda: scripts.adjust_exhaustion("a", "1; x")):
@@ -64,8 +64,10 @@ def test_exhaustion_is_clamped_to_zero_through_six_in_the_script():
 
 def test_legendary_resource_builders_target_the_right_sheet_paths():
     assert "system.resources?.legact" in scripts.get_legendary_resource("Actor.1")
-    assert "system.resources.legact.value': max" in scripts.reset_legendary_resource("Actor.1")
-    assert "'system.resources.legact.value': 2" in scripts.set_legendary_resource("Actor.1", 2)
+    # dnd5e stores .spent and derives .value, so a write to .value never sticks
+    assert "'system.resources.legact.spent': 0" in scripts.reset_legendary_resource("Actor.1")
+    assert "'system.resources.legact.spent': Math.clamp(max - 2, 0, max)" in scripts.set_legendary_resource("Actor.1", 2)
+    assert "'system.resources.legres.spent': legres.max - newValue" in scripts.spend_legendary_resistance("Actor.1")
     assert "system.resources?.legres" in scripts.get_legendary_resistance_resource("Actor.1")
 
 

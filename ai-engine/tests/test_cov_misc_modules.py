@@ -4,7 +4,7 @@ import asyncio
 
 from campaign.modules import (
     aura_effects, betterroofs, dynamic_soundscapes, fog_weaver, inactive_tokens,
-    item_piles, levels, light_switch, midi_qol, portal, quartermaster, smalltime,
+    item_piles, levels, midi_qol, portal, quartermaster, smalltime,
 )
 from campaign.modules import patrol
 from campaign.modules.registry import NpcContext
@@ -44,14 +44,10 @@ def test_portal_marks_summons_and_reinforcements():
     assert c.prototype_token == {}
 
 
-def test_patrol_route_and_non_guard():
-    c = _ctx({"npc_type": "guard", "patrol_route": [[1, 2]]})
-    patrol.on_npc(c)
-    cfg = c.prototype_token["flags"]["patrol"]
-    assert cfg == {"active": True, "speed": 1, "pause": 3000, "route": [[1, 2]]}
+def test_patrol_sets_the_flag_the_module_reads_for_guards_only():
     c = _ctx({"npc_type": "guard"})
     patrol.on_npc(c)
-    assert "route" not in c.prototype_token["flags"]["patrol"]
+    assert c.prototype_token["flags"]["patrol"] == {"enablePatrol": True}
     c = _ctx({"npc_type": "merchant"})
     patrol.on_npc(c)
     assert c.prototype_token == {}
@@ -85,10 +81,21 @@ def test_scene_modules_defaults_and_none():
         "timeOfDay": 6, "timePeriod": "afternoon"}
 
 
-def test_light_switch_requires_lights():
-    assert light_switch.on_scene({"scene_setup": {}}, {}) is None
-    out = light_switch.on_scene({"scene_setup": {"lights": [{"x": 1}]}}, {})
-    assert out == {"lights": [{"x": 1}], "interactive": True}
+def test_generated_lights_carry_the_flag_light_switch_reads():
+    from campaign.orchestrator import CampaignOrchestrator
+
+    canvas = CampaignOrchestrator()._scene_setup_to_canvas({"lights": [{"x": 1, "y": 2}]}, grid_size=100)
+    assert canvas["lights"][0]["flags"] == {"light-switch": {"isLighswitch": True}}
+
+
+def test_dae_effects_keep_their_duration_and_use_the_v14_image_field():
+    from campaign.modules import dae
+
+    c = _ctx({"active_effects": [{"label": "Bless", "icon": "a.svg", "duration": {"value": 1, "units": "minutes"}}]})
+    dae.on_npc(c)
+    effect = c.effects[0]
+    assert effect["img"] == "a.svg" and "icon" not in effect
+    assert effect["duration"] == {"value": 1, "units": "minutes"}
 
 
 def test_item_piles_merchant_flag():

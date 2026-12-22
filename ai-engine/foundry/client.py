@@ -1727,11 +1727,11 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         """Update scene-level settings (darkness, fog, global illumination, etc.)"""
         if scene_name:
             return await self.update_scene(scene_name, updates)
-        # Update the currently active scene via execute-js
-        code = f"await canvas.scene.update({json.dumps(updates)}); return true;"
+        # No name means the active scene. A raw scene.update() here would lose lighting and
+        # background, which v14 stores elsewhere; the update-scene op writes them where they belong.
         try:
-            return await self.execute_js(code, _timeout=settings.relay_rpc_timeout_canvas)
+            return await self._send("update-scene", data=updates, _timeout=settings.relay_rpc_timeout_canvas)
         except Exception as e:
-            logger.warning(f"configure_scene via execute-js failed: {e}")
+            logger.warning(f"configure_scene failed: {e}")
             return {"error": str(e)}
 
