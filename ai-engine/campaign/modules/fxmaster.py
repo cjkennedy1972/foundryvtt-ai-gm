@@ -1,8 +1,7 @@
 """FXMaster — Weather and visual mood overlays.
 
-Provides particle effects (rain, snow, fog) and canvas color-grading filters
-to match narrated environmental conditions. The engine can call this to shift
-visual tone in sync with narration.
+Registration only: weather is played at runtime by immersion/weather_fx.py when
+the GM narrates it, not written at deploy.
 """
 
 from campaign.modules.registry import ModuleIntegration, register

@@ -5,6 +5,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends
 
 from api.deps import AppState, get_app_state
+from immersion.weather_fx import show_weather
 
 router = APIRouter(prefix="/api/immersion", tags=["immersion"])
 
@@ -22,7 +23,7 @@ async def set_weather_endpoint(
     try:
         weather_type = WeatherType(weather.lower())
         result = state.ambient_manager.set_weather(weather_type)
-        return result
+        return {**result, "shown_on_map": await show_weather(state.foundry_client, weather_type)}
     except ValueError:
         return {"error": f"Unknown weather type: {weather}"}
 

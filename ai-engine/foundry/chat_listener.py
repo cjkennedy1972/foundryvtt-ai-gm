@@ -2222,6 +2222,8 @@ class GameLoop:
             authored_atmosphere = ai_gm_flags.get("atmosphere")
             if authored_atmosphere:
                 blocks.append(Block(3, "mood", f"Scene mood: {authored_atmosphere}"))
+            if ai_gm_flags.get("weather"):
+                blocks.append(Block(3, "weather", f"Weather showing on this map: {ai_gm_flags['weather']}"))
         except Exception as e:
             logger.debug(f"Failed to get scene-authored atmosphere: {e}")
 

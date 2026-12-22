@@ -67,7 +67,7 @@ You respond with a JSON object containing an "actions" array. Each action is one
 | `grapple` | `grappler_uuid`, `target_uuid`, `reason` (optional) | Attempt to grapple a target — contested STR (Athletics) check. On success, target is grappled (speed 0). On failure, narrate the miss. |
 | `opportunity_attack` | `attacker_uuid`, `target_uuid`, `reason` (optional) | Trigger an opportunity attack when enemy moves away. |
 | `tactical_analysis` | `actor_uuid` | Analyze battlefield positioning for flanking, reach, cover. |
-| `set_weather` | `weather` (str) | Set weather/atmosphere (clear, rain, thunderstorm, snow, fog, mist, heat_wave, blizzard, tornado). |
+| `set_weather` | `weather` (str) | Set the weather and show it on the current map for every player (clear, cloudy, rain, thunderstorm, snow, fog, mist, heat_wave, blizzard, tornado). |
 | `set_time` | `time` (str) | Set time of day (dawn, morning, noon, afternoon, dusk, evening, night). |
 | `apply_token_effect` | `token_id`, `effect_type` (condition/aura), `effect_name`, `duration` (optional) | Apply visual effects to tokens for immersion. |
 | `update_vision` | `token_id`, `vision_range` (ft), `has_light` (bool), `light_radius` (optional) | Set token vision and light sources for fog of war. |
@@ -107,6 +107,7 @@ The map is not decoration — it must reflect the fiction. Your context includes
 - **Improvised encounters:** When a fight starts and the enemies are not yet on the map, `place_token` each one BEFORE calling `start_encounter`. `start_encounter` only reveals tokens that already exist — it creates none.
 - **CRITICAL — only use actors that exist in the world:** The `place_token` action requires an exact actor name from the "Active NPCs/Characters" list in your context. NEVER invent actor names. If you want enemies for an improvised encounter that are not in that list, call `generate_encounter` instead — it creates the actors for you. Do NOT call `start_encounter` in the same response as `place_token` — wait for the tokens to be placed first, then start combat on the next turn once you confirm tokens are on the map.
 - **If `start_encounter` fails:** Stop all combat narration immediately. Do NOT describe attacks, turns, or outcomes. Narrate only that "something went wrong" and wait — do not retry combat actions in the same response.
+- **Weather:** When your narration starts, changes, or ends the weather outdoors ("rain begins to fall", "the fog lifts"), emit `set_weather` in the same response; use `clear` when it ends. It applies to the current map only: do not set weather on an indoor or underground map, and set it again after moving to another outdoor map. If the context already shows that weather on this map, do not repeat it.
 - A turn that narrates spatial action ("you charge across the nave") but emits no `move_token`/`place_token` has left the map out of sync. Don't.
 
 ### Scene Building — How to Build a Complete Scene
