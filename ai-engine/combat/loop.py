@@ -1093,6 +1093,8 @@ You may issue up to 2-3 actions for this turn. Use:
             hp = {}
             if not tokens or any("hp" not in t and "currentHP" not in t and "data" not in t for t in tokens):
                 raise RuntimeError("Foundry did not return the tokens' HP")
+        elif hp and not tokens:
+            raise RuntimeError("Foundry did not return the tokens")      # the client answers a failed read with []
         return [{**t, "hp": hp[t["id"]]} if t.get("id") in hp else t for t in tokens]
 
     async def _check_combat_end(self) -> bool:
@@ -1102,6 +1104,8 @@ You may issue up to 2-3 actions for this turn. Use:
         then checks if one side is fully eliminated.  On failure, prunes
         stale tokens from the internal lists to prevent zombie combatants.
         """
+        if self._arrivals:
+            return False        # their read failed, so they have not joined yet: a side that looks beaten may not be
         try:
             # Refresh token data from Foundry for live HP
             fresh_tokens = await self._live_tokens()

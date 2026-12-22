@@ -205,6 +205,21 @@ async def test_arrivals_wait_a_turn_when_foundry_does_not_answer():
 
 
 @pytest.mark.asyncio
+async def test_arrivals_survive_a_failed_token_read_and_keep_the_fight_open():
+    """The client answers a failed token read with [], while the HP read right after it can still succeed."""
+    loop = _loop()
+    loop.foundry.execute_js.side_effect = lambda js: {"result": {"pc": 10, "foe": 0, "new": 10}}
+    loop.foundry.get_scene_tokens.return_value = []
+    loop.add_arrivals(["new"])
+    await loop._admit_arrivals()
+    assert loop._arrivals == ["new"]
+    loop.foundry.get_scene_tokens.return_value = [_tok("pc", 1), _tok("foe", -1), _tok("new", -1)]
+    assert await loop._check_combat_end() is False      # the last foe is down, but another is on its way
+    await loop._admit_arrivals()
+    assert "new" in loop._turn_order and await loop._check_combat_end() is False
+
+
+@pytest.mark.asyncio
 async def test_reinforcements_keep_the_fight_going_when_the_last_foe_drops():
     """The new foe arrives on the turn that kills the last one, and must get its own turn before the fight ends."""
     loop = _loop()

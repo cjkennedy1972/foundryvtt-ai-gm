@@ -67,6 +67,7 @@ class TestDeathSaveLogging:
         from combat.loop import CombatLoop
 
         loop = CombatLoop.__new__(CombatLoop)
+        loop._arrivals = []
         loop.foundry = AsyncMock()
         loop.foundry.execute_js.side_effect = ConnectionError("relay down")
         loop._dead_pc_tokens = {}

@@ -16,6 +16,7 @@ from combat.loop import CombatLoop
 
 def _loop(npcs=(), pcs=()):
     loop = CombatLoop.__new__(CombatLoop)
+    loop._arrivals = []
     loop.foundry = AsyncMock()
     loop._npc_tokens = list(npcs)
     loop._pc_tokens = list(pcs)
