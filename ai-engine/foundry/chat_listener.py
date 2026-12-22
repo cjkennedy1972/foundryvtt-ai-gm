@@ -17,7 +17,7 @@ from typing import Any, Callable, List, Optional
 from llm.manager import LLMManager
 from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
-from actions.executors import _is_player_character
+from actions.executors import _extract_token_id, _is_player_character
 from llm.usage import TokenBudgetExceeded
 from referee.agent import RefereeAgent
 from events.store import EventStore
@@ -2493,8 +2493,11 @@ class GameLoop:
                 x = max(0, ax + int(ring * math.cos(ang)) + 200)
                 y = max(0, ay + int(ring * math.sin(ang)))
                 try:
-                    await self.foundry.place_token(actor_name, x, y, disposition=d)
+                    res = await self.foundry.place_token(actor_name, x, y, disposition=d)
                     placed += 1
+                    token_id = _extract_token_id(res)
+                    if d < 0 and token_id and self._combat_loop and self._combat_loop.is_running:
+                        self._combat_loop.add_arrivals([token_id])
                 except Exception as e:
                     logger.debug(f"[Tokens] auto-place of '{actor_name}' failed: {e}")
             if existing_count(actor_name) or need > 0:
