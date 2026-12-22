@@ -47,6 +47,20 @@ test("nothing is spent with no uses left, by the dead, or in the open for a hidd
   assert.deepEqual(chat[0].whisper, ["gm"]);
 });
 
+test("two spells landing together cannot share the last use, and an error does not block the next", async () => {
+  const lasting = { tokenUuid: "x", damage: [], savedMultiplier: 0, lasting: true };
+  const actor = boss({ value: 1 });
+  actor.update = async () => {
+    await new Promise((r) => setTimeout(r, 5));
+    actor.system.resources.legres.value -= 1;
+  };
+  assert.deepEqual(await Promise.all([resist(lasting), resist(lasting)]), [true, false]);
+  boss().update = async () => { throw new Error("update refused"); };
+  await assert.rejects(resist(lasting));
+  boss();
+  assert.equal(await resist(lasting), true);
+});
+
 function workflow(activity, extra = {}) {
   const target = { document: token };
   return {

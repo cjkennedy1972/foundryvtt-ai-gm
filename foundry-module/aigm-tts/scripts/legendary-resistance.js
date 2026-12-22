@@ -7,8 +7,17 @@
  * The engine's own saves follow the same rule in ai-engine/foundry/scripts.py (_LEGENDARY_RESISTANCE).
  */
 
-/** GM client: spend a use if this failed save is worth one. Any player's client may ask, so check everything. */
-export async function resist({ tokenUuid, damage, savedMultiplier, lasting }) {
+let queue = Promise.resolve();
+
+/** GM client: answer one request at a time, so two spells landing together can't both be resisted with one use. */
+export function resist(request) {
+  const answer = queue.then(() => spend(request));
+  queue = answer.catch(() => {});
+  return answer;
+}
+
+/** Spend a use if this failed save is worth one. Any player's client may ask, so check everything. */
+async function spend({ tokenUuid, damage, savedMultiplier, lasting }) {
   const token = await fromUuid(tokenUuid);
   const actor = token?.actor;
   const { value, max } = actor?.system?.resources?.legres ?? {};
