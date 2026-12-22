@@ -935,13 +935,24 @@ async def execute_saving_throw(
 
     logger.info(f"[Saving Throw] {ability} DC {dc}{advantage_text}{reason_text}")
     result = await foundry.request_saving_throw(actor_uuid, ability, dc, advantage=advantage)
-    return {
+    outcome = {
         "type": "saving_throw",
         "ability": ability,
         "dc": dc,
         "advantage": advantage,
         "result": result,
     }
+    total = result.get("total") if isinstance(result, dict) else None
+    if isinstance(total, (int, float)) and total < dc:
+        # What a bare save is for is unknown, so a legendary creature always resists it.
+        spent = await foundry.spend_legendary_resistance(actor_uuid)
+        if isinstance(spent, dict) and spent.get("used"):
+            outcome["legendary_resistance"] = True
+            await foundry.chat_message(
+                f"**{spent.get('name') or 'The creature'}** fails the save, but succeeds with **Legendary Resistance**!",
+                speaker="GM",
+            )
+    return outcome
 
 
 async def get_death_save_status(actor_uuid: str, foundry: FoundryClient) -> Optional[dict]:

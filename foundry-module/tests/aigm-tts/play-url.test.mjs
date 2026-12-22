@@ -7,7 +7,7 @@ const played = [];
 const settings = new Map();
 const settingDefs = {};
 globalThis.window = { location: { href: "http://localhost:30000/game", origin: "http://localhost:30000" } };
-globalThis.Hooks = { once: (name, fn) => { hooks[name] = fn; } };
+globalThis.Hooks = { once: (name, fn) => { hooks[name] = fn; }, on: () => {} };
 globalThis.game = {
   modules: new Map([["aigm-tts", {}]]),
   users: { get: () => ({ isGM: true }) },

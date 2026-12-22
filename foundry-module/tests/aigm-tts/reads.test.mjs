@@ -5,7 +5,7 @@ const hooks = {};
 const registered = {};
 const sender = { isGM: true };
 globalThis.window = {};
-globalThis.Hooks = { once: (name, fn) => { hooks[name] = fn; } };
+globalThis.Hooks = { once: (name, fn) => { hooks[name] = fn; }, on: () => {} };
 globalThis.game = { modules: new Map([["aigm-tts", {}]]), users: { get: () => sender }, user: { character: null } };
 globalThis.socketlib = { registerModule: () => ({ register: (n, fn) => { registered[n] = fn; } }) };
 await import("../../aigm-tts/scripts/aigm-tts.js");

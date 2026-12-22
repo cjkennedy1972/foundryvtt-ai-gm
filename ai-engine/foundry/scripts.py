@@ -159,7 +159,7 @@ def resolve_item_save(
 
     Returns {ok, itemName, ability, dc, results: [{tokenId, targetName,
     deferred} | {tokenId, targetName, ability, dc, saveTotal, success,
-    damageDealt}]} or {ok: false, error, ...}.
+    resisted, damageDealt}]} or {ok: false, error, ...}.
     """
     caster_uuid_json = json.dumps(caster_uuid)
     item_name_json = json.dumps(item_name.strip().lower())
@@ -181,6 +181,9 @@ const ability = [...activity.save.ability][0];  // a Set
 const dc = activity.save.dc.value ?? 10;  // the computed DC; .formula is only the author's override
 const onSave = activity.damage?.onSave || 'half';
 const autoIds = new Set({auto_ids_json});
+// A cantrip's rider is never worth a use; a save with no damage at all is always about something lasting.
+const lasting = !activity.damage?.parts?.length
+    || (item.system.level !== 0 && [...(activity.effects ?? [])].some(e => !e.onSave));
 let parts = [];
 if (activity.damage?.parts?.length && autoIds.size) {{
     const damageRolls = await activity.rollDamage({{event: null}}, {{configure: false}}, {{create: false}});
@@ -189,6 +192,7 @@ if (activity.damage?.parts?.length && autoIds.size) {{
     }}));
 }}
 
+{_LEGENDARY_RESISTANCE}
 const results = [];
 for (const tokenId of {target_ids_json}) {{
     const placeable = canvas.tokens.placeables.find(t => t.id === tokenId);
@@ -203,25 +207,43 @@ for (const tokenId of {target_ids_json}) {{
     const saveRolls = await targetActor.rollSavingThrow({{ability}}, {{configure: false}}, {{create: false}});
     if (!saveRolls?.length) {{ results.push({{tokenId, targetName, error: `could not roll a ${{ability}} save`}}); continue; }}
     const total = saveRolls[0].total;
-    const success = total >= dc;
+    let success = total >= dc;
+    const savedMultiplier = {{full: 1, half: 0.5}}[onSave] ?? 0;
+    const amount = (multiplier) => parts.length && multiplier ? targetActor.calculateDamage(parts, {{multiplier}})?.amount ?? 0 : 0;
+    const resisted = !success && await resist(targetActor, amount(1) - amount(savedMultiplier), lasting);
+    success ||= resisted;
 
     let damageDealt = 0;
-    const multiplier = !success || onSave === 'full' ? 1 : onSave === 'half' ? 0.5 : 0;
+    const multiplier = success ? savedMultiplier : 1;
     if (parts.length && multiplier) {{
-        damageDealt = targetActor.calculateDamage(parts, {{multiplier}})?.amount ?? 0;
+        damageDealt = amount(multiplier);
         await targetActor.applyDamage(parts, {{multiplier}});
     }}
-    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, damageDealt}});
+    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, resisted, damageDealt}});
 }}
 
 const summary = results.map(r => r.deferred
     ? `${{r.targetName}} (rolling their own save)`
     : r.error ? `${{r.tokenId}}: ${{r.error}}`
-    : `${{r.targetName}}: ${{r.success ? 'saved' : 'failed'}} (${{r.saveTotal}} vs DC ${{dc}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
+    : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}} vs DC ${{dc}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
 ).join('; ');
 await ChatMessage.create({{content: `<b>${{actor.name}}</b> uses <b>${{item.name}}</b>: ${{summary}}`, speaker: {{alias: actor.name}}}});
 
 return {{ok: true, itemName: item.name, ability, dc, results}};
+"""
+
+
+# Shared by the save resolvers: whether a creature spends a use of Legendary Resistance to turn a failed
+# save into a success. It does for anything lasting, or for damage worth a quarter of its remaining HP.
+# foundry-module/aigm-tts/scripts/legendary-resistance.js applies the same rule to midi-qol's saves.
+_LEGENDARY_RESISTANCE = """
+const resist = async (actor, lost, lasting) => {
+    const {value, max} = actor.system?.resources?.legres ?? {};
+    const hp = actor.system?.attributes?.hp?.value ?? 0;
+    if (!value || hp <= 0 || (!lasting && lost < hp / 4)) return false;
+    await actor.update({'system.resources.legres.spent': max - value + 1});
+    return true;
+};
 """
 
 
@@ -239,7 +261,7 @@ def resolve_environmental_save(
     player (returned as {deferred: true} entries instead).
 
     Returns {ok, ability, dc, results: [{tokenId, targetName, deferred} |
-    {tokenId, targetName, ability, dc, saveTotal, success, damageDealt}]}
+    {tokenId, targetName, ability, dc, saveTotal, success, resisted, damageDealt}]}
     or {ok: false, error, ...}.
     """
     ability_json = json.dumps(ability.strip().lower())
@@ -255,6 +277,7 @@ const damageFormula = {formula_json};
 const halfOnSave = {half_on_save_json};
 const autoIds = new Set({auto_ids_json});
 
+{_LEGENDARY_RESISTANCE}
 const results = [];
 for (const tokenId of {target_ids_json}) {{
     const placeable = canvas.tokens.placeables.find(t => t.id === tokenId);
@@ -269,21 +292,24 @@ for (const tokenId of {target_ids_json}) {{
     const saveRolls = await targetActor.rollSavingThrow({{ability}}, {{configure: false}}, {{create: false}});
     if (!saveRolls?.length) {{ results.push({{tokenId, targetName, error: `could not roll a ${{ability}} save`}}); continue; }}
     const total = saveRolls[0].total;
-    const success = total >= dc;
+    let success = total >= dc;
 
     let damageDealt = 0;
+    const damage = damageFormula ? (await new Roll(damageFormula).evaluate()).total : 0;
+    const savedDamage = halfOnSave ? Math.floor(damage / 2) : 0;
+    const resisted = !success && await resist(targetActor, damage - savedDamage, !damageFormula);
+    success ||= resisted;
     if (damageFormula) {{
-        const dmgRoll = await new Roll(damageFormula).evaluate();
-        damageDealt = success ? (halfOnSave ? Math.floor(dmgRoll.total / 2) : 0) : dmgRoll.total;
+        damageDealt = success ? savedDamage : damage;
         if (damageDealt > 0) await (targetActor ?? placeable).applyDamage(damageDealt);
     }}
-    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, damageDealt}});
+    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, resisted, damageDealt}});
 }}
 
 const summary = results.map(r => r.deferred
     ? `${{r.targetName}} (rolling their own save)`
     : r.error ? `${{r.tokenId}}: ${{r.error}}`
-    : `${{r.targetName}}: ${{r.success ? 'saved' : 'failed'}} (${{r.saveTotal}} vs DC ${{dc}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
+    : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}} vs DC ${{dc}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
 ).join('; ');
 await ChatMessage.create({{content: summary, speaker: {{alias: 'GM'}}}});
 
@@ -352,7 +378,7 @@ return {{value: legres.value ?? 0, max: legres.max ?? 0}};
 
 def spend_legendary_resistance(actor_uuid: str) -> str:
     """Spend one use of legendary resistance, auto-succeeding a failed save.
-    Returns {ok, used, remaining} where used=true if a use was available.
+    Returns {ok, used, remaining, name} where used=true if a use was available.
     """
     actor_uuid_json = json.dumps(actor_uuid)
     return f"""
@@ -363,7 +389,7 @@ const current = legres.value ?? 0;
 if (current <= 0) return {{ok: true, used: false, remaining: 0}};
 const newValue = current - 1;
 await actor.update({{'system.resources.legres.spent': legres.max - newValue}});
-return {{ok: true, used: true, remaining: newValue}};
+return {{ok: true, used: true, remaining: newValue, name: actor.name}};
 """
 
 

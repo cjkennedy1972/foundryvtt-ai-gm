@@ -21,6 +21,8 @@
  * }
  */
 
+import { checkSaves, resist } from "./legendary-resistance.js";
+
 const MODULE_ID = "aigm-tts";
 
 // Cache the resolved voice list. getVoices() is async-populated in some
@@ -207,6 +209,8 @@ Hooks.once("socketlib.ready", () => {
   socket.register("stop", _gmOnly(_stop));
   socket.register("playUrl", _gmOnly(_playUrl));
   socket.register("reads", _gmOnly(_reads));
+  socket.register("resist", resist);
+  Hooks.on("midi-qol.postCheckSaves", (workflow) => checkSaves(workflow, (req) => socket.executeAsGM("resist", req)));
 
   const mod = game.modules.get(MODULE_ID);
   mod.api = {
