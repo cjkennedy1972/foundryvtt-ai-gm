@@ -155,12 +155,15 @@ def test_search_sends_query():
 
 def test_get_actors_normalises_execute_js_rows():
     c = client_with_pw({"execute-js": js([
-        {"id": "i1", "name": "Hero", "type": "character", "hasPlayerOwner": True, "hp": 5, "maxHp": 9},
+        {"id": "i1", "name": "Hero", "type": "character", "hasPlayerOwner": True, "hp": 5, "maxHp": 9,
+         "languages": ["common"]},
         {},
     ])})
     assert run(c.get_actors()) == [
-        {"name": "Hero", "uuid": "i1", "type": "character", "has_player_owner": True, "hp": 5, "max_hp": 9},
-        {"name": "Unknown", "uuid": "", "type": "unknown", "has_player_owner": False, "hp": None, "max_hp": None},
+        {"name": "Hero", "uuid": "i1", "type": "character", "has_player_owner": True, "hp": 5, "max_hp": 9,
+         "languages": ["common"]},
+        {"name": "Unknown", "uuid": "", "type": "unknown", "has_player_owner": False, "hp": None, "max_hp": None,
+         "languages": []},
     ]
 
 

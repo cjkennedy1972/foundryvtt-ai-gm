@@ -38,14 +38,17 @@ _FIND_JOIN_OPTION = """(name) => {
   return opt ? opt.value : null;
 }"""
 
-_CHAT_SEND = """async ({content, whisper}) => {
+_CHAT_SEND = """async ({content, whisper, language}) => {
   // Targets are Foundry user ids (what the engine validates and sends); a display name still works.
   const ids = whisper.map(target => {
     const user = game.users.get(target) ?? game.users.find(u => u.name === target);
     if (!user) throw new Error('unknown whisper target: ' + target);
     return user.id;
   });
-  const message = await ChatMessage.create({content, whisper: ids});
+  const message = await ChatMessage.create({
+    // In character, so Polyglot reads it again when a player selects another of their tokens.
+    content, whisper: ids, ...(language && {style: CONST.CHAT_MESSAGE_STYLES.IC, flags: {polyglot: {language}}}),
+  });
   return {id: message.id};
 }"""
 
@@ -349,7 +352,8 @@ class PlaywrightTransport:
         try:
             return await self._page.evaluate(
                 _CHAT_SEND,
-                {"content": params.get("content", ""), "whisper": params.get("whisper") or []},
+                {"content": params.get("content", ""), "whisper": params.get("whisper") or [],
+                 **({"language": params["language"]} if params.get("language") else {})},
             )
         except Exception as e:
             raise RuntimeError(f"Foundry error [chat-send]: {e}") from e

@@ -103,7 +103,7 @@ def test_get_actors_normalizes_entries():
     ]})
     actors = asyncio.run(c.get_actors())
     assert actors == [{"name": "Mara", "uuid": "Actor.1", "type": "character",
-                       "has_player_owner": True, "hp": 20, "max_hp": 25}]
+                       "has_player_owner": True, "hp": 20, "max_hp": 25, "languages": []}]
 
 
 def test_get_actors_falls_back_to_id_and_defaults():

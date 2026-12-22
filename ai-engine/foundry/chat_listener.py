@@ -2168,6 +2168,8 @@ class GameLoop:
                 line += f" [token_id: {token['id']}] {side} at ({int(token.get('x', 0))}, {int(token.get('y', 0))})"
             elif actor:
                 line += " — not on this map"
+            if actor.get("languages"):
+                line += f" — speaks {', '.join(actor['languages'])}"
             out.append(line)
             if actor and self._npc_registry:
                 try:

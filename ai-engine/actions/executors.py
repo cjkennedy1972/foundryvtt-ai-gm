@@ -13,6 +13,7 @@ from typing import Optional
 from foundry.client import FoundryClient
 from config import settings
 from immersion.cinema import CinemaDirector, reading_time
+from immersion.languages import tongue
 from immersion.soundscape import NONE, PLACES, play_soundscape
 from immersion.weather_fx import show_weather
 from tts import playback as tts_playback
@@ -91,7 +92,8 @@ async def execute_narrate(text: str, foundry: FoundryClient, source: Optional[st
 
 
 async def execute_speak(
-    npc_name: str, text: str, whisper_to: Optional[str] = None, foundry: FoundryClient = None, source: Optional[str] = None
+    npc_name: str, text: str, whisper_to: Optional[str] = None, foundry: FoundryClient = None,
+    source: Optional[str] = None, language: Optional[str] = None
 ) -> dict:
     """Speak as an NPC in Foundry chat, then play TTS audio with NPC-specific voice.
 
@@ -101,6 +103,8 @@ async def execute_speak(
     set, which then makes the echo guard treat the player's own real chat
     messages (posted under their character's name) as AI echoes and silently
     drop them.
+
+    A line in a language other than Common reaches only the players who know it, in chat, voice and subtitles alike.
     """
     # `is not False` on purpose: None means the lookup failed, and voicing a
     # real PC poisons ChatListener's AI-speaker set (see the docstring above).
@@ -111,7 +115,11 @@ async def execute_speak(
             "error": f"'{npc_name}' is a player character — the GM can't speak for them.",
         }
     whisper_list = [whisper_to] if whisper_to else []
-    result = await foundry.chat_message(text, speaker=npc_name, whisper=whisper_list)
+    foreign = await tongue(foundry, npc_name, language)
+    tagged = {"language": foreign["key"]} if foreign else {}
+    result = await foundry.chat_message(text, speaker=npc_name, whisper=whisper_list, **tagged)
+    # Set only when someone at the table does not follow the line; otherwise everyone hears it as usual.
+    only = {"only": foreign["understand"]} if foreign and foreign["lost"] else {}
     whisper_note = f" (whisper to {whisper_to})" if whisper_to else ""
     logger.info(f"[{npc_name}{whisper_note}] {text[:80]}...")
 
@@ -122,17 +130,20 @@ async def execute_speak(
 
     if tts_playback.is_active():
         npc_record = tts_playback.get_npc_record(npc_name)
-        spawn(tts_playback.speak(text, npc_name, npc_record, foundry))
+        spawn(tts_playback.speak(text, npc_name, npc_record, foundry, **only))
 
     # Storyteller's Cinema: the line on screen for everyone, with the NPC's portrait when known. Not for whispers.
     cinema = getattr(foundry, "cinema", None)
     if not whisper_to and isinstance(cinema, CinemaDirector) and settings.cinema_subtitles:
         record = tts_playback.get_npc_record(npc_name) if tts_playback.is_active() else None
         portrait = getattr(record, "portrait", None) or getattr(record, "img", None) or None
-        spawn(cinema.say(npc_name, text, portrait=portrait if isinstance(portrait, str) else None,
-                         duration_s=reading_time(text)))
+        look = {"portrait": portrait if isinstance(portrait, str) else None, "duration_s": reading_time(text)}
+        spawn(cinema.say(npc_name, text, **look, **only))
+        if only:
+            spawn(cinema.say(npc_name, "(speaks in a language you don't know)", **look, only=foreign["lost"]))
 
-    return {"type": "speak", "npc": npc_name, "result": result}
+    spoken = {"language": foreign["label"]} if foreign else {}
+    return {"type": "speak", "npc": npc_name, "result": result, **spoken}
 
 
 # npc_name(lower) -> loop-time of last presence check; avoids re-querying
