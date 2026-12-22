@@ -180,6 +180,14 @@ Hooks.once("init", () => {
   }
 });
 
+// Can this client's player read a chat line in this language? The same test Polyglot makes when it renders one.
+function _reads(lang) {
+  const p = game.polyglot;
+  if (!p) return null;
+  if (!p.knownLanguages.size) p.updateUserLanguages();
+  return p.isLanguageKnown(lang) || Boolean(game.user.character && p.isLanguageUnderstood(lang));
+}
+
 // socketlib handlers run for calls from ANY connected client, so a player could blast audio at the
 // table. Only GM-originated calls are honoured; socketlib puts the sender in this.socketdata.userId.
 function _gmOnly(fn) {
@@ -198,6 +206,7 @@ Hooks.once("socketlib.ready", () => {
   socket.register("speak", _gmOnly(_speak));
   socket.register("stop", _gmOnly(_stop));
   socket.register("playUrl", _gmOnly(_playUrl));
+  socket.register("reads", _gmOnly(_reads));
 
   const mod = game.modules.get(MODULE_ID);
   mod.api = {
@@ -205,6 +214,8 @@ Hooks.once("socketlib.ready", () => {
     speakAll: (payload) => socket.executeForEveryone("speak", payload),
     /** Speak only on the clients of these user ids. */
     speakTo: (userIds, payload) => socket.executeForUsers("speak", userIds, payload),
+    /** Ask a user's client whether they can read a language (null without Polyglot). */
+    reads: (userId, lang) => socket.executeAsUser("reads", userId, lang),
     /** Speak only on the local client. */
     speakLocal: (payload) => _speak(payload),
     /** Play a pre-generated audio URL on every client (server-TTS path). */

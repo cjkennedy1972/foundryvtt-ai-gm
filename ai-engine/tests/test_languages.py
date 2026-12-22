@@ -29,7 +29,7 @@ def _node(js):
     return json.loads(out.stdout)
 
 
-def _ask(npc, language=None, polyglot=True, omniglot=""):
+def _ask(npc, language=None, polyglot=True, omniglot="", reads="undefined", russian=False):
     """Run the real script against a small stand-in world."""
     f = SimpleNamespace(execute_js=AsyncMock(return_value={"result": None}))
     run(tongue(f, npc, language))
@@ -44,17 +44,35 @@ def _ask(npc, language=None, polyglot=True, omniglot=""):
       globalThis.CONFIG = {DND5E: {languages: {standard: {label: 'Standard', children: {common: 'Common', goblin: 'Goblin'}},
         exotic: {label: 'Exotic', children: {kenderspeak: 'Kenderspeak', cant: "Thieves' Cant"}}}}};
       globalThis.game = {i18n: {localize: s => s}, users, actors, scenes: {active: {tokens: []}},
-        modules: new Map([['polyglot', {active: %s}]]),
-        polyglot: {omniglot: '%s', comprehendLanguages: '', truespeech: '', provider: {languages: {goblin: {label: 'Goblin'}},
+        modules: new Map([['polyglot', {active: %s}], ['aigm-tts', {api: {reads: %s}}]]),
+        polyglot: {omniglot: '%s', comprehendLanguages: '', truespeech: '', provider: {languageRarities: ['standard', 'exotic'], languages: {goblin: {label: 'Goblin'}},
           getUserLanguages: a => [a.system.traits.languages.value, new Set()]}}};
-    """ % (json.dumps(polyglot), omniglot)
-    return _node(f"{stub}\nconsole.log(JSON.stringify((() => {{ {f.execute_js.await_args.args[0]} }})()))")
+      if (%s) CONFIG.DND5E.languages = {standard: {label: 'Стандартные', children: {common: 'Общий', elvish: 'Эльфийский'}}};
+    """ % (json.dumps(polyglot), reads, omniglot, json.dumps(russian))
+    return _node(f"{stub}\n(async () => {{ {f.execute_js.await_args.args[0]} }})().then(r => console.log(JSON.stringify(r)))")
 
 
 @needs_node
 def test_who_follows_a_line():
     assert _ask("Boss", "Goblin") == GOBLIN                         # the unassigned player counts by the PC they own
     assert _ask("Boss", "goblin", omniglot="all")["lost"] == []     # Dor knows the "speaks everything" language
+
+
+@needs_node
+def test_each_players_client_decides_when_it_answers():
+    """Dor has selected a token that knows Goblin, and Sil's client does not answer."""
+    out = _ask("Boss", "Goblin", reads="async id => { if (id === 'elf') throw new Error('old module'); return true; }")
+    assert out["understand"] == ["gm", "elf", "dwarf"]
+    assert _ask("Boss", "Goblin", reads="async () => false")["lost"] == ["elf", "dwarf"]
+    assert _ask("Boss", "Goblin", reads="() => new Promise(() => {})") == GOBLIN      # a hung client
+
+
+@needs_node
+def test_language_names_in_other_alphabets():
+    assert _ask("Boss", "Эльфийский", russian=True)["key"] == "elvish"
+    assert _ask("Boss", "Общий", russian=True) is None
+    assert _ask("Boss", "Стандартные", russian=True) == {"unknown": True}      # a group, not a language
+    assert _ask("Boss", "???") == {"unknown": True}
 
 
 @needs_node
