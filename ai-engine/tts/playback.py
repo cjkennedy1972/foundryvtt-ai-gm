@@ -164,13 +164,14 @@ def _browser_payload(text: str, voice_name: str) -> dict:
     }
 
 
-async def _play_browser(text: str, voice_name: str, foundry: FoundryClient):
-    """Broadcast Web Speech API playback to all clients via the aigm-tts module."""
+async def _play_browser(text: str, voice_name: str, foundry: FoundryClient, only: Optional[list] = None):
+    """Broadcast Web Speech API playback via the aigm-tts module, to all clients or the user ids in `only`."""
     import json as _json
     payload_js = _json.dumps(_browser_payload(text, voice_name))
+    call = f"speakAll({payload_js})" if only is None else f"speakTo({_json.dumps(only)},{payload_js})"
     js = (
         f"const m=game.modules.get('aigm-tts');"
-        f"if(m&&m.api){{m.api.speakAll({payload_js});return{{ok:true}};}}"
+        f"if(m&&m.api){{m.api.{call};return{{ok:true}};}}"
         f"return{{ok:false,error:'aigm-tts module not active'}};"
     )
     try:
@@ -182,8 +183,10 @@ async def _play_browser(text: str, voice_name: str, foundry: FoundryClient):
         logger.warning(f"[TTS] browser speakAll failed: {e}")
 
 
-async def _play_tts(audio_url: str, foundry: FoundryClient):
-    """Trigger Foundry to play a TTS audio URL for all clients."""
+async def _play_tts(audio_url: str, foundry: FoundryClient, only: Optional[list] = None):
+    """Trigger Foundry to play a TTS audio URL for all clients, or for the user ids in `only`."""
+    import json as _json
+    push = "true" if only is None else _json.dumps({"recipients": only})
     # Broadcast playback to all clients via Foundry's native AudioHelper
     # (v13: foundry.audio.AudioHelper; v11-12: global). The second arg `true`
     # pushes to every connected client. The engine serves the audio with CORS
@@ -192,7 +195,7 @@ async def _play_tts(audio_url: str, foundry: FoundryClient):
         f"const url={audio_url!r}, vol={_tts_volume};"
         f"const AH=(globalThis.foundry?.audio?.AudioHelper)??(typeof AudioHelper!=='undefined'?AudioHelper:null);"
         f"if(!AH)return{{ok:false,error:'no AudioHelper'}};"
-        f"AH.play({{src:url,volume:vol,loop:false}},true);return{{ok:true}};"
+        f"AH.play({{src:url,volume:vol,loop:false}},{push});return{{ok:true}};"
     )
     try:
         res = await foundry.execute_js(js)
@@ -311,8 +314,8 @@ async def _narrate_server(text: str, foundry: FoundryClient):
         _chat_listener._reset_idle_timer(_escalate=True)
 
 
-async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient):
-    """Play NPC TTS for a `speak` action. Fire-and-forget (spawn this).
+async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient, only: Optional[list] = None):
+    """Play NPC TTS for a `speak` action, to everyone or the user ids in `only`. Fire-and-forget (spawn this).
 
     Synthesizes sentence-by-sentence. Cancellable via stop_playback().
     """
@@ -336,10 +339,10 @@ async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient):
                 pass
 
         if _tts_engine == "browser":
-            await _speak_browser(text, npc_name, npc_record, foundry)
+            await _speak_browser(text, npc_name, npc_record, foundry, only)
             return
 
-        await _speak_server(text, npc_name, npc_record, foundry)
+        await _speak_server(text, npc_name, npc_record, foundry, only)
     except asyncio.CancelledError:
         logger.info(f"[TTS] NPC speech for '{npc_name}' cancelled by player input")
     except Exception as e:
@@ -351,7 +354,7 @@ async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient):
                 _active_playback_task = None
 
 
-async def _speak_browser(text: str, npc_name: str, npc_record, foundry: FoundryClient):
+async def _speak_browser(text: str, npc_name: str, npc_record, foundry: FoundryClient, only: Optional[list] = None):
     """Browser-engine NPC speech with estimated duration."""
     voice = _voice_assigner.get_voice(npc_name, npc_record) if _voice_assigner else "echo"
     sentences = _split_sentences(text)
@@ -359,7 +362,7 @@ async def _speak_browser(text: str, npc_name: str, npc_record, foundry: FoundryC
         return
 
     for sentence in sentences:
-        await _play_browser(sentence, voice, foundry)
+        await _play_browser(sentence, voice, foundry, only)
         word_count_sent = len(sentence.split())
         duration = max(0.8, word_count_sent * 0.15)
         try:
@@ -371,7 +374,7 @@ async def _speak_browser(text: str, npc_name: str, npc_record, foundry: FoundryC
         _chat_listener._reset_idle_timer(_escalate=True)
 
 
-async def _speak_server(text: str, npc_name: str, npc_record, foundry: FoundryClient):
+async def _speak_server(text: str, npc_name: str, npc_record, foundry: FoundryClient, only: Optional[list] = None):
     """Server-engine NPC speech with sentence-by-sentence synthesis.
 
     Synthesizes and plays NPC dialogue sequentially. Logs when audio begins and
@@ -387,7 +390,7 @@ async def _speak_server(text: str, npc_name: str, npc_record, foundry: FoundryCl
             url = await _tts_service.speak(sentence, npc_name, npc_record)
             if url:
                 duration = _duration_from_url(url)
-                await _play_tts(url, foundry)
+                await _play_tts(url, foundry, only)
                 if i == 0:
                     # Barge-in measurement: audio began on first sentence
                     logger.info(f"[TTS] Audio began on first sentence for '{npc_name}' (sentence 1/{len(sentences)})")

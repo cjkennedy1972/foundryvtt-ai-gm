@@ -324,13 +324,17 @@ class FoundryClient:
 
     # --- FoundryVTT API methods ---
 
-    async def chat_message(self, text: str, speaker: str = "", whisper: List[str] = None) -> dict:
+    async def chat_message(self, text: str, speaker: str = "", whisper: List[str] = None,
+                           language: Optional[str] = None) -> dict:
         # The speaker is not sent: Foundry never set an alias either, and the engine's echo guard treats
         # an empty alias as "posted by the AI".
         # No retry: a timeout does not cancel the page-side ChatMessage.create, so replaying would post it again.
         # ChatMessage content is rendered as HTML, so only allowlisted markup gets through.
         from utils.chat_html import sanitize_chat_html
-        return await self._send("chat-send", content=sanitize_chat_html(text), speaker=speaker, whisper=whisper or [])
+        # `language` is a Polyglot language key: players who do not know it see runes.
+        extra = {"language": language} if language else {}
+        return await self._send("chat-send", content=sanitize_chat_html(text), speaker=speaker, whisper=whisper or [],
+                                **extra)
 
     async def roll(self, formula: str, speaker: str = "", flavor: str = None) -> dict:
         # createChatMessage=True makes this a real Foundry roll posted to chat so
@@ -495,6 +499,7 @@ class FoundryClient:
                 "  name: a.name,"
                 "  type: a.type,"
                 "  hasPlayerOwner: a.hasPlayerOwner,"
+                "  languages: game.modules.get('polyglot')?.active ? [...(a.system?.traits?.languages?.value ?? [])] : [],"
                 "  hp: a.system?.attributes?.hp?.value ?? null,"
                 "  maxHp: a.system?.attributes?.hp?.max ?? null"
                 "}));"
@@ -511,6 +516,7 @@ class FoundryClient:
                         "has_player_owner": entry.get("hasPlayerOwner", False),
                         "hp": entry.get("hp"),
                         "max_hp": entry.get("maxHp"),
+                        "languages": entry.get("languages") or [],
                     })
             logger.info(f"get_actors found {len(actors)} actors (world_only={world_only}): {[a['name'] for a in actors]}")
             return actors

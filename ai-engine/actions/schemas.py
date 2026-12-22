@@ -70,6 +70,8 @@ class SpeakAction(BaseModel):
     npc_name: str = Field(..., min_length=1, max_length=200)
     text: str = Field(..., min_length=1, max_length=4000)
     whisper_to: Optional[str] = Field(None, min_length=1, max_length=200)
+    language: Optional[str] = Field(None, max_length=50,
+                                    description="Language the line is spoken in, when not Common")
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
 

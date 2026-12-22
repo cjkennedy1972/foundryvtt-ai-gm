@@ -18,7 +18,7 @@ import html
 import json
 import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +60,8 @@ class CinemaDirector:
         return self._available
 
     async def say(self, speaker: str, text: str, *, portrait: Optional[str] = None, side: str = "left",
-                  duration_s: Optional[float] = None) -> bool:
-        """Show `text` as a subtitle (with `speaker`'s portrait) on every client."""
+                  duration_s: Optional[float] = None, only: Optional[List[str]] = None) -> bool:
+        """Show `text` as a subtitle (with `speaker`'s portrait) on every client, or just those of the users in `only`."""
         if not text or not await self.available():
             return False
         options: Dict[str, Any] = {"side": side if side in ("left", "right") else "left"}
@@ -69,9 +69,13 @@ class CinemaDirector:
             options["portrait"] = str(portrait)
         if duration_s:
             options["duration"] = int(duration_s * 1000)                       # Cinema wants milliseconds
-        shown = await self._js(
-            f"await window.StorytellerCinema.say({json.dumps(html.escape(speaker or 'GM'))}, "
-            f"{json.dumps(html.escape(text))}, {json.dumps(options)}); return true;")
+        line = f"{json.dumps(html.escape(speaker or 'GM'))}, {json.dumps(html.escape(text))}, {json.dumps(options)}"
+        if only is None:
+            shown = await self._js(f"await window.StorytellerCinema.say({line}); return true;")
+        else:                                                                 # the call `say` makes, to fewer clients
+            shown = await self._js(
+                f"const socket = game.modules.get('{MODULE_ID}')?.socket; if (!socket) return false; "
+                f"await socket.executeForUsers('showSubtitle', {json.dumps(only)}, {line}); return true;")
         return bool(shown)
 
     async def clear_subtitles(self) -> bool:

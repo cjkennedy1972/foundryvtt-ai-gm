@@ -473,7 +473,7 @@ async def test_speak_browser_assigns_voice_via_voice_assigner(instant_sleep, mon
     await playback.speak("Hee hee, caught you!", "Pip", {"name": "Pip"}, foundry)
 
     assigner.get_voice.assert_called_once_with("Pip", {"name": "Pip"})
-    assert play_browser.await_args_list[0].args == ("Hee hee, caught you!", "shimmer", foundry)
+    assert play_browser.await_args_list[0].args == ("Hee hee, caught you!", "shimmer", foundry, None)
 
 
 @pytest.mark.asyncio
@@ -486,7 +486,7 @@ async def test_speak_browser_falls_back_to_echo_without_voice_assigner(instant_s
 
     await playback.speak("Hello.", "Guard", None, foundry)
 
-    assert play_browser.await_args_list[0].args == ("Hello.", "echo", foundry)
+    assert play_browser.await_args_list[0].args == ("Hello.", "echo", foundry, None)
 
 
 @pytest.mark.asyncio
@@ -589,7 +589,7 @@ async def test_narrate_dispatch_logs_on_unexpected_exception(monkeypatch, caplog
 async def test_speak_dispatch_logs_on_unexpected_exception(monkeypatch, caplog):
     playback.configure(MagicMock(), None, engine="server")
 
-    async def boom(_text, _name, _record, _foundry):
+    async def boom(_text, _name, _record, _foundry, _only):
         raise ValueError("npc voice engine exploded")
 
     monkeypatch.setattr(playback, "_speak_server", boom)

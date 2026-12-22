@@ -203,6 +203,8 @@ Hooks.once("socketlib.ready", () => {
   mod.api = {
     /** Speak on every connected client (including this one). */
     speakAll: (payload) => socket.executeForEveryone("speak", payload),
+    /** Speak only on the clients of these user ids. */
+    speakTo: (userIds, payload) => socket.executeForUsers("speak", userIds, payload),
     /** Speak only on the local client. */
     speakLocal: (payload) => _speak(payload),
     /** Play a pre-generated audio URL on every client (server-TTS path). */

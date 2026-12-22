@@ -22,6 +22,10 @@ With [Dynamic Soundscapes](https://foundryvtt.com/packages/dynamic-soundscapes) 
 
 All the sounds sit in one playlist, "AI GM Soundscapes", which the engine creates once and never overwrites. Replace or add sounds there in Foundry. Delete the playlist to get the original back.
 
+### NPC languages
+
+With [Polyglot](https://foundryvtt.com/packages/polyglot) active, an NPC can say a line in any language Foundry knows. Players whose character knows it read and hear the line as usual. Everyone else sees runes in chat, hears no voice, and gets a subtitle saying they don't know the language. The GM picks the language per line. An NPC who knows languages but not Common, and isn't telepathic, always uses its own.
+
 ### Player interaction
 
 - **`/npc` chat** — Players talk directly to NPCs; the NPC answers from its record, goals, and vault lore.
