@@ -689,6 +689,16 @@ describe('campaign wizard', () => {
     })
   })
 
+  describe('buildCampaign error status', () => {
+    it('surfaces an error status returned with HTTP 200', async () => {
+      safeFetch.mockResolvedValue(ok({ status: 'error', error: "Foundry is serving 'Toril', not 'x'" }))
+
+      await store().buildCampaign()
+
+      expect(store().campaignWizard.buildError).toBe("Foundry is serving 'Toril', not 'x'")
+    })
+  })
+
   describe('importCampaign', () => {
     it('posts the import fields with defaults', async () => {
       safeFetch.mockResolvedValue(ok({ status: 'ok' }))

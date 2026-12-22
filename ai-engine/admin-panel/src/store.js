@@ -189,6 +189,7 @@ export const useStore = create(
           campaignWizard: {
             ...s.campaignWizard,
             buildResult: data,
+            buildError: data.status === 'error' ? (data.error || 'Build failed') : null,
             buildInProgress: false
           }
         }))
