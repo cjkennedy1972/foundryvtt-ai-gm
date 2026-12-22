@@ -8,7 +8,7 @@ cannot corrupt the game state.
 """
 
 import re
-from typing import Optional, List
+from typing import Literal, Optional, List
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -381,6 +381,27 @@ class PlaceTokenAction(BaseModel):
     model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
 
 
+class BringReinforcementsAction(BaseModel):
+    source: Optional[str] = Field(None)
+    """bring creatures onto the current map with a visible arrival; they join a fight already under way."""
+
+    actor_name: Optional[str] = Field(None, max_length=200)
+    uuid: Optional[str] = Field(None, max_length=200, description="Actor uuid (alternative to actor_name)")
+    count: int = Field(1, ge=1, le=8, description="How many arrive")
+    x: float = Field(..., ge=0, le=MAX_COORD)
+    y: float = Field(..., ge=0, le=MAX_COORD)
+    arrival: Literal["portal", "smoke", "lightning", "ground", "walk"] = Field("portal")
+    disposition: Optional[Literal[-1, 0, 1]] = Field(None, description="Default: the actor's own")
+
+    @model_validator(mode="after")
+    def _require_identifier(self):
+        if not (self.actor_name or self.uuid):
+            raise ValueError("bring_reinforcements requires actor_name or uuid")
+        return self
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
+
+
 class ConfigureSceneAction(BaseModel):
     source: Optional[str] = Field(None)
     """update scene-level vision, lighting, and grid settings."""
@@ -706,6 +727,7 @@ ACTION_SCHEMAS: dict[str, type[BaseModel]] = {
     "place_lights": PlaceLightsAction,
     "place_sounds": PlaceSoundsAction,
     "place_token": PlaceTokenAction,
+    "bring_reinforcements": BringReinforcementsAction,
     "configure_scene": ConfigureSceneAction,
     "setup_scene": SetupSceneAction,
     "generate_map": GenerateMapAction,

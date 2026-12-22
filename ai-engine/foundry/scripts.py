@@ -699,6 +699,19 @@ return {{ok: true, combatId: combat.id}};
 """
 
 
+def get_token_hp() -> str:
+    """Current HP of every token on the current scene: {tokenId: hp}, leaving out tokens that have none.
+
+    Scene data does not carry it: HP belongs to each token's own (synthetic, when unlinked) actor.
+    """
+    return """
+const scene = game.scenes.active ?? game.scenes.viewed;
+if (!scene) return null;
+return Object.fromEntries(scene.tokens.map(t => [t.id, t.actor?.system?.attributes?.hp?.value])
+  .filter(([, hp]) => typeof hp === 'number'));
+"""
+
+
 def set_combat_turn(round_number: int, turn_index: int) -> str:
     """Set the active scene's Combat round/turn directly (no dialogs, no
     nextTurn() hook side effects) to mirror CombatLoop's own state.

@@ -26,6 +26,12 @@ All the sounds sit in one playlist, "AI GM Soundscapes", which the engine create
 
 With [Polyglot](https://foundryvtt.com/packages/polyglot) active, an NPC can say a line in any language Foundry knows. Players whose character knows it read and hear the line as usual. Everyone else sees runes in chat, hears no voice, and gets a subtitle saying they don't know the language. The GM picks the language per line. An NPC who knows languages but not Common, and isn't telepathic, always uses its own.
 
+### Reinforcements
+
+The `bring_reinforcements` action brings up to eight creatures onto the current map with an arrival effect: a portal, smoke, lightning, cracking ground, or a plain entrance on foot. Each one gets a free square that no wall cuts off from the arrival point. [Portal](https://foundryvtt.com/packages/portal-lib) places them, and Sequencer with JB2A draws the effect. Without those modules the creatures still arrive, with no effect.
+
+Creatures that turn up during a fight join the end of its turn order when the current turn ends.
+
 ### Player interaction
 
 - **`/npc` chat** — Players talk directly to NPCs; the NPC answers from its record, goals, and vault lore.

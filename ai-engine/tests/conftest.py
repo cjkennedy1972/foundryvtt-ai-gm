@@ -49,6 +49,7 @@ BLOCKED_FROM_PLAYER_TURNS = {
 # satisfy (e.g. "one of these two optional fields is required").
 _PAYLOAD_OVERRIDES = {
     "place_token": {"actor_name": "placeholder", "x": 1.0, "y": 1.0},
+    "bring_reinforcements": {"actor_name": "placeholder", "x": 1.0, "y": 1.0},
 }
 
 

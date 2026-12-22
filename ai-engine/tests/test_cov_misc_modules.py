@@ -4,7 +4,7 @@ import asyncio
 
 from campaign.modules import (
     aura_effects, betterroofs, dynamic_soundscapes, fog_weaver, inactive_tokens,
-    item_piles, levels, midi_qol, portal, quartermaster, smalltime,
+    item_piles, levels, midi_qol, quartermaster, smalltime,
 )
 from campaign.modules import patrol
 from campaign.modules.registry import NpcContext
@@ -30,17 +30,6 @@ def test_inactive_tokens_marks_hidden_and_ambushers():
         assert c.prototype_token["flags"]["inactive-tokens"] == {"inactive": True}
     c = _ctx({"hidden": False})
     inactive_tokens.on_npc(c)
-    assert c.prototype_token == {}
-
-
-def test_portal_marks_summons_and_reinforcements():
-    for npc in ({"is_summon": True}, {"reinforcement_type": "wave"}):
-        c = _ctx(npc)
-        portal.on_npc(c)
-        assert c.prototype_token["flags"]["portal"] == {
-            "placementEffect": True, "sourceType": "teleport"}
-    c = _ctx({})
-    portal.on_npc(c)
     assert c.prototype_token == {}
 
 

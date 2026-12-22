@@ -75,6 +75,8 @@ class CombatLoop:
         # restored if someone heals them back above 0.
         self._dead_pc_tokens: dict[str, dict] = {}
         self._round_number = 1
+        # Tokens that turned up mid-fight, waiting for the current turn to end (see _admit_arrivals).
+        self._arrivals: List[str] = []
         self._on_turn_start_callback: Optional[Callable] = None
         self._on_turn_complete_callback: Optional[Callable] = None
         # Combat lifecycle callbacks
@@ -144,6 +146,7 @@ class CombatLoop:
         self._round_number = 1
         self._current_turn_index = 0
         self._degraded_mode = False
+        self._arrivals = []
 
         # Parse token data into NPCs and PCs.
         # Disposition: 1=friendly, 0=neutral, -1=hostile. A token MUST have
@@ -469,6 +472,7 @@ class CombatLoop:
                     turn_order=self._turn_order
                 )
                 await self.state_tracker.save()
+                await self._admit_arrivals()
                 if await self._check_combat_end():
                     await self._end_combat()
                     break
@@ -532,6 +536,9 @@ class CombatLoop:
                 turn_order=self._turn_order
             )
             await self.state_tracker.save()
+
+            # Before the end check, so reinforcements keep a fight going when the last foe has just dropped.
+            await self._admit_arrivals()
 
             # Check end conditions after every turn so a fight stops the moment
             # one side is wiped out, not just at the round boundary.
@@ -1012,6 +1019,38 @@ You may issue up to 2-3 actions for this turn. Use:
         self._on_turn_advance = callback
         logger.info("[Combat] Turn advance callback registered")
 
+    def add_arrivals(self, token_ids: List[str]) -> bool:
+        """Queue tokens that turned up mid-fight. They join when the current turn ends. False when no fight is on."""
+        if not (self._running or self._starting):
+            return False
+        self._arrivals = self._arrivals + list(token_ids)
+        return True
+
+    async def _admit_arrivals(self) -> None:
+        """Put queued arrivals at the end of the turn order, here and in Foundry's combat tracker.
+
+        Runs between turns only: _check_combat_end rebuilds the token lists across awaits, so adding to them from the
+        action that placed the token could lose it.
+        """
+        waiting = [tid for tid in dict.fromkeys(self._arrivals) if tid not in self._turn_order]
+        self._arrivals = []
+        if not waiting:
+            return
+        try:
+            on_scene = {t["id"]: t for t in await self._live_tokens()}
+        except Exception as e:
+            logger.warning(f"[Combat] Could not read the arrivals; trying again next turn: {e}")
+            self._arrivals = waiting + self._arrivals
+            return
+        joined = [on_scene[tid] for tid in waiting if tid in on_scene and on_scene[tid].get("disposition") is not None]
+        if not joined:
+            return
+        for token in joined:
+            (self._npc_tokens if token["disposition"] < 0 else self._pc_tokens).append(token)
+            self._turn_order.append(token["id"])
+        logger.info(f"[Combat] Joined the fight: {', '.join(t.get('name', 'Unknown') for t in joined)}")
+        await self._sync_foundry_combat()
+
     def _reanchor_turn_index(self, acted_token_id: str, acted_pos: int) -> None:
         """Prune dead combatants from _turn_order and point the turn index at
         the combatant who follows the one that just acted.
@@ -1039,6 +1078,25 @@ You may issue up to 2-3 actions for this turn. Use:
             self._current_turn_index = max(0, acted_pos - removed_before)
         self._turn_order = pruned
 
+    async def _live_tokens(self) -> List[Dict[str, Any]]:
+        """The scene's tokens with their current HP. Raises when either cannot be read, rather than letting an
+        unanswered question look like everyone being at 0 HP."""
+        from foundry import scripts
+        tokens = await self.foundry.get_scene_tokens()
+        try:
+            res = await self.foundry.execute_js(scripts.get_token_hp())
+        except Exception as e:
+            logger.warning(f"[Combat] Could not read the tokens' HP: {e}")
+            res = None
+        hp = res.get("result") if isinstance(res, dict) else None
+        if not isinstance(hp, dict):
+            hp = {}
+            if not tokens or any("hp" not in t and "currentHP" not in t and "data" not in t for t in tokens):
+                raise RuntimeError("Foundry did not return the tokens' HP")
+        elif hp and not tokens:
+            raise RuntimeError("Foundry did not return the tokens")      # the client answers a failed read with []
+        return [{**t, "hp": hp[t["id"]]} if t.get("id") in hp else t for t in tokens]
+
     async def _check_combat_end(self) -> bool:
         """Check if combat should end (all NPCs defeated or all PCs defeated).
 
@@ -1046,9 +1104,11 @@ You may issue up to 2-3 actions for this turn. Use:
         then checks if one side is fully eliminated.  On failure, prunes
         stale tokens from the internal lists to prevent zombie combatants.
         """
+        if self._arrivals:
+            return False        # their read failed, so they have not joined yet: a side that looks beaten may not be
         try:
             # Refresh token data from Foundry for live HP
-            fresh_tokens = await self.foundry.get_scene_tokens()
+            fresh_tokens = await self._live_tokens()
             token_map = {t["id"]: t for t in fresh_tokens}
 
             # Filter to tokens still in the encounter
@@ -1130,6 +1190,8 @@ You may issue up to 2-3 actions for this turn. Use:
             try:
                 fresh = await self.foundry.get_scene_tokens()
                 fresh_ids = {ft["id"] for ft in fresh}
+                if not fresh_ids:       # get_scene_tokens answers [] when it fails; nobody has left the map
+                    return False
                 self._npc_tokens = [
                     t for t in self._npc_tokens if t["id"] in fresh_ids
                 ]

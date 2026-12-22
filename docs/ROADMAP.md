@@ -136,8 +136,6 @@ Installed modules the AI-GM does not use yet:
   on and off themselves.
 - **Quartermaster** — credit quest rewards and shared loot to the party stash rather
   than dropping an Item Piles pile.
-- **Portal** (`portal-lib`) — spawn summons and reinforcements with Portal's placement
-  and teleport effects.
 
 ### Still open — conditional on a physical/voice table
 - **Live transcription (STT / push-to-talk)** [Familiar + Loremaster] — lets the AI GM

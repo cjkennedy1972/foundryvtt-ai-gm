@@ -12,6 +12,7 @@ from typing import Optional
 
 from foundry.client import FoundryClient
 from config import settings
+from immersion.arrivals import arrive
 from immersion.cinema import CinemaDirector, reading_time
 from immersion.languages import tongue
 from immersion.soundscape import NONE, PLACES, play_soundscape
@@ -1753,11 +1754,32 @@ async def execute_place_sounds(
     return {"type": "place_sounds", "count": len(sounds), "result": result}
 
 
+def _join_fight(app_state, token_ids: list) -> bool:
+    """Give creatures that turn up mid-fight a place in the turn order. False when no fight is running."""
+    loop = getattr(app_state, "combat_loop", None)
+    return bool(loop and token_ids and loop.add_arrivals(token_ids))
+
+
+async def execute_bring_reinforcements(
+    x: float, y: float, actor_name: Optional[str] = None, uuid: Optional[str] = None, count: int = 1,
+    arrival: str = "portal", disposition: Optional[int] = None,
+    foundry: FoundryClient = None, app_state=None, source: Optional[str] = None
+) -> dict:
+    """Bring creatures onto the current map with a visible arrival, and into the fight if one is running."""
+    result = await arrive(foundry, name=actor_name, uuid=uuid, count=count, x=x, y=y,
+                          arrival=arrival, disposition=disposition)
+    _require("error" not in result, f"Reinforcements did not arrive: {result.get('error')}")
+    # A neutral bystander takes no turns; everyone else fights.
+    joined = result["disposition"] != 0 and _join_fight(app_state, result["token_ids"])
+    logger.info(f"[Token] {len(result['token_ids'])}x '{result['actor']}' arrived ({arrival}, joined fight: {joined})")
+    return {"type": "bring_reinforcements", "success": True, "joined_fight": joined, **result}
+
+
 async def execute_place_token(
     actor_name: Optional[str] = None, x: float = 0.0, y: float = 0.0,
     disposition: int = 0, hidden: bool = False,
     uuid: Optional[str] = None,
-    foundry: FoundryClient = None, source: Optional[str] = None
+    foundry: FoundryClient = None, source: Optional[str] = None, app_state=None
 ) -> dict:
     """Place an actor's token on the current scene (by name or uuid)."""
     result = await foundry.place_token(
@@ -1776,6 +1798,9 @@ async def execute_place_token(
             logger.debug(f"[Token] Tracked scene {scene_id} from token placement")
         except Exception as e:
             logger.debug(f"[Token] Could not track scene: {e}")
+
+    if disposition < 0 and not hidden:
+        _join_fight(app_state, [tid] if (tid := _extract_token_id(result)) else [])
 
     return {"type": "place_token", "actor": actor_name, "x": x, "y": y, "result": result}
 
@@ -2135,6 +2160,7 @@ ACTION_HANDLERS = {
     "place_lights": execute_place_lights,
     "place_sounds": execute_place_sounds,
     "place_token": execute_place_token,
+    "bring_reinforcements": execute_bring_reinforcements,
     "configure_scene": execute_configure_scene,
     "setup_scene": execute_setup_scene,
     "generate_map": execute_generate_map,

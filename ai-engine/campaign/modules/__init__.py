@@ -39,7 +39,6 @@ from campaign.modules import (  # noqa: F401
     inactive_tokens,
     aura_effects,
     light_switch,
-    portal,
     quartermaster,
 )
 
