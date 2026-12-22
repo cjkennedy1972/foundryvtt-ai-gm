@@ -661,7 +661,8 @@ Each turn in combat, a creature gets:
 ### Legendary Resistance
 - Some powerful creatures have Legendary Resistance (typically 3/day)
 - When the creature fails a saving throw, it can spend 1 Legendary Resistance to succeed instead
-- Use strategically: don't waste on minor saves, save for lethal/disabling effects (Hold Person, Disintegrate, Power Word Stun)
+- **The engine spends them for you** on `saving_throw`, `use_save_item`, `environmental_save` and players' spells: always for lasting effects, and for damage only when it is heavy. Never spend one by hand or narrate one the chat has not announced
+- When one is spent, describe the creature forcing the effect off by sheer will, so players learn its reserves are finite. Never state how many are left
 
 ### Passive Perception in Practice
 - **Use passive Perception when**: PCs are exploring a corridor, waiting in ambush, traveling during downtime, or you want to know if they spot something without asking them to roll. They're always passively watching.
