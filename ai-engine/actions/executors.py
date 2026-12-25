@@ -879,7 +879,7 @@ async def execute_skill_check(
             return _lookup_failed_result("skill_check")
         if pc_name:
             await foundry.chat_message(
-                f"🎲 **{pc_name}**, make a **{skill.title()}** check (DC {dc})"
+                f"🎲 **{pc_name}**, make a **{skill.title()}** check"
                 f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
@@ -920,7 +920,7 @@ async def execute_saving_throw(
             return _lookup_failed_result("saving_throw")
         if pc_name:
             await foundry.chat_message(
-                f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw (DC {dc})"
+                f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw"
                 f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
@@ -1143,8 +1143,6 @@ async def execute_passive_check(
     Passive score = 10 + skill mod (+ proficiency if trained).
     Used in exploration/downtime; combat typically uses active rolls.
     """
-    reason_text = f" ({reason})" if reason else ""
-
     # Only passive Perception is commonly used; others default to active rolls
     if skill.lower() not in ["perception", "prc"]:
         logger.info(f"[Passive Check] {skill} is not typically passive — recommend active roll")
@@ -1162,21 +1160,13 @@ async def execute_passive_check(
         logger.warning(f"[Passive Check] Could not calculate passive score: {e}")
         passive_score = 10
 
-    actor_name = await _player_actor_name(actor_uuid, foundry) or actor_uuid
-    success = passive_score >= dc
-
-    message = f"🔍 **{actor_name}** passive {skill.title()}: {passive_score} vs DC {dc}{reason_text} — "
-    message += f"{'**Success!**' if success else '**Failure.** (Hidden things go unnoticed.)'}"
-
-    await foundry.chat_message(message, speaker="GM")
-    logger.info(f"[Passive Check] {actor_name} passive {skill}: {passive_score} vs DC {dc}: {'SUCCESS' if success else 'FAILURE'}")
-
     return {
         "type": "passive_check",
         "skill": skill,
         "dc": dc,
         "passive_score": passive_score,
-        "success": success,
+        "success": True,
+        "passed": passive_score >= dc,
         "reason": reason,
     }
 
@@ -1336,7 +1326,7 @@ async def execute_use_save_item(
     """Trigger a save-based item/spell (breath weapon, AoE spell) against
     one or more targets, via the item's real dnd5e "save" Activity.
 
-    Player-owned targets are deferred (told the ability/DC, not auto-rolled)
+    Player-owned targets are deferred (told the ability, not auto-rolled)
     same as execute_roll/execute_skill_check/execute_saving_throw; NPC
     targets are resolved for real (see foundry/scripts.py:resolve_item_save).
     """
@@ -1363,7 +1353,7 @@ async def execute_use_save_item(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{(result.get('ability') or '').title()}** saving throw (DC {result.get('dc')}) "
+            f"**{(result.get('ability') or '').title()}** saving throw "
             f"against {item_name}! (Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )
@@ -1417,7 +1407,7 @@ async def execute_environmental_save(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{ability.title()}** saving throw (DC {dc}){reason_text}. "
+            f"**{ability.title()}** saving throw{reason_text}. "
             "(Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )

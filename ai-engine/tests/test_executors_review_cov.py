@@ -482,9 +482,18 @@ def test_passive_perception_compares_against_the_dc_inclusively(score, dc, ok):
     f.get_actors.return_value = [PC]
     f.get_passive_perception.return_value = {"passivePerception": score}
     out = run(ex.execute_passive_check("Actor.hero", "Perception", dc, reason="ambush", foundry=f))
-    assert out["success"] is ok and out["passive_score"] == score
-    msg = f.chat_message.await_args.args[0]
-    assert f"**Hero** passive Perception: {score} vs DC {dc} (ambush)" in msg and ("Success" in msg) is ok
+    assert out["success"] is True and out["passed"] is ok and out["passive_score"] == score
+    f.chat_message.assert_not_called()
+
+
+@pytest.mark.parametrize("check,stat", [(ex.execute_skill_check, "Stealth"), (ex.execute_saving_throw, "Dex")])
+def test_player_checks_keep_the_dc_private(check, stat):
+    f = F()
+    f.get_actors.return_value = [PC]
+    out = run(check("Actor.hero", stat, 14, foundry=f))
+    assert out["deferred_to_player"] and out["dc"] == 14
+    message = f.chat_message.await_args.args[0]
+    assert stat in message and "14" not in message
 
 
 def test_passive_perception_defaults_to_ten_when_foundry_cannot_say():
@@ -550,7 +559,7 @@ def test_use_save_item_defers_pcs_and_returns_the_npc_results():
     f.execute_js = js({"ok": True, "ability": "dex", "dc": 15, "results": [{"token": "tn", "success": False}, {"token": "tp", "deferred": True}]})
     out = run(ex.execute_use_save_item("Actor.dragon", "Fire Breath", ["tp", "tn"], foundry=f))
     assert out["success"] is True and out["deferred_players"] == ["Hero"]
-    assert f.chat_message.await_args.args[0].startswith("🎲 **Hero**, make a **Dex** saving throw (DC 15) against Fire Breath!")
+    assert f.chat_message.await_args.args[0].startswith("🎲 **Hero**, make a **Dex** saving throw against Fire Breath!")
     script = f.execute_js.await_args.args[0]
     assert '["tp", "tn"]' in script and '["tn"]' in script
 
@@ -570,7 +579,7 @@ def test_environmental_save_defers_pcs_with_the_reason_and_reports_failures():
     f.execute_js = js({"ok": True, "results": [{"token": "tn", "success": True}]})
     out = run(ex.execute_environmental_save("con", 13, ["tp", "tn"], damage_formula="2d6", reason="poison gas", foundry=f))
     assert out["deferred_players"] == ["Hero"] and out["success"] is True
-    assert f.chat_message.await_args.args[0] == "🎲 **Hero**, make a **Con** saving throw (DC 13) — poison gas. (Roll from your sheet, or tell me your result.)"
+    assert f.chat_message.await_args.args[0] == "🎲 **Hero**, make a **Con** saving throw — poison gas. (Roll from your sheet, or tell me your result.)"
     f.execute_js = js({"ok": False, "error": "bad formula"})
     bad = run(ex.execute_environmental_save("con", 13, ["tn"], foundry=f))
     assert bad == {"type": "environmental_save", "ability": "con", "dc": 13, "success": False, "error": "bad formula"}
