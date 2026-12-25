@@ -229,7 +229,7 @@ class TestExecuteSpeak:
         mock_fc = mock_foundry_client()
 
         with patch("actions.executors._is_player_character", return_value=False):
-            with patch("actions.executors.spawn"):
+            with patch("actions.executors.spawn", side_effect=lambda coro: coro.close()):
                 result = await execute_speak("Goblin", "Grrr!", None, mock_fc)
 
         assert result["type"] == "speak"

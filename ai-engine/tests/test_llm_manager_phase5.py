@@ -195,21 +195,13 @@ class TestGenerateTextMethod:
         """generate_text() returns text response."""
         manager = LLMManager()
 
-        # Mock HTTP to return valid response
-        manager._http = AsyncMock()
-        manager._http.post = AsyncMock(return_value=MagicMock(
-            json=AsyncMock(return_value={
-                "choices": [{"message": {"content": "Hello, adventurer!"}}]
-            })
-        ))
-
+        response = MagicMock()
+        response.json.return_value = {"choices": [{"message": {"content": "Hello, adventurer!"}}]}
+        manager._http.post = AsyncMock(return_value=response)
         try:
-            result = await manager.generate_text(user_message="Hello")
-            # Result should be a string
-            assert isinstance(result, str) or result is None
-        except Exception:
-            # Expected if real API call fails
-            pass
+            assert await manager.generate_text(user_message="Hello") == "Hello, adventurer!"
+        finally:
+            await manager.close()
 
 
 class TestGenerateStreamMethod:

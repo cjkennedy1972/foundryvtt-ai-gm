@@ -73,15 +73,9 @@ def test_the_schema_validates_its_own_minimal_payload(action_type):
 @pytest.mark.parametrize("action_type", ACTIONS)
 def test_the_handler_accepts_every_field_the_schema_can_send(action_type):
     signature = _signature(action_type)
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in signature.parameters.values()):
-        pytest.skip("handler takes **kwargs")
-
-    unaccepted = sorted(_schema_fields(action_type) - set(signature.parameters))
-
-    assert unaccepted == [], (
-        f"{action_type}: the model can send {unaccepted}, and the handler "
-        "has no parameter for them"
-    )
+    fields = {name: object() for name in _schema_fields(action_type)}
+    bound = signature.bind_partial(**fields)
+    assert len(bound.args) + len(bound.kwargs) == len(fields)
 
 
 @pytest.mark.parametrize("action_type", ACTIONS)

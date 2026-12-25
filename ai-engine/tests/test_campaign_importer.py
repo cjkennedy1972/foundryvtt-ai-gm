@@ -499,12 +499,12 @@ def test_match_maps_downscales_300dpi():
         match = result["matched_scenes"]["Tavern"]
         # 300DPI should be downscaled to 24%
         from PIL import Image
-        saved = Image.open(match["map_file"])
-        # 1024 * 0.24 = 245.76 -> ~246 or 247
-        assert saved.width <= 250
-        assert saved.height <= 250
-        assert saved.width >= 240
-        assert saved.height >= 240
+        with Image.open(match["map_file"]) as saved:
+            # 1024 * 0.24 = 245.76 -> ~246 or 247
+            assert saved.width <= 250
+            assert saved.height <= 250
+            assert saved.width >= 240
+            assert saved.height >= 240
 
 
 def test_match_maps_does_not_downscale_for_300_in_directory_name():

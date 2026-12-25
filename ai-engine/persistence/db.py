@@ -92,9 +92,11 @@ class Database:
             "Use 'async with Database(...)' or 'await db.close()'.",
             self.db_path,
         )
+        closing = self.close()
         try:
-            loop.create_task(self.close())
+            loop.create_task(closing)
         except Exception:
+            closing.close()
             logger.warning("Database(%s) close could not be scheduled; the connection may leak", self.db_path, exc_info=True)
 
     async def init(self):

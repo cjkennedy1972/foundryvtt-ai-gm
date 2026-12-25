@@ -134,7 +134,7 @@ def test_an_npc_line_becomes_a_subtitle():
 
 def test_whispers_and_the_off_switch_show_no_subtitle():
     cinema = CinemaDirector(_foundry(True))
-    cinema.say = MagicMock(return_value=asyncio.sleep(0))
+    cinema.say = AsyncMock()
     _speak(cinema, whisper="Chris")
     _speak(cinema, enabled=False)
     cinema.say.assert_not_called()

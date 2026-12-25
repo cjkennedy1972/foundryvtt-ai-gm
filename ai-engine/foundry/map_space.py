@@ -81,6 +81,16 @@ def _clear(walls: List[Dict], a: Point, b: Point) -> bool:
     return not any(_crosses(a, b, w) for w in walls)
 
 
+def blocked_approaches(data: Dict, token: Dict) -> List[str]:
+    """Only rule out straight approaches. A clear ray does not establish a walkable route."""
+    level = token.get("level")
+    walls = _walls(data, "move", level)
+    start = centre(data, token)
+    return [pin["label"] for pin in data.get("notes") or []
+            if pin.get("label") and _shares_level(pin, level)
+            and not _clear(walls, start, (pin["x"], pin["y"]))]
+
+
 def _visible(walls: List[Dict], a: Point, b: Point) -> bool:
     """Foundry's "limited" walls (10: rubble, tree lines) let sight and light past one of them, not two."""
     crossed = [w["light"] for w in walls if _crosses(a, b, w)]

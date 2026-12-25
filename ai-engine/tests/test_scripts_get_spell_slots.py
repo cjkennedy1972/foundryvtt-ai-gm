@@ -24,7 +24,8 @@ def test_only_one_get_spell_slots_definition_in_module_source():
     """Guards against a second `def get_spell_slots` silently shadowing this
     one again — Python doesn't error on duplicate top-level defs, so this
     has to be checked structurally, not just by calling the function."""
-    tree = ast.parse(open(scripts.__file__).read())
+    with open(scripts.__file__, encoding="utf-8") as source:
+        tree = ast.parse(source.read())
     names = [
         node.name for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name == "get_spell_slots"

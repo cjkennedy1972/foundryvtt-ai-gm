@@ -21,6 +21,7 @@ def state():
     s = AppState()
     s.foundry_client = AsyncMock()
     s.foundry_client.is_connected = True
+    s.foundry_client.execute_js.return_value = {"result": {"title": "v", "id": "v1"}}
     s.db = AsyncMock()
     s.campaign_loader = MagicMock()
     s.relay_manager = AsyncMock()
@@ -28,6 +29,8 @@ def state():
     # coroutine and it would fail on .get("running") before reaching any gate.
     s.relay_manager.status = MagicMock(return_value={"running": True})
     s.chat_listener = AsyncMock()
+    s.chat_listener._reset_idle_timer = MagicMock()
+    s.chat_listener.reset_ai_speakers = MagicMock()
     s.state_tracker = AsyncMock()
     return s
 
@@ -309,20 +312,22 @@ class TestEnrichScenes:
 
 
 class TestAnalyzeAndOptimizeBody:
-    def test_delegates_to_the_optimizer_when_ready(self, client, connected):
+    def test_scans_the_connected_world_when_ready(self, client, connected):
         store = MagicMock()
         store.load = AsyncMock(return_value={"scenes": [], "npcs": []})
-        analyzer = MagicMock()
-        analyzer.analyze_and_optimize = AsyncMock(return_value={"recommendations": []})
+        store.load_deployment = AsyncMock(return_value=None)
+        orch = MagicMock()
+        orch.scan_foundry_world = AsyncMock(return_value={})
 
         with patch("api.routes.campaign.CampaignStore", return_value=store), \
              patch("campaign.obsidian_sync.get_campaign_world",
                    return_value={"world_name": "v", "world_id": "v1"}), \
-             patch("campaign.auto_optimizer.AutoOptimizer", return_value=analyzer):
+             patch("campaign.orchestrator.CampaignOrchestrator", return_value=orch):
             resp = client.post("/api/campaign/analyze-and-optimize",
                                json={"campaign_name": "Valenthal"})
 
-        assert resp.status_code in (200, 500)
+        assert resp.status_code == 200
+        orch.scan_foundry_world.assert_awaited_once_with(connected.foundry_client)
 
 
 class TestTeardown:
