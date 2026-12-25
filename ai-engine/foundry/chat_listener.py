@@ -84,7 +84,7 @@ def _mention_count(text: str, name: str, require_quantity: bool = False) -> int:
     if not name or not text:
         return 0
     for form in (name + "es", name + "s", name):  # longest first → plural wins
-        for m in re.finditer(re.escape(form), text, re.IGNORECASE):
+        for m in re.finditer(rf"\b{re.escape(form)}\b", text, re.IGNORECASE):
             matched = text[m.start():m.end()]
             pre = text[max(0, m.start() - 40):m.start()].split()
             # Walk back toward the name, but stop at a noun-phrase boundary so a
@@ -2315,6 +2315,7 @@ class GameLoop:
         state = getattr(self.state_tracker, "state", None)
         players = getattr(state, "player_actors", None) or {}
         lines, named, unseen = [], [], {}
+        played_by = {pc.get("uuid"): pc.get("player") for pc in (map_data or {}).get("pcs") or []}
         parked = set()
         player_names = {p.lower() for p in players}
         for actor, token in characters_in_play(actors, tokens, players, conversation):
@@ -2328,6 +2329,9 @@ class GameLoop:
             # budget is tight, and never able to crowd out who is present.
             here = token is not None or name.lower() in player_names
             line = f"- {name}"
+            if played_by.get(actor.get("uuid")):
+                # Out of character, a player's message carries their own name, not the character's.
+                line += f" (played by {played_by[actor['uuid']]})"
             if actor.get("uuid"):
                 # The real uuid, so update_hp targets a valid actor.
                 line += f" [uuid: {actor['uuid']}] (HP: {actor.get('hp', '?')}/{actor.get('max_hp', '?')})"

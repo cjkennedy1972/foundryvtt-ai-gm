@@ -65,6 +65,11 @@ def test_mention_count(text, name, req, expected):
     assert cl._mention_count(text, name, require_quantity=req) == expected
 
 
+def test_mention_count_wants_the_whole_word():
+    assert cl._mention_count("lurching with a rattling hiss", "Rat", require_quantity=True) == 0
+    assert cl._mention_count("a rat bolts", "Rat", require_quantity=True) == 1
+
+
 def test_mention_count_number_does_not_leak_across_a_competing_noun():
     text = "three Goblins and Skeletons"
     assert cl._mention_count(text, "Goblin", require_quantity=True) == 3
