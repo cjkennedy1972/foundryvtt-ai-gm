@@ -50,7 +50,7 @@ def test_pc_skill_check_is_deferred_to_player():
     f.request_skill_check.assert_not_called()   # GM did NOT roll for the PC
     f.chat_message.assert_awaited_once()        # player was prompted instead
     prompt = f.chat_message.await_args.args[0]
-    assert "Beringar" in prompt and "Persuasion" in prompt and "15" in prompt
+    assert "Beringar" in prompt and "Persuasion" in prompt and "15" not in prompt
 
 
 def test_pc_skill_check_matches_by_short_uuid():

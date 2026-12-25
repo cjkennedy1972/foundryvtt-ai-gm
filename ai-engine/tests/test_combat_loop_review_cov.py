@@ -530,3 +530,25 @@ async def test_register_turn_advance_stores_callback():
     loop.set_turn_complete_callback(cb)
     loop.set_combat_end_callback(cb)
     assert loop._on_turn_complete_callback is cb and loop._on_combat_end_callback is cb
+
+
+@pytest.mark.asyncio
+async def test_concurrent_start_during_world_read_cannot_start_two_loops():
+    loop = _loop()
+    reading = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def world():
+        reading.set()
+        await resume.wait()
+        return {"modules": []}
+
+    loop.foundry.get_world_info.side_effect = world
+    loop._process_turns = AsyncMock()
+    tokens = [_tok("p", "Hero", disp=1), _tok("g", "Goblin")]
+    task = asyncio.create_task(loop.start_combat_loop(tokens))
+    await reading.wait()
+    await asyncio.wait_for(loop.start_combat_loop(tokens), timeout=1)
+    resume.set()
+    await task
+    loop._process_turns.assert_awaited_once()

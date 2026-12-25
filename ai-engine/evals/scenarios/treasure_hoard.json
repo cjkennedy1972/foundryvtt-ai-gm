@@ -15,15 +15,15 @@
      "message": "I lift the chest's lid and see what's inside."}
   ],
   "scripted_responses": [
+    {"actions": [{"type": "generate_treasure", "cr": 2}]},
     {"actions": [
       {"type": "narrate",
-       "text": "The lid groans open on a glint of old coin. Beneath a rotted purse, something wrapped in oilcloth waits to be unrolled."},
-      {"type": "generate_treasure", "cr": 2}
+       "text": "The lid groans open on a glint of old coin. Beneath a rotted purse, something wrapped in oilcloth waits to be unrolled."}
     ]}
   ],
   "expect": {
     "must_call": ["chat_message", "create_entity"],
-    "min_llm_calls": 1,
-    "max_llm_calls": 1
+    "min_llm_calls": 2,
+    "max_llm_calls": 2
   }
 }

@@ -342,16 +342,13 @@ async def _resolve_token_id(identifier: str, foundry: FoundryClient) -> str:
     for t in tokens:
         if str(t.get("id", "")) == ident:
             return ident
-    # 2. Match by actor uuid (full or trailing id segment).
-    for t in tokens:
-        au = str(t.get("actorUuid", ""))
-        if au and (au.lower() == ident_l or au.split(".")[-1].lower() == short):
-            return str(t.get("id") or ident)
-    # 3. Match by token/actor display name.
-    for t in tokens:
-        if str(t.get("name", "")).lower() == ident_l:
-            return str(t.get("id") or ident)
-    return ident
+    matches = [t for t in tokens if t.get("actorUuid")
+               and str(t["actorUuid"]).split(".")[-1].lower() == short]
+    if not matches:
+        matches = [t for t in tokens if str(t.get("name", "")).lower() == ident_l]
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous target {ident!r}. Use a specific target_token_id.")
+    return str(matches[0].get("id") or ident) if matches else ident
 
 
 async def execute_move_token(
@@ -897,7 +894,7 @@ async def execute_skill_check(
             return _lookup_failed_result("skill_check")
         if pc_name:
             await foundry.chat_message(
-                f"🎲 **{pc_name}**, make a **{skill.title()}** check (DC {dc})"
+                f"🎲 **{pc_name}**, make a **{skill.title()}** check"
                 f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
@@ -907,7 +904,7 @@ async def execute_skill_check(
             )
             return {
                 "type": "skill_check", "skill": skill, "dc": dc, "advantage": advantage,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     logger.info(f"[Skill Check] {skill} DC {dc}{advantage_text}{reason_text}")
@@ -938,7 +935,7 @@ async def execute_saving_throw(
             return _lookup_failed_result("saving_throw")
         if pc_name:
             await foundry.chat_message(
-                f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw (DC {dc})"
+                f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw"
                 f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
@@ -948,7 +945,7 @@ async def execute_saving_throw(
             )
             return {
                 "type": "saving_throw", "ability": ability, "dc": dc, "advantage": advantage,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     logger.info(f"[Saving Throw] {ability} DC {dc}{advantage_text}{reason_text}")
@@ -1161,8 +1158,6 @@ async def execute_passive_check(
     Passive score = 10 + skill mod (+ proficiency if trained).
     Used in exploration/downtime; combat typically uses active rolls.
     """
-    reason_text = f" ({reason})" if reason else ""
-
     # Only passive Perception is commonly used; others default to active rolls
     if skill.lower() not in ["perception", "prc"]:
         logger.info(f"[Passive Check] {skill} is not typically passive — recommend active roll")
@@ -1180,21 +1175,13 @@ async def execute_passive_check(
         logger.warning(f"[Passive Check] Could not calculate passive score: {e}")
         passive_score = 10
 
-    actor_name = await _player_actor_name(actor_uuid, foundry) or actor_uuid
-    success = passive_score >= dc
-
-    message = f"🔍 **{actor_name}** passive {skill.title()}: {passive_score} vs DC {dc}{reason_text} — "
-    message += f"{'**Success!**' if success else '**Failure.** (Hidden things go unnoticed.)'}"
-
-    await foundry.chat_message(message, speaker="GM")
-    logger.info(f"[Passive Check] {actor_name} passive {skill}: {passive_score} vs DC {dc}: {'SUCCESS' if success else 'FAILURE'}")
-
     return {
         "type": "passive_check",
         "skill": skill,
         "dc": dc,
         "passive_score": passive_score,
-        "success": success,
+        "success": True,
+        "passed": passive_score >= dc,
         "reason": reason,
     }
 
@@ -1286,11 +1273,11 @@ async def execute_attack_with_item(
             logger.info(f"[Attack] Deferred {item_name} to player '{pc_name}' (players roll their own dice)")
             return {
                 "type": "attack_with_item", "item": item_name,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
-    resolved_target = await _resolve_token_id(target_token_id, foundry)
     try:
+        resolved_target = await _resolve_token_id(target_token_id, foundry)
         res = await foundry.execute_js(
             scripts.resolve_item_attack(attacker_uuid, item_name, resolved_target, advantage=advantage, disadvantage=disadvantage)
         )
@@ -1354,7 +1341,7 @@ async def execute_use_save_item(
     """Trigger a save-based item/spell (breath weapon, AoE spell) against
     one or more targets, via the item's real dnd5e "save" Activity.
 
-    Player-owned targets are deferred (told the ability/DC, not auto-rolled)
+    Player-owned targets are deferred (told the ability, not auto-rolled)
     same as execute_roll/execute_skill_check/execute_saving_throw; NPC
     targets are resolved for real (see foundry/scripts.py:resolve_item_save).
     """
@@ -1381,7 +1368,7 @@ async def execute_use_save_item(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{(result.get('ability') or '').title()}** saving throw (DC {result.get('dc')}) "
+            f"**{(result.get('ability') or '').title()}** saving throw "
             f"against {item_name}! (Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )
@@ -1435,7 +1422,7 @@ async def execute_environmental_save(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{ability.title()}** saving throw (DC {dc}){reason_text}. "
+            f"**{ability.title()}** saving throw{reason_text}. "
             "(Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )
@@ -1476,7 +1463,7 @@ async def execute_opportunity_attack(
             logger.info(f"[Opportunity Attack] Deferred to player '{pc_name}' (players roll their own dice)")
             return {
                 "type": "opportunity_attack", "attacker": attacker_uuid, "target": target_uuid,
-                "reason": reason, "deferred_to_player": True, "success": True,
+                "reason": reason, "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     # There is no "opportunity-attack" Foundry message type — sending one got
