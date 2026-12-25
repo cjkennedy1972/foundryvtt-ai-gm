@@ -129,9 +129,8 @@ def telegraph_text(actor_name: str, action: Dict[str, Any], names: Dict[str, str
     target = _target_name(action, names)
     toward = f" toward **{target}**" if target else ""
     if kind in _ATTACK_TYPES:
-        item = action.get("item_name")
-        weapon = f"its {item}" if item and kind == "attack_with_item" else "its weapon"
-        return f"👀 **{actor_name}** raises {weapon}{toward} —"
+        # Item attacks include spells. The proposed name alone cannot establish a weapon.
+        return f"👀 **{actor_name}** prepares to strike{toward} —"
     if kind in _CAST_TYPES:
         return f"👀 **{actor_name}** begins casting, energy gathering{toward} —"
     if kind in _MOVE_TYPES:

@@ -151,11 +151,14 @@ def light_on(data: Dict[str, Any], token: Dict[str, Any]) -> str:
 
 def _light_at(data: Dict, at: Point, level: Optional[str]) -> str:
     darkness, lights = data.get("darkness") or 0, data.get("lights") or []
-    if data.get("tokenVision") is False or data.get("globalLight"):
-        return "bright" if darkness < 0.25 else "dim" if darkness < 0.75 else "dark"
-    if not lights and not darkness:
-        return ""
     found = "dark"
+    if data.get("tokenVision") is False or data.get("globalLight"):
+        if darkness < 0.25:
+            return "bright"
+        if darkness < 0.75:
+            found = "dim"
+    elif not lights and not darkness:
+        return ""
     walls = _walls(data, "light", level)
     for light in lights:
         spot = (light["x"], light["y"])
@@ -163,7 +166,7 @@ def _light_at(data: Dict, at: Point, level: Optional[str]) -> str:
         if away > _pixels(data, max(light.get("dim") or 0, light.get("bright") or 0)):
             continue
         if _shares_level(light, level) and _visible(walls, at, spot):
-            if away <= _pixels(data, light.get("bright") or 0):
+            if (light.get("bright") or 0) > 0 and away <= _pixels(data, light["bright"]):
                 return "bright"
             found = "dim"
     return found

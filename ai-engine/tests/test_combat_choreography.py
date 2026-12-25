@@ -53,10 +53,11 @@ def _choreo(modules=None, fail_js=False, live=True):
 # Telegraphs: visible intent, zero spoilers
 # ---------------------------------------------------------------------------
 
-def test_telegraph_attack_names_actor_and_target_without_outcome():
-    text = telegraph_text("Goblin", {"type": "attack_with_item", "item_name": "Scimitar",
+@pytest.mark.parametrize("item", ["Scimitar", "Ray of Frost"])
+def test_telegraph_attack_names_actor_and_target_without_outcome(item):
+    text = telegraph_text("Goblin", {"type": "attack_with_item", "item_name": item,
                                      "target_token_id": "p1"}, NAMES)
-    assert "Goblin" in text and "Thalia" in text and "Scimitar" in text
+    assert "Goblin" in text and "Thalia" in text and item not in text
     assert not re.search(r"\d+\s*(damage|dmg|hp|d6|d8)", text.lower())
     assert "hit" not in text.lower() and "miss" not in text.lower()
 
@@ -246,7 +247,7 @@ async def test_loop_telegraphs_before_outcome_and_announces_exit(monkeypatch):
 
     await loop._process_npc_turn(npc)
     chats = [c.args[0] for c in foundry.chat_message.await_args_list]
-    telegraph_at = next(i for i, m in enumerate(chats) if "raises" in m)
+    telegraph_at = next(i for i, m in enumerate(chats) if "prepares to strike" in m)
     outcome_at = next(i for i, m in enumerate(chats) if "connects" in m)
     assert telegraph_at < outcome_at
 

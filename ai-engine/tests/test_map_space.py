@@ -146,3 +146,15 @@ def test_stacked_hazards_keep_separate_discoveries():
     assert first["ids"] == ["a"] and "." not in third["key"]
     data["explored"] = {"dangers": {first["key"]: "found"}}
     assert [d["known"] for d in ms.dangers(data)] == ["found", "", ""]
+
+
+@pytest.mark.parametrize("darkness, baseline", [(0.9, "dark"), (0.5, "dim"), (0, "bright")])
+def test_local_light_can_improve_global_baseline(darkness, baseline):
+    token = pc(600, 200)
+    data = world(globalLight=True, darkness=darkness, lights=[{"x": 850, "y": 250, "bright": 5}])
+    pit = ms.dangers(data)[0]
+    assert ms.light_on(data, token) == baseline
+    assert ms.perceived_light(data, token, pit) == "bright"
+    assert ms.notices(data, token, pit)
+    data["lights"] = [{"x": 850, "y": 250, "dim": 5}]
+    assert ms.perceived_light(data, token, pit) == ("bright" if baseline == "bright" else "dim")
