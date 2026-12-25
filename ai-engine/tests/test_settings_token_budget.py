@@ -52,3 +52,9 @@ async def test_settings_update_accepts_explicit_zero_budget():
         assert token_usage.budget == 0
     finally:
         settings.llm_token_budget = original_budget
+
+
+def test_default_budget_covers_four_hours_at_four_turns_per_minute():
+    from config import Settings
+
+    assert Settings.model_fields["llm_token_budget"].default > 4 * 60 * 4 * 20_000
