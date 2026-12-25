@@ -1584,6 +1584,13 @@ _TIME_OF_DAY = {  # name -> (hour, scene darkness)
 }
 
 
+async def _write_scene(foundry: FoundryClient, updates: dict) -> None:
+    """configure_scene reports a rejected write in its result; raise it so it isn't taken for done."""
+    res = await foundry.configure_scene(updates)
+    if isinstance(res, dict) and res.get("error"):
+        raise RuntimeError(res["error"])
+
+
 async def execute_set_time(
     time: str, app_state = None, foundry: FoundryClient = None, source: Optional[str] = None
 ) -> dict:
@@ -1599,7 +1606,7 @@ async def execute_set_time(
         return {"type": "set_time", "error": f"Unknown time: {time}"}
     result = app_state.ambient_manager.set_time(time_type)
     hour, darkness = _TIME_OF_DAY[time_type.value]
-    scene_darkness, world_time = None, False
+    scene_darkness, world_time, error = None, False, None
     if foundry is not None:
         try:
             res = await foundry.execute_js(
@@ -1607,8 +1614,12 @@ async def execute_set_time(
             )
             info = res.get("result") if isinstance(res, dict) else None
             if not (isinstance(info, dict) and (info.get("locked") or info.get("indoor"))):
-                await foundry.configure_scene({"darkness": darkness})
-                scene_darkness = darkness
+                try:
+                    await _write_scene(foundry, {"darkness": darkness})
+                    scene_darkness = darkness
+                except Exception as e:
+                    error = f"Scene lighting did not change: {e}"
+                    logger.warning(f"[Time] {error}")
             # Going "back" an hour means it already is that time: a jump of most
             # of a day would end every running effect.
             target = hour * 3600
@@ -1619,7 +1630,8 @@ async def execute_set_time(
         except Exception as e:
             logger.warning(f"[Time] Scene/world-time update failed: {e}")
     logger.info(f"[Time] Set to {time} (scene darkness: {scene_darkness}, world time: {world_time})")
-    return {"type": "set_time", "result": result, "scene_darkness": scene_darkness, "world_time_advanced": world_time}
+    out = {"type": "set_time", "result": result, "scene_darkness": scene_darkness, "world_time_advanced": world_time}
+    return {**out, "error": error} if error else out
 
 
 async def execute_apply_token_effect(
@@ -1900,6 +1912,8 @@ async def execute_configure_scene(
         updates["grid"] = {"size": grid_size}
 
     result = await foundry.configure_scene(updates, scene_name=scene_name)
+    if isinstance(result, dict) and result.get("error"):
+        return {"type": "configure_scene", "updates": updates, "error": result["error"]}
     logger.info(f"[Scene] Configured: {list(updates.keys())}")
     return {"type": "configure_scene", "updates": updates, "result": result}
 
@@ -1947,7 +1961,7 @@ async def execute_setup_scene(
     # Set background image if provided
     if background_src:
         try:
-            await foundry.configure_scene({"background": {"src": background_src}})
+            await _write_scene(foundry, {"background": {"src": background_src}})
             results["background"] = background_src
             logger.info(f"[Setup] Set background: {background_src}")
         except Exception as e:
@@ -1967,7 +1981,7 @@ async def execute_setup_scene(
     if grid_size is not None:
         scene_updates["grid"] = {"size": grid_size}
     try:
-        await foundry.configure_scene(scene_updates)
+        await _write_scene(foundry, scene_updates)
         results["scene_config"] = scene_updates
         logger.info(f"[Setup] Scene config: {scene_updates}")
     except Exception as e:

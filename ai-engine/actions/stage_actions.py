@@ -113,17 +113,17 @@ async def execute_set_door(
 
 async def execute_focus_camera(
     token_id: Optional[str] = None, x: Optional[float] = None, y: Optional[float] = None,
-    scale: Optional[float] = None, ping: bool = True, duration: float = 1000,
+    scale: Optional[float] = None,
     foundry=None, source: Optional[str] = None,
 ) -> dict:
-    """Pan players' view to a token or point and/or ping there.
+    """Move every client's view to a token or point and ping there.
 
-    canvas.ping is broadcast by Foundry to every client; with pull it drags
-    their view along. The local animatePan moves this (GM) client smoothly.
+    A pulling ping is Foundry's only broadcast that moves players' cameras on the
+    scene they are viewing. A null zoom leaves each player's own zoom alone.
     """
-    payload = json.dumps({"tokenId": token_id, "x": x, "y": y, "scale": scale, "ping": ping, "duration": duration})
+    payload = json.dumps({"tokenId": token_id, "x": x, "y": y, "scale": scale})
     js = f"""
-const {{tokenId, x, y, scale, ping, duration}} = {payload};
+const {{tokenId, x, y, scale}} = {payload};
 if (!canvas?.scene) return {{ok:false, error:'no active scene'}};
 {_token_resolve_js()}
 let pos = (x!=null && y!=null) ? {{x, y}} : null;
@@ -135,14 +135,9 @@ if (tokenId) {{
   pos = {{x: tok._source.x + tok.width*gs/2, y: tok._source.y + tok.height*gs/2}};
 }}
 if (!pos) return {{ok:false, error:'focus_camera needs a token or a point'}};
-let pulled = false;
-if (ping && canvas.ping) {{
-  try {{ await canvas.ping(pos, {{duration: 2000, pull: true}}); pulled = true; }} catch(e) {{}}
-}}
-const pan = {{x: pos.x, y: pos.y, duration}};
-if (scale) pan.scale = scale;
-await canvas.animatePan(pan);
-return {{ok:true, x: pos.x, y: pos.y, pinged: !!ping, pulled}};
+const sent = await canvas.ping(pos, {{duration: 2000, pull: true, zoom: scale}});
+if (sent === false) return {{ok:false, error:'that point is off the map'}};
+return {{ok:true, x: pos.x, y: pos.y}};
 """
     out = await _run(foundry, js)
     if not out.get("ok"):

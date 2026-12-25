@@ -1683,7 +1683,10 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         # Free adjacent squares (ring search), inside the map rect.
         gs = geo.get("grid") or 100
         rect = geo["rect"]
-        taken = {(t.get("x"), t.get("y")) for t in occupied if t not in reuse}
+        def footprint(t):
+            return t.get("x") or 0, t.get("y") or 0, (t.get("width") or 1) * gs, (t.get("height") or 1) * gs
+
+        taken = [footprint(t) for t in occupied if t not in reuse]
         need = wanted
         spots: list = []
         for r in range(0, 12):
@@ -1692,11 +1695,13 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
                     if max(abs(dx), abs(dy)) != r or len(spots) >= need:
                         continue
                     cx, cy = x + dx * gs, y + dy * gs
-                    if cx < rect["x"] or cy < rect["y"] or cx + gs > rect["x"] + rect["width"] or cy + gs > rect["y"] + rect["height"]:
+                    # A token being moved keeps its own size; new ones are one square.
+                    w, h = footprint(reuse[len(spots)])[2:] if len(spots) < len(reuse) else (gs, gs)
+                    if cx < rect["x"] or cy < rect["y"] or cx + w > rect["x"] + rect["width"] or cy + h > rect["y"] + rect["height"]:
                         continue
-                    if (cx, cy) in taken:
+                    if any(cx < tx + tw and tx < cx + w and cy < ty + th and ty < cy + h for tx, ty, tw, th in taken):
                         continue
-                    taken.add((cx, cy))
+                    taken.append((cx, cy, w, h))
                     spots.append((cx, cy))
             if len(spots) >= need:
                 break

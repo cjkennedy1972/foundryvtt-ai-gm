@@ -101,12 +101,13 @@ def test_focus_camera_hidden_token_is_error():
     assert out["success"] is False and "hidden" in out["error"]
 
 
-def test_focus_camera_uses_ping_pull_and_pan():
-    f = F({"ok": True, "x": 500, "y": 600, "pinged": True, "pulled": True})
-    out = run(execute_focus_camera(token_id="t1", foundry=f))
+def test_focus_camera_moves_and_zooms_players_through_the_pulling_ping():
+    f = F({"ok": True, "x": 500, "y": 600})
+    out = run(execute_focus_camera(token_id="t1", scale=1.5, foundry=f))
     assert out["success"] is True
     js = f.execute_js.await_args.args[0]
-    assert "canvas.ping" in js and "pull" in js and "animatePan" in js
+    assert "pull: true, zoom: scale" in js and '"scale": 1.5' in js
+    assert "animatePan" not in js  # moves only the GM's own browser
 
 
 def test_show_image_rejects_external_urls_without_foundry():
@@ -157,6 +158,24 @@ def test_place_token_count_places_copies_on_free_squares():
     assert len(batch) == 3 and out["count"] == 3
     assert {(d["x"], d["y"]) for d in batch}.isdisjoint({(100, 100)})
     assert all(d["actorLink"] is False for d in batch)
+
+
+def test_place_token_keeps_out_of_a_large_creatures_whole_footprint():
+    c = _place_client([{"name": "Goblin", "uuid": "Actor.g1", "has_player_owner": False}],
+                      [{"id": "big", "actorId": "ogre", "hidden": False, "x": 300, "y": 300, "width": 3, "height": 3}])
+    run(c.place_token("Goblin", 400, 400, count=2))
+    spots = [(d["x"], d["y"]) for d in c._created[0]]
+    assert len(set(spots)) == 2
+    assert not any(300 <= x < 600 and 300 <= y < 600 for x, y in spots)
+
+
+def test_place_token_moves_a_large_creature_clear_of_others():
+    c = _place_client([{"name": "Ogre", "uuid": "Actor.o1", "has_player_owner": False}],
+                      [{"id": "ogre", "actorId": "o1", "hidden": False, "x": 0, "y": 0, "width": 2, "height": 2},
+                       {"id": "pc", "actorId": "hero", "hidden": False, "x": 500, "y": 500, "width": 1, "height": 1}])
+    run(c.place_token("Ogre", 400, 400))
+    _, x, y = c.move_token.await_args.args
+    assert not (x <= 500 < x + 200 and y <= 500 < y + 200)
 
 
 def test_place_token_pc_never_duplicated_and_linked():
@@ -218,6 +237,22 @@ def test_set_time_changes_scene_darkness_and_world_time():
     out = run(ex.execute_set_time("night", app_state=app, foundry=f))
     assert out["scene_darkness"] == 0.9 and out["world_time_advanced"] is True
     f.configure_scene.assert_awaited_once_with({"darkness": 0.9})
+
+
+def test_set_time_reports_a_rejected_lighting_change():
+    app = SimpleNamespace(ambient_manager=MagicMock())
+    f = F(None)
+    f.execute_js = AsyncMock(side_effect=[{"result": {}}, {"result": True}])
+    f.configure_scene = AsyncMock(return_value={"error": "no permission"})
+    out = run(ex.execute_set_time("night", app_state=app, foundry=f))
+    assert "no permission" in out["error"] and out["scene_darkness"] is None
+    assert out["world_time_advanced"] is True
+
+
+def test_scene_settings_report_a_rejected_write():
+    f = F(None)
+    f.configure_scene = AsyncMock(return_value={"error": "no permission"})
+    assert run(ex.execute_configure_scene(darkness=0.5, foundry=f))["error"] == "no permission"
 
 
 def test_set_time_darkness_locked_scene_keeps_darkness():

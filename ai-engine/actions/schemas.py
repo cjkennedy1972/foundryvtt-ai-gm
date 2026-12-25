@@ -408,14 +408,12 @@ class SetDoorAction(BaseModel):
 
 class FocusCameraAction(BaseModel):
     source: Optional[str] = Field(None)
-    """move players' view to a token or point, and/or ping there."""
+    """move players' view to a token or point and ping there."""
 
     token_id: Optional[str] = Field(None, max_length=200)
     x: Optional[float] = Field(None, ge=MIN_COORD, le=MAX_COORD)
     y: Optional[float] = Field(None, ge=MIN_COORD, le=MAX_COORD)
     scale: Optional[float] = Field(None, gt=0, le=10, description="Zoom scale (1.0 = 100%)")
-    ping: bool = Field(True, description="Also ping the spot for players")
-    duration: float = Field(1000, ge=0, le=60000, description="Pan duration in ms")
 
     @model_validator(mode="after")
     def _require_target(self):
