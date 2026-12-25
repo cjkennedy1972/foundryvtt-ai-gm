@@ -45,7 +45,12 @@ class OpenAIEmbeddings(EmbeddingProvider):
         self._dimension = {"text-embedding-3-small": 1536, "text-embedding-3-large": 3072}.get(model, 0)
 
     async def embed(self, texts: List[str]) -> List[List[float]]:
-        response = await self._client.embeddings.create(input=texts, model=self.model)
+        import openai
+
+        try:
+            response = await self._client.embeddings.create(input=texts, model=self.model)
+        except openai.APITimeoutError as exc:
+            raise TimeoutError("Embedding request timed out") from exc
         vectors = [item.embedding for item in response.data]
         if vectors and vectors[0]:
             self._dimension = len(vectors[0])
