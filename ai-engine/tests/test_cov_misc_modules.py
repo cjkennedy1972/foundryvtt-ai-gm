@@ -3,7 +3,7 @@
 import asyncio
 
 from campaign.modules import (
-    aura_effects, betterroofs, dynamic_soundscapes, fog_weaver, inactive_tokens,
+    aura_effects, betterroofs, dynamic_soundscapes, fog_weaver,
     item_piles, levels, midi_qol, quartermaster, smalltime,
 )
 from campaign.modules import patrol
@@ -17,20 +17,11 @@ def _ctx(npc):
 def test_aura_effects_flags_only_npcs_with_auras():
     c = _ctx({"auras": [{"r": 10}]})
     aura_effects.on_npc(c)
-    assert c.prototype_token["flags"]["aura-effects"] == {"auras": [{"r": 10}]}
+    assert c.effects[0]["type"] == "auraeffects.aura"
+    assert c.effects[0]["system"]["distanceFormula"] == "10"
     c2 = _ctx({})
     aura_effects.on_npc(c2)
-    assert c2.prototype_token == {}
-
-
-def test_inactive_tokens_marks_hidden_and_ambushers():
-    for npc in ({"hidden": True}, {"is_ambusher": True}):
-        c = _ctx(npc)
-        inactive_tokens.on_npc(c)
-        assert c.prototype_token["flags"]["inactive-tokens"] == {"inactive": True}
-    c = _ctx({"hidden": False})
-    inactive_tokens.on_npc(c)
-    assert c.prototype_token == {}
+    assert c2.effects == []
 
 
 def test_patrol_sets_the_flag_the_module_reads_for_guards_only():

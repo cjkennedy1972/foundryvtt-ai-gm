@@ -49,6 +49,12 @@ from actions.system_actions import (  # noqa: F401
     execute_pause_game,
     execute_resume_game,
 )
+from actions.stage_actions import (  # noqa: F401
+    execute_focus_camera,
+    execute_play_effect,
+    execute_set_door,
+    execute_show_image,
+)
 
 
 def _require_foundry_connected(foundry: FoundryClient):
@@ -1565,22 +1571,46 @@ async def execute_set_soundscape(
     return {"type": "set_soundscape", "soundscape": place, "playing": await play_soundscape(foundry, place)}
 
 
+_TIME_OF_DAY = {  # name -> (hour, scene darkness)
+    "dawn": (6, 0.35), "morning": (9, 0.05), "noon": (12, 0.0),
+    "afternoon": (15, 0.05), "dusk": (18, 0.45), "evening": (20, 0.7), "night": (23, 0.9),
+}
+
+
 async def execute_set_time(
-    time: str, app_state = None, source: Optional[str] = None
+    time: str, app_state = None, foundry: FoundryClient = None, source: Optional[str] = None
 ) -> dict:
-    """Set time of day for atmosphere."""
+    """Set time of day: in-memory state, scene darkness, and world time."""
     if not app_state or not hasattr(app_state, 'ambient_manager'):
         return {"type": "set_time", "error": "Ambient manager not available"}
 
     from immersion.ambient import TimeOfDay
     try:
         time_type = TimeOfDay(time.lower())
-        result = app_state.ambient_manager.set_time(time_type)
-        logger.info(f"[Time] Set to {time}")
-        return {"type": "set_time", "result": result}
     except ValueError:
         logger.error(f"[Time] Invalid time type: {time}")
         return {"type": "set_time", "error": f"Unknown time: {time}"}
+    result = app_state.ambient_manager.set_time(time_type)
+    hour, darkness = _TIME_OF_DAY[time_type.value]
+    scene_darkness, world_time = None, False
+    if foundry is not None:
+        try:
+            res = await foundry.execute_js(
+                "const s=canvas?.scene; return s ? {locked: !!(s.getFlag?.('ai-gm','darknessLocked') ?? s.flags?.['ai-gm']?.darknessLocked), indoor: !!(s.getFlag?.('ai-gm','indoor') ?? s.flags?.['ai-gm']?.indoor)} : null;"
+            )
+            info = res.get("result") if isinstance(res, dict) else None
+            if not (isinstance(info, dict) and (info.get("locked") or info.get("indoor"))):
+                await foundry.configure_scene({"darkness": darkness})
+                scene_darkness = darkness
+            target = hour * 3600
+            res2 = await foundry.execute_js(
+                f"try {{ const cur = game.time.worldTime % 86400; let d = {target} - cur; if (d < 0) d += 86400; await game.time.advance(d); return true; }} catch(e) {{ return false; }}"
+            )
+            world_time = bool(res2.get("result")) if isinstance(res2, dict) else False
+        except Exception as e:
+            logger.warning(f"[Time] Scene/world-time update failed: {e}")
+    logger.info(f"[Time] Set to {time} (scene darkness: {scene_darkness}, world time: {world_time})")
+    return {"type": "set_time", "result": result, "scene_darkness": scene_darkness, "world_time_advanced": world_time}
 
 
 async def execute_apply_token_effect(
@@ -1608,6 +1638,31 @@ async def execute_apply_token_effect(
     # Foundry equivalent, so they stay a record and say so rather than implying
     # something appeared.
     rendered, render_error = False, None
+    if effect_type == "aura" and foundry is not None:
+        # Render the aura as a token light (colour/radius from the aura table);
+        # a persistent Sequencer ring would need a known JB2A path per aura.
+        import json as _json
+        _table = getattr(app_state.effects_manager, "AURA_TYPES", {})
+        aura = _table.get(effect_name.strip().lower(), {}) if isinstance(_table, dict) else {}
+        if not isinstance(aura, dict):
+            aura = {}
+        color, radius = aura.get("color", "#ffffff"), aura.get("radius", 15)
+        js = (
+            f"const want={_json.dumps(str(token_id))}; const s=canvas?.scene; if(!s) return {{ok:false,error:'no active scene'}};"
+            "const tok=s.tokens.find(t=>t.id===want)||s.tokens.find(t=>(t.name||'').toLowerCase()===want.toLowerCase());"
+            "if(!tok) return {ok:false,error:'token not found'}; if(tok.hidden) return {ok:false,error:'token is hidden'};"
+            f"await tok.update({{'light.bright':{_json.dumps(radius / 2)},'light.dim':{_json.dumps(radius)},'light.color':{_json.dumps(color)},'light.alpha':0.4}});"
+            "return {ok:true};"
+        )
+        try:
+            res = await foundry.execute_js(js)
+            outcome = res.get("result") if isinstance(res, dict) else None
+            if isinstance(outcome, dict) and outcome.get("ok"):
+                rendered = True
+            else:
+                render_error = (outcome or {}).get("error", "aura render failed") if isinstance(outcome, dict) else "aura render failed"
+        except Exception as e:
+            render_error = f"{type(e).__name__}: {e}"
     if effect_type == "condition" and foundry is not None:
         actor_uuid = await _actor_uuid_for_token(token_id, foundry)
         if not actor_uuid:
@@ -1620,6 +1675,8 @@ async def execute_apply_token_effect(
                 render_error = f"{type(e).__name__}: {e}"
                 logger.warning(f"[Effect] {effect_name} on {token_id} not applied in Foundry: {e}")
 
+    if not rendered and not render_error:
+        render_error = "effect recorded but not rendered (no Foundry connection)"
     logger.info(
         f"[Effect] Applied {effect_name} ({effect_type}) to {token_id} "
         f"(rendered_in_foundry={rendered})"
@@ -1689,7 +1746,7 @@ async def execute_update_vision(
             + (f", light {light_radius}ft" if has_light and light_radius else "")
         )
 
-    out = {"type": "update_vision", "result": result, "rendered_in_foundry": rendered}
+    out = {"type": "update_vision", "result": result, "rendered_in_foundry": rendered, "success": rendered}
     if render_error:
         out["error"] = render_error
     return out
@@ -1762,6 +1819,8 @@ async def execute_place_sounds(
             logger.warning(f"[Sounds] Failed to clear existing sounds: {e}")
 
     result = await foundry.canvas_create("sounds", sounds)
+    if isinstance(result, dict) and result.get("error"):
+        return {"type": "place_sounds", "count": 0, "success": False, "error": str(result["error"]), "result": result}
     logger.info(f"[Sounds] Placed {len(sounds)} sound emitters")
     return {"type": "place_sounds", "count": len(sounds), "result": result}
 
@@ -1790,12 +1849,12 @@ async def execute_bring_reinforcements(
 async def execute_place_token(
     actor_name: Optional[str] = None, x: float = 0.0, y: float = 0.0,
     disposition: int = 0, hidden: bool = False,
-    uuid: Optional[str] = None,
+    uuid: Optional[str] = None, count: int = 1,
     foundry: FoundryClient = None, source: Optional[str] = None, app_state=None
 ) -> dict:
     """Place an actor's token on the current scene (by name or uuid)."""
     result = await foundry.place_token(
-        actor_name, x, y, disposition=disposition, hidden=hidden, uuid=uuid
+        actor_name, x, y, disposition=disposition, hidden=hidden, uuid=uuid, count=count
     )
     logger.info(f"[Token] Placed '{actor_name}' at ({x}, {y}) disposition={disposition}")
 
@@ -1834,10 +1893,8 @@ async def execute_configure_scene(
         updates["globalLight"] = global_illumination
     if fog_exploration is not None:
         updates["fogExploration"] = fog_exploration
-    # Always sent, so even a darkness-only call turns core token vision off: the Levels module
-    # handles vision and enabling it black-screens players (system prompt: "Always set
-    # tokenVision: false"). An explicit caller value is honoured for worlds without Levels.
-    updates["tokenVision"] = tokenVision if tokenVision is not None else False
+    if tokenVision is not None:
+        updates["tokenVision"] = tokenVision
     if grid_size is not None:
         updates["grid"] = {"size": grid_size}
 
@@ -1904,8 +1961,8 @@ async def execute_setup_scene(
         scene_updates["globalLight"] = global_illumination
     if fog_exploration is not None:
         scene_updates["fogExploration"] = fog_exploration
-    # Always sent (see execute_configure_scene): the Levels-module black-screen guard.
-    scene_updates["tokenVision"] = tokenVision if tokenVision is not None else False
+    if tokenVision is not None:
+        scene_updates["tokenVision"] = tokenVision
     if grid_size is not None:
         scene_updates["grid"] = {"size": grid_size}
     try:
@@ -1969,7 +2026,7 @@ async def execute_setup_scene(
                 hidden = tok.get("hidden", False)
                 if actor_name:
                     try:
-                        tok_result = await foundry.place_token(actor_name, x, y, disposition=disposition, hidden=hidden)
+                        tok_result = await foundry.place_token(actor_name, x, y, disposition=disposition, hidden=hidden, count=tok.get("count", 1))
                         if isinstance(tok_result, dict) and tok_result.get("error"):
                             logger.warning(f"[Setup] Failed to place token '{actor_name}': {tok_result['error']}")
                         else:
@@ -2074,8 +2131,8 @@ async def execute_generate_map(
         )
         background_src = upload_result.get("path", f"{foundry_path}/{filename}")
     except Exception as e:
-        logger.warning(f"[MapGen] Upload failed, using local path: {e}")
-        background_src = str(output_file)
+        logger.warning(f"[MapGen] Upload failed: {e}")
+        return {"type": "generate_map", "error": f"Map upload failed: {e}"}
 
     # Create the Foundry scene
     scene_data = {
@@ -2090,15 +2147,42 @@ async def execute_generate_map(
         "fogExploration": True,
         "tokenVision": True,
         "darkness": 0.0,
+        "flags": {"ai-gm": {"type": "generated_map", "mood": prompt[:120]}},
     }
     try:
         create_result = await foundry.create_entity("Scene", scene_data)
         scene_id = create_result.get("data", {}).get("_id") or create_result.get("id")
         logger.info(f"[MapGen] Scene '{scene_name}' created (id={scene_id})")
 
+        dressed = {}
         if switch_to_scene:
             await asyncio.sleep(0.5)  # let Foundry finish creating the scene
             await foundry.set_active_scene(scene_name)
+            await _notify_scene_change(app_state, scene_name)
+            # Dress the bare image: procedural walls/doors/lights + mood config,
+            # reusing the campaign generator's layout and canvas conversion.
+            try:
+                from campaign.layout_generator import generate_and_validate
+                from campaign.orchestrator_deploy import DeploymentMixin
+                gw, gh = (width * scale) // (MAP_GRID_PX * scale), (height * scale) // (MAP_GRID_PX * scale)
+                setup = generate_and_validate("dungeon", gw, gh)
+                canvas = DeploymentMixin()._scene_setup_to_canvas(setup, grid_size=MAP_GRID_PX * scale)
+                if canvas["walls"]:
+                    await foundry.canvas_create("walls", canvas["walls"])
+                    dressed["walls"] = len(canvas["walls"])
+                # Lights from room centres of a fresh layout (setup carries none).
+                from campaign.layout_generator import generate_layout
+                layout = generate_layout("dungeon", gw, gh)
+                lights = [{"x": (r.x + r.w // 2) * MAP_GRID_PX * scale, "y": (r.y + r.h // 2) * MAP_GRID_PX * scale,
+                           "config": {"bright": 20, "dim": 40, "color": "#ff6600", "alpha": 0.5}} for r in layout.rooms]
+                if lights:
+                    await foundry.canvas_create("lights", lights)
+                    dressed["lights"] = len(lights)
+                if canvas["scene_config"]:
+                    await foundry.configure_scene(canvas["scene_config"])
+            except Exception as e:
+                logger.warning(f"[MapGen] Scene dressing failed: {e}")
+                dressed["error"] = str(e)
             await play_soundscape(foundry)
 
         # Narrate the new location so players know where they are
@@ -2114,6 +2198,8 @@ async def execute_generate_map(
             "background": background_src,
             "dimensions": {"width": width * scale, "height": height * scale},
             "success": True,
+            "dressed": dressed,
+            "blocking": True,  # ComfyUI render is awaited; no simple non-blocking path returns a scene id
         }
     except Exception as e:
         logger.error(f"[MapGen] Scene creation failed: {e}", exc_info=True)
@@ -2172,6 +2258,10 @@ ACTION_HANDLERS = {
     "place_lights": execute_place_lights,
     "place_sounds": execute_place_sounds,
     "place_token": execute_place_token,
+    "play_effect": execute_play_effect,
+    "set_door": execute_set_door,
+    "focus_camera": execute_focus_camera,
+    "show_image": execute_show_image,
     "bring_reinforcements": execute_bring_reinforcements,
     "configure_scene": execute_configure_scene,
     "setup_scene": execute_setup_scene,
