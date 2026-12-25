@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 ROOMS_SHOWN = 3
 DOORS_SHOWN = 10
+AMBUSH_SQUARES = 12
 ROOM_CHARS = 2600
 ABOUT_CHARS = 1600
 PLAYER_CHARS = 1200
@@ -43,7 +44,8 @@ const pcs = [...new Map(game.users.filter(u => u.character && u.role < 4).map(u 
 return {name: s.name, grid: {size: g.size, distance: g.distance, units: g.units, type: g.type},
   rect: {x: d.sceneX, y: d.sceneY, width: d.sceneWidth, height: d.sceneHeight},
   darkness: s.environment?.darknessLevel ?? null, globalLight: s.environment?.globalLight?.enabled ?? null,
-  tokenVision: s.tokenVision, notes, pages, secrets, party, pcs};
+  tokenVision: s.tokenVision, notes, pages, secrets, party, pcs,
+  combatants: (game.combat?.combatants.contents ?? []).filter(c => c.sceneId === s.id).map(c => c.tokenId)};
 """
 
 
@@ -129,6 +131,22 @@ def on_map(data: Dict[str, Any], token: Dict[str, Any]) -> bool:
     x = (token.get("x") or 0) + half * (token.get("width") or 1)
     y = (token.get("y") or 0) + half * (token.get("height") or 1)
     return (rect["x"] <= x < rect["x"] + rect["width"]) and (rect["y"] <= y < rect["y"] + rect["height"])
+
+
+def fighters(data: Dict[str, Any], tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Who a fight on this map involves when nobody has said: the party, everyone
+    in view, and hidden foes near the party. Not the spare tokens parked beside
+    the map, hidden bystanders, or what waits in other rooms."""
+    party = (data or {}).get("party") or []
+    party_ids = {p.get("id") for p in party}
+    reach = AMBUSH_SQUARES * (((data or {}).get("grid") or {}).get("size") or 100)
+
+    def joins(t):
+        if not t.get("hidden") or t["id"] in party_ids:
+            return True
+        return (t.get("disposition") or 0) < 0 and any(distance(t, p) <= reach for p in party)
+
+    return [t for t in tokens if t.get("id") and on_map(data, t) and joins(t)]
 
 
 def grid_text(data: Dict[str, Any]) -> str:

@@ -207,9 +207,8 @@
         statuses: Array.from(created.statuses || [])} : null};
     },
     startEncounter: async (d) => {
-      const combat = await Combat.create({name: d.name || "New Encounter"});
+      const combat = await Combat.create({name: d.name || "New Encounter", scene: canvas?.scene?.id ?? null});
       if (!combat) throw new Error("Failed to create encounter");
-      await combat.startCombat();
       if (d.tokenUuids?.length) {
         const tokensData = [];
         for (const uuid of d.tokenUuids) {
@@ -240,6 +239,8 @@
       if (d.rollNPC) await combat.rollNPC();
       if (d.rollAll) await combat.rollAll();
       await combat.activate();
+      // Last, so that whoever hears combatStart finds the combatants in it.
+      await combat.startCombat();
       return {encounterId: combat.id, encounter: {id: combat.id, name: combat.name, round: combat.round,
         turn: combat.turn, combatants: combat.combatants.contents.map(c => ({id: c.id, name: c.name,
           tokenUuid: c.token?.uuid, actorUuid: c.actor?.uuid, img: c.img, initiative: c.initiative,

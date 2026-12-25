@@ -249,3 +249,4 @@ def test_start_encounter_without_ids_takes_only_those_in_the_fight():
     f.start_encounter = AsyncMock(return_value={})
     out = run(ex.execute_start_encounter(foundry=f))
     assert out["token_ids"] == ["pc", "near", "seen"]
+    assert "hidden:false" in f.execute_js.await_args.args[0]        # whoever joins the fight steps out of hiding

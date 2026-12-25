@@ -6,12 +6,13 @@ schemas have already ensured correct types, ranges, and field names).
 """
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Optional
 
 from foundry.client import FoundryClient
-from foundry.map_brief import distance, on_map, read_map
+from foundry.map_brief import fighters, read_map
 from config import settings
 from immersion.arrivals import arrive
 from immersion.cinema import CinemaDirector, reading_time
@@ -593,16 +594,7 @@ async def execute_start_encounter(
         # Fall back to all tokens currently on the scene
         try:
             scene_tokens = await foundry.get_scene_tokens()
-            map_data = await read_map(foundry)
-            party = map_data.get("party") or []
-            party_ids = {p.get("id") for p in party}
-            reach = 12 * ((map_data.get("grid") or {}).get("size") or 100)
-
-            def ambusher(t):
-                return (t.get("disposition") or 0) < 0 and any(distance(t, p) <= reach for p in party)
-
-            token_ids = [t["id"] for t in scene_tokens if t.get("id") and on_map(map_data, t) and (
-                not t.get("hidden") or t["id"] in party_ids or ambusher(t))]
+            token_ids = [t["id"] for t in fighters(await read_map(foundry), scene_tokens)]
             if not token_ids:
                 logger.error(f"[Combat] WARNING: No tokens found on active scene. Scene has {len(scene_tokens)} entries, but none have IDs.")
                 for t in scene_tokens:
@@ -629,6 +621,15 @@ async def execute_start_encounter(
     result = await foundry.start_encounter(
         tokens=token_ids, roll_all=auto_roll_initiative, name=encounter_name
     )
+    # Whoever joins the fight steps out of hiding: players cannot fight what they cannot see.
+    try:
+        await foundry.execute_js(
+            f"const s=canvas?.scene;const ids={json.dumps(token_ids)};if(!s)return 0;"
+            "const u=ids.filter(id=>s.tokens.get(id)?.hidden).map(id=>({_id:id,hidden:false}));"
+            "if(u.length)await s.updateEmbeddedDocuments('Token',u);return u.length;"
+        )
+    except Exception as e:
+        logger.warning(f"[Combat] Could not reveal the combatants: {e}")
     logger.info(
         f"[Combat] Started encounter{f' {encounter_name!r}' if encounter_name else ''} "
         f"with {len(token_ids)} tokens (roll_initiative={auto_roll_initiative})"
