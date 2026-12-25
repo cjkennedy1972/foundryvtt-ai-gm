@@ -335,16 +335,13 @@ async def _resolve_token_id(identifier: str, foundry: FoundryClient) -> str:
     for t in tokens:
         if str(t.get("id", "")) == ident:
             return ident
-    # 2. Match by actor uuid (full or trailing id segment).
-    for t in tokens:
-        au = str(t.get("actorUuid", ""))
-        if au and (au.lower() == ident_l or au.split(".")[-1].lower() == short):
-            return str(t.get("id") or ident)
-    # 3. Match by token/actor display name.
-    for t in tokens:
-        if str(t.get("name", "")).lower() == ident_l:
-            return str(t.get("id") or ident)
-    return ident
+    matches = [t for t in tokens if t.get("actorUuid")
+               and str(t["actorUuid"]).split(".")[-1].lower() == short]
+    if not matches:
+        matches = [t for t in tokens if str(t.get("name", "")).lower() == ident_l]
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous target {ident!r}. Use a specific target_token_id.")
+    return str(matches[0].get("id") or ident) if matches else ident
 
 
 async def execute_move_token(
@@ -1261,8 +1258,8 @@ async def execute_attack_with_item(
                 "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
-    resolved_target = await _resolve_token_id(target_token_id, foundry)
     try:
+        resolved_target = await _resolve_token_id(target_token_id, foundry)
         res = await foundry.execute_js(
             scripts.resolve_item_attack(attacker_uuid, item_name, resolved_target, advantage=advantage, disadvantage=disadvantage)
         )

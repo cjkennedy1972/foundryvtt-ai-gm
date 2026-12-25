@@ -87,3 +87,15 @@ async def test_no_public_consequence_for_pending_or_unnoticed_checks(kind, resul
     assert [a["type"] for a in actions] == [kind]
     loop.llm.generate.assert_not_awaited()
     assert "It dies!" not in str(loop.llm._conversation_history)
+
+
+@pytest.mark.asyncio
+async def test_player_attack_reaches_the_fight_log_before_turn_advance():
+    from combat.loop import CombatLoop
+
+    loop = turn({"type": "attack_with_item", "target_token_id": "g2"}, {"hit": True, "damageTotal": 8})
+    combat = CombatLoop(loop.foundry, loop.llm, loop.dispatcher, loop.state_tracker, loop.db)
+    combat._running = True
+    loop._combat_loop = combat
+    await loop._process_player_input("Attack", "Aria", "", "", advance_turn=True)
+    assert "Aria — attack_with_item → g2 for 8 damage" in combat._build_round_log()

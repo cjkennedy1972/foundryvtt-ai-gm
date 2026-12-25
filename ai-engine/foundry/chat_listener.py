@@ -1059,6 +1059,8 @@ class GameLoop:
                     dispatch_results += mech_results
                     results += mech_results
                     approved_actions += approved
+                    if self._combat_loop and self._combat_loop.is_running:
+                        self._combat_loop._log_round_actions(speaker, approved, mech_results)
 
             if resolving:
                 summary = _outcomes(results)
