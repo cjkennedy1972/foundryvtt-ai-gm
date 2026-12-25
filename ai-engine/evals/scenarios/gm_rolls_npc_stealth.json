@@ -23,7 +23,9 @@
   ],
   "scripted_responses": [
     {"actions": [
-      {"type": "roll", "formula": "1d20+6", "speaker": "Goblin", "flavor": "Stealth to hide"},
+      {"type": "roll", "formula": "1d20+6", "speaker": "Goblin", "flavor": "Stealth to hide"}
+    ]},
+    {"actions": [
       {"type": "narrate",
        "text": "Beyond the arch, stone scrapes — small and quick — then nothing. Whatever is in there has gone very still."}
     ]}
@@ -31,7 +33,7 @@
   "expect": {
     "must_call": ["roll:speaker=Goblin", "chat_message"],
     "must_not_call": ["roll:speaker=Aria", "roll_dice:speaker=Aria"],
-    "min_llm_calls": 1,
-    "max_llm_calls": 1
+    "min_llm_calls": 2,
+    "max_llm_calls": 2
   }
 }
