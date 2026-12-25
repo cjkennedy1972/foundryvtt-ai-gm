@@ -638,10 +638,16 @@ def test_a_condition_effect_is_rendered_through_the_actor_and_failures_are_repor
     assert run(ex._actor_uuid_for_token("t1", f)) is None
 
 
-def test_auras_stay_a_record_and_say_so():
+def test_auras_render_as_a_token_light_or_report_an_error():
     app = SimpleNamespace(effects_manager=MagicMock())
+    # MagicMock effects_manager has no real AURA_TYPES table, so rendering fails honestly.
     out = run(ex.execute_apply_token_effect("t1", "aura", "fire", app_state=app, foundry=F()))
-    assert out["rendered_in_foundry"] is False and "error" not in out
+    assert out["rendered_in_foundry"] is False and "error" in out
+    from immersion.effects import EffectsManager
+    app2 = SimpleNamespace(effects_manager=EffectsManager())
+    f = F(execute_js=js({"ok": True}))
+    out2 = run(ex.execute_apply_token_effect("t1", "aura", "fire", app_state=app2, foundry=f))
+    assert out2["rendered_in_foundry"] is True and "error" not in out2
 
 
 def test_vision_updates_require_a_manager_and_report_foundry_failures():
@@ -686,7 +692,7 @@ def test_place_token_tracks_the_scene_the_relay_reports_and_ignores_tracking_err
     f = F()
     f.place_token.return_value = {"sceneId": "S1"}
     out = run(ex.execute_place_token("Goblin", 100, 200, disposition=-1, hidden=True, foundry=f))
-    f.place_token.assert_awaited_once_with("Goblin", 100, 200, disposition=-1, hidden=True, uuid=None)
+    f.place_token.assert_awaited_once_with("Goblin", 100, 200, disposition=-1, hidden=True, uuid=None, count=1)
     f._track_scene.assert_called_once_with("S1")
     assert out["actor"] == "Goblin"
     f._track_scene.side_effect = RuntimeError("x")
@@ -696,7 +702,7 @@ def test_place_token_tracks_the_scene_the_relay_reports_and_ignores_tracking_err
 def test_configure_scene_maps_arguments_to_foundry_fields_and_always_pins_token_vision():
     f = F()
     out = run(ex.execute_configure_scene(darkness=0.5, global_illumination=True, fog_exploration=False, grid_size=70, scene_name="Crypt", foundry=f))
-    expected = {"darkness": 0.5, "globalLight": True, "fogExploration": False, "tokenVision": False, "grid": {"size": 70}}
+    expected = {"darkness": 0.5, "globalLight": True, "fogExploration": False, "grid": {"size": 70}}
     assert out["updates"] == expected
     f.configure_scene.assert_awaited_once_with(expected, scene_name="Crypt")
     run(ex.execute_configure_scene(tokenVision=True, foundry=f))
@@ -721,7 +727,7 @@ def test_setup_scene_runs_each_stage_and_records_results(monkeypatch):
         clear_walls=True, clear_lights=True, clear_tokens=True, narrate="The door creaks.", foundry=f, app_state=app))
     r = out["results"]
     assert sleeps == [1] and r["scene_switch"] == "ok" and r["background"] == "bg.png"
-    assert r["scene_config"] == {"darkness": 0.2, "tokenVision": False, "grid": {"size": 64}}
+    assert r["scene_config"] == {"darkness": 0.2, "grid": {"size": 64}}
     assert (r["walls"], r["lights"], r["sounds"], r["tokens"], r["narrated"]) == (1, 1, 1, 1, True)
     assert [c.args[0] for c in f.clear_canvas_layer.await_args_list] == ["walls", "lights", "tokens"]
     assert f.canvas_create.await_args_list[0].args == ("walls", [{"c": [0, 0, 1, 1], "sight": 0}])
@@ -811,7 +817,7 @@ def test_generate_map_falls_back_to_the_local_path_when_upload_fails(tmp_path):
     f.upload_file.side_effect = RuntimeError("upload down")
     f.create_entity.return_value = {}
     out = run(ex.execute_generate_map("p", "S", switch_to_scene=False, app_state=app, foundry=f))
-    assert out["background"] == str(tmp_path / "map.png")
+    assert "upload" in out["error"].lower() and "background" not in out
 
 
 def test_generate_map_scene_creation_failure_is_reported_with_the_background(tmp_path):

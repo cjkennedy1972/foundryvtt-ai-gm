@@ -70,8 +70,10 @@ async def execute_play_sound(
     """
     src = await _resolve_sound_src(sound_name, foundry)
     if not src:
-        logger.info(f"[Sound] no matching sound for '{sound_name}' — skipped")
-        return {"type": "play_sound", "sound_name": sound_name, "skipped": True, "success": True}
+        available = sorted(_sound_src_cache)[:5]
+        logger.info(f"[Sound] no matching sound for '{sound_name}'")
+        return {"type": "play_sound", "sound_name": sound_name, "success": False,
+                "error": f"No sound matches '{sound_name}'. Available: {', '.join(available) or '(none)'}"}
     result = await foundry.play_sound(src, volume=volume)
     logger.info(f"[Sound] {sound_name} -> {src} (volume {volume})")
     return {"type": "play_sound", "sound_name": sound_name, "src": src, "volume": volume, "result": result}

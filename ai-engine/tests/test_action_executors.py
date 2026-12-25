@@ -354,7 +354,7 @@ class TestExecutePlaySound:
 
     @pytest.mark.asyncio
     async def test_play_sound_not_found_skipped(self):
-        """play_sound(unknown_name) → skipped=True, success=True (not an error)."""
+        """play_sound(unknown_name) → honest error with available names."""
         mock_fc = mock_foundry_client()
 
         with patch("actions.media_actions._resolve_sound_src", return_value=None):
@@ -362,9 +362,7 @@ class TestExecutePlaySound:
 
         assert result["type"] == "play_sound"
         assert result["sound_name"] == "unknown_sound"
-        assert result.get("skipped") is True
-        assert result["success"] is True
-        # Should NOT call foundry.play_sound when no sound found
+        assert result["success"] is False and "No sound matches" in result["error"]
         mock_fc.play_sound.assert_not_called()
 
 
