@@ -37,6 +37,17 @@ SECTION_HEADINGS = frozenset({
 })
 
 
+_MAP_PREFIX = re.compile(r"^\s*(?:map|scene)\b\s*[\d.]*\s*[:–—-]\s*", re.IGNORECASE)
+
+
+def scene_key(name: str) -> str:
+    """A scene name reduced to what identifies the place, so "Map 6.4: Temple
+    of Paladine" (an imported map), "Scene - Temple of Paladine" (its note) and
+    "Temple of Paladine" (the campaign's scene) are the same one."""
+    name = _MAP_PREFIX.sub("", str(name or "")).lower().replace("’", "'").replace("'", "")
+    return re.sub(r"\W+", " ", re.sub(r"^the\s+", "", name.strip())).strip()
+
+
 def _tokenize(text: str) -> List[str]:
     return _WORD_RE.findall(text.lower())
 
@@ -127,7 +138,7 @@ class CampaignLoader:
     @property
     def campaign_scenes(self) -> List[Dict[str, Any]]:
         """The loaded campaign's scenes from campaign.json ([] if none)."""
-        scenes = self._campaign_data.get("scenes")
+        scenes = (getattr(self, "_campaign_data", None) or {}).get("scenes")
         return [s for s in scenes if isinstance(s, dict)] if isinstance(scenes, list) else []
 
     @property
@@ -628,26 +639,36 @@ class CampaignLoader:
         the scene's own vault file so narration matches the map that is actually
         displayed. Returns "" for improvised/generated scenes with no vault file.
         """
-        if not scene_name:
+        want = scene_key(scene_name)
+        if not want:
             return ""
-        want = scene_name.strip().lower()
+        # The rooms this map shows: one published map often holds several of
+        # the campaign's scenes, and is named "Map 5.2: ..." after none of them.
+        rooms = {scene_key(s.get("name", "")) for s in self.campaign_scenes
+                 if scene_key(s.get("foundry_scene_name") or "") == want} - {want}
         # Prefer the scene-specific Story file, then a Locations file, then any
         # loaded file whose name contains the scene name.
-        best = None
+        best, parts = None, {}
         for key, content in self._data.items():
             kl = key.lower()
             if not (kl.startswith("story/") or kl.startswith("locations/")):
                 continue
-            base = key.split("/")[-1].lower()
-            # "Scene - The Whispering Caves Entrance" or "The Whispering Caves"
-            if base == want or base == f"scene - {want}" or want in base:
+            base = scene_key(key.split("/")[-1])
+            if base == want and kl.startswith("story/scene - "):
                 # Story/Scene file is the most specific — take it and stop.
-                if kl.startswith("story/scene - "):
-                    best = content
-                    break
+                best = content
+                break
+            if base == want or want in base:
                 best = best or content
-        if not best:
-            return ""
+            elif base in rooms and (base not in parts or kl.startswith("story/")):
+                parts[base] = content
+        if best:
+            return self._narratable(best)
+        texts = [self._narratable(c) for c in parts.values()]
+        return "\n\n".join(t if len(t) <= 700 else t[:700].rsplit(" ", 1)[0] + "…" for t in texts[:8])
+
+    @staticmethod
+    def _narratable(best: str) -> str:
         # Drop the "## Map" section — that's the image-gen prompt, not narration
         # the GM should read aloud — and the leading tags line.
         lines = []
@@ -675,6 +696,10 @@ class CampaignLoader:
         if not raw or not scene_name:
             return ""
 
+        want = scene_key(scene_name)
+        here = {want} | {scene_key(s.get("name", "")) for s in self.campaign_scenes
+                         if scene_key(s.get("foundry_scene_name") or "") == want}
+
         # Split into per-encounter blocks (separator written by save_encounter_notes)
         blocks = [b.strip() for b in raw.split("---") if b.strip()]
         matched = []
@@ -683,7 +708,7 @@ class CampaignLoader:
             for line in block.splitlines():
                 if line.startswith("**Scene:**"):
                     scene_val = line.replace("**Scene:**", "").strip()
-                    if scene_val.lower() == scene_name.lower():
+                    if scene_key(scene_val) in here:
                         matched.append(block)
                     break
 
@@ -707,7 +732,8 @@ class CampaignLoader:
     async def get_character_hooks(self) -> str:
         """Extract character hooks/backstory."""
         for key, content in self._data.items():
-            if "Character" in key or "Hook" in key:
+            # By title: "Character Creation — Backgrounds" is a rules note.
+            if "Hook" in key.split("/")[-1]:
                 return f"## Character Hooks ##\n{content}"
         return ""
 
@@ -721,7 +747,7 @@ class CampaignLoader:
     async def get_session_plan(self) -> str:
         """Extract session plan."""
         for key, content in self._data.items():
-            if "Session" in key or "Shattered Dawn" in key:
+            if key.split("/")[-1].startswith(("Session", "Next Session")):
                 return f"## Session Plan ##\n{content}"
         return ""
 

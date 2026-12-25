@@ -134,6 +134,7 @@ async def update_settings(settings_data: GMSettings, state: AppState = Depends(g
         settings.ai_tone = settings_data.ai_tone
         if state.llm_manager:
             state.llm_manager._ai_tone = settings_data.ai_tone
+            state.llm_manager.invalidate_system_prompt()
     if "ai_name" in given and settings_data.ai_name:
         settings.ai_name = settings_data.ai_name
     if "temperature" in given and settings_data.temperature is not None:
@@ -334,9 +335,9 @@ async def gm_direct_chat(request: GMChatRequest, state: AppState = Depends(get_a
             "- Module configuration (e.g. Dynamic Active Effects, Midi-QOL settings)\n"
             "- Compendium imports and world building outside of scenes\n\n"
             "## Coordinate System\n"
-            "- Pixels from top-left. Default grid: 100px = 1 square = 5ft.\n"
-            "- Walls: `{\"c\":[x0,y0,x1,y1], \"move\":20, \"sense\":20, \"door\":0}`\n"
-            "- move/sense 20=normal, 0=none, 10=limited. door: 0=wall, 1=door, 2=secret\n"
+            "- Pixels from top-left. The current scene line gives the grid size in pixels.\n"
+            "- Walls: `{\"c\":[x0,y0,x1,y1], \"move\":20, \"sight\":20, \"door\":0}`\n"
+            "- move/sight 20=normal, 0=none, 10=limited. door: 0=wall, 1=door, 2=secret\n"
             "- Lights: `{\"x\":500,\"y\":300,\"config\":{\"bright\":30,\"dim\":60,\"color\":\"#ff6600\"}}`\n\n"
             "Give specific, actionable answers. When the GM asks how to do something, "
             "show the exact action JSON they need or explain which action to use."

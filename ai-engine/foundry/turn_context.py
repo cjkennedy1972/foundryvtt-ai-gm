@@ -16,6 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
+from context.loader import scene_key
 from utils.token_counter import estimate_tokens
 
 logger = logging.getLogger(__name__)
@@ -55,15 +56,18 @@ def is_named(name: str, text: str, shared_first_words: frozenset = frozenset()) 
 def _same_actor(actor: Dict, token: Dict) -> bool:
     ref = token.get("actorUuid") or ""
     uuid = actor.get("uuid") or ""
-    if ref and uuid and (uuid == ref or uuid.endswith("." + ref)):
-        return True
+    if ref and uuid:
+        # The token says whose it is. Matching by name as well gave one token to
+        # every actor that shares the name (an importer's second "Mummy").
+        return uuid == ref or uuid.endswith("." + ref)
     return bool(actor.get("name")) and actor.get("name") == token.get("name")
 
 
 def characters_in_play(actors: List[Dict], tokens: List[Dict], player_names: Iterable[str],
                        conversation: str) -> List[Tuple[Dict, Optional[Dict]]]:
-    """(actor, its token on this map or None) for each actor in play, then
-    ({}, token) for any token with no actor in the world list."""
+    """(actor, its token on this map or None) for each actor in play, once per
+    token it has here, then ({}, token) for any token with no actor in the
+    world list."""
     players = {n.lower() for n in player_names}
     text = conversation.lower()
     # A first word several actors share ("Dragonarmy Soldier", "Dragonarmy
@@ -72,12 +76,13 @@ def characters_in_play(actors: List[Dict], tokens: List[Dict], player_names: Ite
     shared = frozenset(w for w in firsts if firsts.count(w) > 1)
     in_play, matched = [], set()
     for actor in actors:
-        token = next((t for t in tokens if _same_actor(actor, t)), None)
-        if token is not None:
-            matched.add(id(token))
+        own = [t for t in tokens if id(t) not in matched and _same_actor(actor, t)]
+        matched.update(id(t) for t in own)
         name = actor.get("name", "")
-        if token is not None or name.lower() in players or is_named(name, text, shared):
-            in_play.append((actor, token))
+        if own:
+            in_play += [(actor, t) for t in own]
+        elif name.lower() in players or is_named(name, text, shared):
+            in_play.append((actor, None))
     in_play += [({}, t) for t in tokens if id(t) not in matched]
     return in_play
 
@@ -109,7 +114,9 @@ def maps_in_reach(current: str, all_names: List[str], campaign_scenes: List[Dict
         if any(re.search(r"\b" + re.escape(w) + r"\b", text) for a in aliases for w in _map_words(a)):
             named.append(name)
 
-    here = next((s for s in campaign_scenes if current in (foundry_name(s), s.get("name"))), None)
+    at = scene_key(current)
+    here = next((s for s in campaign_scenes
+                 if at in (scene_key(foundry_name(s)), scene_key(s.get("name", "")))), None)
     neighbours = []
     if here:
         for key in ("source_chapter", "act"):

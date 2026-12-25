@@ -1,7 +1,6 @@
 """Behavioural coverage for api/routes/campaign.py, part 2: deploy, restart,
 start/end session, vault CRUD, enrichment and optimisation endpoints."""
 
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -278,12 +277,10 @@ class TestStartCampaign:
 
     def test_new_session_resets_context_and_starts_listener(self, client, state, world_ok, no_broadcast):
         state.foundry_client.execute_js.return_value = {"result": {}}
-        state.foundry_client.scan_world.return_value = {"modules": [
-            {"title": "Midi", "active": True}, {"name": "Off", "enabled": False}, {"id": "dae", "enabled": True}]}
         state.llm_manager = MagicMock()
         state.npc_registry = MagicMock()
         listener = MagicMock(_running=False)
-        for n in ("start", "_update_player_actors", "load_campaign_settlements", "sync_active_scene"):
+        for n in ("start", "_update_player_actors", "prepare_session", "sync_active_scene"):
             setattr(listener, n, AsyncMock())
         listener._process_proactive_action = MagicMock(return_value="coro")
         state.chat_listener = listener
@@ -298,7 +295,7 @@ class TestStartCampaign:
         listener.reset_ai_speakers.assert_called_once()
         state.npc_registry.clear.assert_called_once()
         state.campaign_loader.register_vault_npcs.assert_called_once_with(state.npc_registry)
-        state.llm_manager.set_active_modules.assert_called_once_with(["Midi", "dae"])
+        listener.prepare_session.assert_awaited_once_with(body["session_id"], "C")
         state.llm_manager.invalidate_system_prompt.assert_called_once()
         listener.start.assert_awaited_once()
         assert listener._running is True
@@ -336,30 +333,23 @@ class TestEndSession:
         state.db.close_session.assert_not_awaited()
 
     def test_pauses_listener_summarises_closes_and_broadcasts(self, client, state, no_broadcast):
-        state.chat_listener = SimpleNamespace(_running=True)
+        state.chat_listener = SimpleNamespace(_running=True, end_session=AsyncMock(return_value="They won."))
         state.db.get_active_session.return_value = "s1"
-        state.state_tracker = MagicMock()
-        state.state_tracker.state.model_dump.return_value = {"mode": "x"}
-        state.state_tracker.state.campaign = "Krynn"
-        state.llm_manager = AsyncMock()
-        state.llm_manager.generate.return_value = {"narration": "ok"}
+        state.db.get_active_session_info = AsyncMock(return_value={"session_id": "s1", "campaign": "Krynn"})
         b = self._post(client, reason="tired").json()
         assert b["status"] == "ended" and b["session_id"] == "s1" and b["campaign_name"] == "Krynn"
-        assert "tired" in b["message"] and json.loads(b["summary"]) == {"narration": "ok"}
+        assert "tired" in b["message"] and b["summary"] == "They won."
         assert state.chat_listener._running is False
-        state.db.close_session.assert_awaited_once_with("s1")
+        # The listener's own close, so the session reaches campaign memory.
+        state.chat_listener.end_session.assert_awaited_once_with("s1", "Krynn")
         types = [c.args[0]["type"] for c in no_broadcast.await_args_list]
         assert types == ["ai_paused", "session_ended"]
 
-    def test_llm_failure_falls_back_to_state_snapshot_and_still_closes(self, client, state, no_broadcast):
+    def test_without_a_listener_the_session_is_still_closed(self, client, state, no_broadcast):
         state.db.get_active_session.return_value = "s1"
-        state.state_tracker = MagicMock()
-        state.state_tracker.state.model_dump.return_value = {"mode": "x"}
-        state.state_tracker.state.campaign = "K"
-        state.llm_manager = AsyncMock()
-        state.llm_manager.generate.side_effect = RuntimeError("llm")
+        state.db.get_active_session_info = AsyncMock(return_value={"session_id": "s1", "campaign": "K"})
         b = self._post(client).json()
-        assert b["status"] == "ended" and json.loads(b["summary"]) == {"mode": "x"}
+        assert b["status"] == "ended" and b["summary"] == ""
         state.db.close_session.assert_awaited_once_with("s1")
 
     def test_db_failure_is_type_only(self, client, state, no_broadcast):

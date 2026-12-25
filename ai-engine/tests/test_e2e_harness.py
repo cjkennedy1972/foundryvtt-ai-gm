@@ -349,12 +349,12 @@ async def scenario_active_modules_in_prompt():
     # We can't call build_system_prompt directly without campaign data, so we
     # test the manager's module injection path.
     mgr = LLMManager()
-    mgr.set_active_modules(["Midi QOL", "Dynamic Active Effects"])
+    mgr.set_active_modules(["midi-qol", "dae"])
 
     prompt = mgr.system_prompt
     ok = True
     ok = _result("modules: prompt invalidated after set_active_modules",
-                 "Midi QOL" in prompt or "Active FoundryVTT Modules" in prompt) and ok
+                 "Midi QOL" in prompt) and ok
     return ok
 
 

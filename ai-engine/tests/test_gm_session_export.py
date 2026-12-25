@@ -22,6 +22,7 @@ def _make_listener(**overrides):
     kwargs.update(overrides)
     listener = ChatListener(**kwargs)
     listener.foundry.chat_message = AsyncMock()
+    listener.foundry.get_active_modules_info = AsyncMock(return_value={"modules": []})
     listener.foundry.create_entity = AsyncMock(return_value={"uuid": "JournalEntry.abc"})
     listener.db.get_active_session_info = AsyncMock(
         return_value={"session_id": "s1", "campaign": "Test Campaign"}

@@ -31,7 +31,7 @@ def test_set_active_modules_invalidates_prompt_cache():
     second = manager.system_prompt
 
     assert first != second
-    assert "midi-qol" in second.lower()
+    assert "Midi QOL" in second
 
 
 def test_dynamic_canon_context_overrides_stale_loader_snapshot():

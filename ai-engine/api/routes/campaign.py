@@ -5,7 +5,6 @@ Moved verbatim from main.py (Phase 1 of the modular architecture split);
 request/response models live here too — they are used by no other module.
 """
 
-import json
 import logging
 import os
 import uuid
@@ -1053,20 +1052,6 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
                 state.npc_registry.clear()
                 state.campaign_loader.register_vault_npcs(state.npc_registry)
 
-
-        # Refresh active-modules list so new campaign prompt reflects current Foundry setup
-        if state.foundry_client and state.llm_manager:
-            try:
-                _mscan = await state.foundry_client.scan_world()
-                _mods = [
-                    m.get("title") or m.get("name") or m.get("id")
-                    for m in (_mscan.get("modules") or [])
-                    if m.get("active") or m.get("enabled")
-                ]
-                state.llm_manager.set_active_modules([m for m in _mods if m])
-            except Exception as _me:
-                logger.debug(f"[Modules] Module refresh failed: {_me}")
-
         # Drop the previous campaign's live canon/house-rules pushes and chat
         # history — they outrank the loader's text and would leak into this one.
         if state.llm_manager and hasattr(state.llm_manager, 'reset_campaign_state'):
@@ -1097,7 +1082,7 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
             # which PC before the opening narration/prompt needs it, rather
             # than relying solely on a later scene-change event to catch it.
             await state.chat_listener._update_player_actors()
-            await state.chat_listener.load_campaign_settlements(request.campaign_name)
+            await state.chat_listener.prepare_session(session_id, request.campaign_name)
             await state.chat_listener.sync_active_scene()
             state.chat_listener._reset_idle_timer()
             spawn(state.chat_listener._process_proactive_action(reason="session_start"))
@@ -1156,22 +1141,14 @@ async def end_session_endpoint(request: SessionEndRequest, state: AppState = Dep
                 message="No active session to end.",
             )
 
-        # Get current state for summary
-        state_snapshot = state.state_tracker.state.model_dump() if state.state_tracker else {}
-
-        # Generate a brief summary using LLM if available
+        campaign_name = (await state.db.get_active_session_info() or {}).get("campaign") or ""
+        # The same close as "/gm end session": without it this session never
+        # reached campaign memory, and the next one opened without a recap.
         summary_text = ""
-        if state.llm_manager:
-            try:
-                summary_text = await state.llm_manager.generate(
-                    user_message=f"Summarize this D&D session ending. Current state: {json.dumps(state_snapshot, default=str)}. Keep it brief (2-3 sentences) and note any important plot points, unresolved quests, or character moments.",
-                )
-                summary_text = json.dumps(summary_text, default=str)
-            except Exception:
-                summary_text = json.dumps(state_snapshot, default=str)
-
-        # End the session
-        await state.db.close_session(session_id)
+        if state.chat_listener:
+            summary_text = await state.chat_listener.end_session(session_id, campaign_name)
+        else:
+            await state.db.close_session(session_id)
 
         # Broadcast end event
         await broadcast_state_update({
@@ -1184,7 +1161,7 @@ async def end_session_endpoint(request: SessionEndRequest, state: AppState = Dep
         return SessionEndResponse(
             status="ended",
             session_id=session_id,
-            campaign_name=state.state_tracker.state.campaign if state.state_tracker else "",
+            campaign_name=campaign_name,
             summary=summary_text,
             message=f"Session {session_id} ended. {request.reason}",
         )

@@ -190,34 +190,12 @@ def test_start_world_link_lookup_failure_is_not_fatal():
     assert resp.json()["status"] == "started"
 
 
-def test_start_module_refresh_and_prompt_invalidation():
-    s = _state()
-    s.llm_manager = MagicMock()
-    s.foundry_client.scan_world = AsyncMock(return_value={"modules": [
-        {"title": "Midi QOL", "active": True}, {"id": "x", "enabled": True},
-        {"title": "Off", "active": False}, {"active": True}]})
-    resp, _, _ = _start(s)
-    assert resp.json()["status"] == "started"
-    s.llm_manager.set_active_modules.assert_called_once_with(["Midi QOL", "x"])
-    s.llm_manager.invalidate_system_prompt.assert_called_once()
-
-
 def test_start_resets_previous_campaign_llm_state():
     s = _state()
     s.llm_manager = MagicMock()
     resp, _, _ = _start(s)
     assert resp.json()["status"] == "started"
     s.llm_manager.reset_campaign_state.assert_called_once()
-
-
-def test_start_module_refresh_failure_is_tolerated():
-    s = _state()
-    s.llm_manager = MagicMock()
-    s.foundry_client.scan_world = AsyncMock(side_effect=RuntimeError("scan"))
-    resp, _, _ = _start(s)
-    assert resp.json()["status"] == "started"
-    s.llm_manager.set_active_modules.assert_not_called()
-    s.llm_manager.invalidate_system_prompt.assert_called_once()
 
 
 def test_start_unpause_failure_is_tolerated_and_listener_is_started():
@@ -230,7 +208,7 @@ def test_start_unpause_failure_is_tolerated_and_listener_is_started():
         return await real(script)
     s.foundry_client.execute_js = AsyncMock(side_effect=js)
     listener = MagicMock(_running=False)
-    for n in ("start", "_update_player_actors", "load_campaign_settlements", "sync_active_scene"):
+    for n in ("start", "_update_player_actors", "prepare_session", "sync_active_scene"):
         setattr(listener, n, AsyncMock())
     listener._process_proactive_action = MagicMock()
     s.chat_listener = listener
@@ -238,7 +216,7 @@ def test_start_unpause_failure_is_tolerated_and_listener_is_started():
     assert resp.json()["status"] == "started"
     listener.start.assert_awaited_once()
     assert listener._running is True
-    listener.load_campaign_settlements.assert_awaited_once_with("C")
+    listener.prepare_session.assert_awaited_once()
     listener._reset_idle_timer.assert_called_once()
     spawn.assert_called_once()
 
@@ -265,9 +243,7 @@ def test_start_links_world_on_first_association():
 def test_end_session_without_llm_has_empty_summary():
     s = _state()
     s.db.get_active_session = AsyncMock(return_value="sid")
-    s.state_tracker = MagicMock()
-    s.state_tracker.state.campaign = "C"
-    s.state_tracker.state.model_dump = MagicMock(return_value={"mode": "exploration"})
+    s.db.get_active_session_info = AsyncMock(return_value={"session_id": "sid", "campaign": "C"})
     with patch("api.routes.campaign.broadcast_state_update", new=AsyncMock()):
         resp = _client(s).post("/api/session/end", json={})
     body = resp.json()

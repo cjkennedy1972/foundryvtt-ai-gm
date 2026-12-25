@@ -41,7 +41,8 @@ from context.canon import (
 from state.tracker import GameStateTracker
 from persistence.db import Database
 from config import settings
-from foundry.turn_context import Block, characters_in_play, fit_blocks, maps_in_reach
+from foundry import map_brief
+from foundry.turn_context import Block, _same_actor, characters_in_play, fit_blocks, maps_in_reach
 from utils.tasks import spawn
 from tts import playback
 from immersion.storyteller import book_flags
@@ -1310,6 +1311,16 @@ class GameLoop:
             logger.warning(f"[Memory] Could not build the memory block: {e}")
             return ""
 
+    async def _played_before(self) -> bool:
+        """Whether this campaign has any play on record, this session's or an earlier one's."""
+        try:
+            info = await self.db.get_active_session_info()
+            campaign = (info or {}).get("campaign") or ""
+            return bool(campaign and await self.db.get_campaign_sessions_in_order(campaign))
+        except Exception as e:
+            logger.warning(f"[Session] Could not look up past sessions: {e}")
+            return False
+
     async def _restore_history(self) -> None:
         """After a restart mid-session, resume with the session's recent
         exchanges from the raw log instead of an empty history."""
@@ -1738,9 +1749,12 @@ class GameLoop:
         if not session_info:
             await self.narrative_sink.narration("No active session to end.", speaker="GM")
             return
-        session_id = session_info["session_id"]
-        campaign_name = session_info.get("campaign") or ""
+        await self.end_session(session_info["session_id"], session_info.get("campaign") or "")
+        await self.narrative_sink.narration("🛑 Session ended.", speaker="GM")
 
+    async def end_session(self, session_id: str, campaign_name: str) -> str:
+        """Summarise the session into campaign memory, export its recap and
+        close it. Returns the recap ("" when nothing was played)."""
         recap = ""
         try:
             if self._memory:
@@ -1789,8 +1803,8 @@ class GameLoop:
         self.llm.set_usage_context(None, "")
         if self._npc_llm:
             self._npc_llm.set_usage_context(None, "")
-        await self.narrative_sink.narration("🛑 Session ended.", speaker="GM")
         logger.info(f"[Session] Ended session {session_id}")
+        return recap
 
     async def _cmd_canon_review(self) -> None:
         proposals = await self.db.get_pending_canon_proposals()
@@ -2123,8 +2137,10 @@ class GameLoop:
             blocks.append(Block(4, "maps", f"Other maps: {tail} Do NOT generate new maps."))
         return blocks
 
-    async def _get_npc_context(self, conversation: str = "") -> List[Block]:
+    async def _get_npc_context(self, conversation: str = "", map_data: Optional[dict] = None) -> List[Block]:
         """The characters in play, the scene's encounters and its mood.
+
+        `map_data` (map_brief.read_map) supplies the map's bounds and scale.
 
         Characters in play are the player characters, whoever has a token on
         this map, and whoever `conversation` (this turn and the last few
@@ -2150,18 +2166,30 @@ class GameLoop:
             tokens = []
         state = getattr(self.state_tracker, "state", None)
         players = getattr(state, "player_actors", None) or {}
-        lines, named = [], []
+        lines, named, unseen = [], [], {}
+        parked = set()
         player_names = {p.lower() for p in players}
         for actor, token in characters_in_play(actors, tokens, players, conversation):
+            name = actor.get("name") or token.get("name", "?")
+            if token and not map_brief.on_map(map_data, token):
+                parked.add(name)
+                if name.lower() not in player_names:
+                    continue
+                token = None
             # Named but neither on the map nor a player: droppable if the
             # budget is tight, and never able to crowd out who is present.
-            here = token is not None or (actor.get("name") or "").lower() in player_names
-            out = lines if here else named
-            name = actor.get("name") or token.get("name", "?")
+            here = token is not None or name.lower() in player_names
             line = f"- {name}"
             if actor.get("uuid"):
                 # The real uuid, so update_hp targets a valid actor.
                 line += f" [uuid: {actor['uuid']}] (HP: {actor.get('hp', '?')}/{actor.get('max_hp', '?')})"
+            if token and token.get("hidden"):
+                # One line per creature however many wait, and an importer's
+                # second copy on the same spot counts once.
+                spots = unseen.setdefault(line, {})
+                spots.setdefault((int(token.get("x", 0)), int(token.get("y", 0))), token["id"])
+                continue
+            out = lines if here else named
             if token:
                 disp = token.get("disposition")
                 side = "hostile" if (disp is not None and disp < 0) else "friendly/neutral"
@@ -2179,19 +2207,31 @@ class GameLoop:
                     record = self._npc_registry.get_npc_by_name(name)
                     npc_context = self._npc_registry.get_npc_context(record.npc_id) if record else ""
                     if npc_context:
-                        out.append(f"  {npc_context[:200]}...")
+                        out.append(f"  {npc_context[:600]}")
                 except Exception as e:
                     logger.debug(f"Failed to get personality for {name}: {e}")
         if lines:
+            scale = map_brief.grid_text(map_data or {})
             guidance = (
                 "\n\nWhen a creature moves, emit move_token with its token_id and the new pixel "
-                "x,y (grid 100px = 5ft). If you narrate a creature, enemy, or interactable object "
+                f"x,y{f' ({scale})' if scale else ''}. If you narrate a creature, enemy, or interactable object "
                 "that is NOT on this map, FIRST place_token for it (disposition -1 for enemies) so "
                 "it appears on the map and can be targeted."
             )
             blocks.append(Block(1, "characters",
                 "## CHARACTERS IN PLAY (player characters and those on this map)\n"
                 + "\n".join(lines) + guidance))
+        if unseen:
+            rows = [f"{line}{f' ×{len(spots)}' if len(spots) > 1 else ''}: " + "; ".join(
+                        f"token_id {tid} at ({x}, {y})" for (x, y), tid in list(spots.items())[:8])
+                    for line, spots in unseen.items()]
+            blocks.append(Block(1, "hidden",
+                "## HIDDEN FROM THE PLAYERS — GM EYES ONLY\n"
+                "Placed on this map but invisible to the players. Until play brings one out, never name it, "
+                "speak as it, count it or hint that it is there. If a player asks who is here, answer with "
+                "CHARACTERS IN PLAY only.\n" + "\n".join(rows)))
+        if parked:
+            logger.debug(f"[Turn] ignored tokens parked beside the map: {sorted(parked)}")
         if named:
             blocks.append(Block(2, "named characters",
                 "## CHARACTERS JUST NAMED (not on this map)\n" + "\n".join(named)))
@@ -2258,19 +2298,24 @@ class GameLoop:
         history = list(getattr(self.llm, "conversation_history", None) or [])
         recent = [m.get("content", "") for m in history[-self._RECENT_MESSAGES:] if isinstance(m, dict)]
         conversation = "\n".join([query] + recent)
+        map_data = await map_brief.read_map(self.foundry)
         blocks = await self._build_location_context(conversation)
-        blocks += await self._get_npc_context(conversation)
-        memory = await self._memory_context(query) if query else ""
+        blocks.append(Block(1, "map", map_brief.render_map(map_data)))
+        blocks.append(Block(2, "rooms", map_brief.render_rooms(map_data, conversation)))
+        blocks += await self._get_npc_context(conversation, map_data)
+        blocks.append(Block(2, "heroes", map_brief.render_players(map_data)))
+        memory = await self._memory_context(query)
         if memory:
             blocks.append(Block(2, "memory", memory))
-        lore = await self._lore_context(query) if query else ""
+        # A beat the GM starts itself has no player words to search by: use the place.
+        lore = await self._lore_context(query or map_brief.scene_topic(map_data))
         if lore:
             blocks.append(Block(3, "lore", lore))
         return fit_blocks(blocks, settings.turn_context_max_tokens)
 
     async def _lore_context(self, query: str) -> str:
         """Vault lore relevant to what the player said (semantic search)."""
-        if not self._semantic_rag:
+        if not self._semantic_rag or not query:
             return ""
         try:
             results = await self._semantic_rag.inject_lore(query, top_k=3)
@@ -2705,12 +2750,6 @@ class GameLoop:
         try:
             game_state = self.state_tracker.get_snapshot()
             extra_context = await self._turn_context("")
-            if self._scene_awareness:
-                scene_summary = self._scene_awareness.get_context_summary()
-                if scene_summary:
-                    extra_context += f"\n\n## SCENE\n{scene_summary}"
-
-            _live_scenes = ""
             prologue_summary = ""
             if reason == "session_start":
                 prologue_entry = None
@@ -2760,55 +2799,59 @@ class GameLoop:
                             )
                 except Exception:
                     logger.debug("Live scene context unavailable for this turn", exc_info=True)
-                _live_scenes = ""
                 try:
                     _scenes_js = (
                         "return game.scenes.map(s=>({name:s.name,active:s.active}));"
                     )
                     _slist_res = await self.foundry.execute_js(_scenes_js)
                     _slist = (_slist_res.get("result") or []) if isinstance(_slist_res, dict) else []
-                    if _slist:
-                        _scene_names = ", ".join(
-                            f"\"{s['name']}\"{' (ACTIVE)' if s.get('active') else ''}"
-                            for s in _slist if s.get("name")
-                        )
-                        _live_scenes = f"Available Foundry scenes (all have maps): {_scene_names}"
                 except Exception:
                     logger.debug("Live scene list unavailable for this turn", exc_info=True)
                 try:
                     actors = await self.foundry.get_actors()
-                    pcs = [a for a in actors if a.get("has_player_owner")]
+                    on_scene = await self.foundry.get_scene_tokens()
+                    pcs = [a for a in actors if a.get("has_player_owner")
+                           and not any(_same_actor(a, t) and not t.get("hidden") for t in on_scene)]
                     if pcs:
-                        _live_actors = "Player characters to place on the map: " + ", ".join(
+                        _live_actors = "Player characters missing from the map: " + ", ".join(
                             f"{a['name']} (uuid={a['uuid']})" for a in pcs
                         )
                 except Exception:
                     logger.debug("Player-actor context unavailable for this turn", exc_info=True)
 
-                _live_info = "\n".join(filter(None, [_live_scene, _live_scenes, _live_actors]))
-                # Identify the Act 1 starting scene from the available scenes list
-                # (first scene alphabetically that contains "Monastery" or "Act 1" or the
-                # very first scene if none match — avoids jumping to later acts)
-                _act1_hint = ""
-                if _slist:
-                    _act1_candidates = [
-                        s["name"] for s in _slist
-                        if any(kw in s.get("name", "") for kw in ("Monastery", "Act 1", "Courtyard", "Entrance", "Start"))
-                    ]
-                    if _act1_candidates:
-                        _act1_hint = (
-                            f"\n\nSTARTING LOCATION: This is the beginning of the campaign — Act 1. "
-                            f"Switch to and narrate from \"{_act1_candidates[0]}\" as the opening scene. "
-                            "Do NOT skip ahead to later acts or locations."
-                        )
-                    else:
-                        # Fall back to whichever scene is currently active, or the first listed
-                        _first = next((s["name"] for s in _slist if s.get("active")), None) or _slist[0]["name"]
-                        _act1_hint = (
-                            f"\n\nSTARTING LOCATION: This is the beginning of the campaign — Act 1. "
-                            f"Begin at \"{_first}\" and narrate the opening from there. "
-                            "Do NOT skip ahead to later acts or locations."
-                        )
+                _live_info = "\n".join(filter(None, [_live_scene, _live_actors]))
+                # The map on the table is where the party is. Only a world with
+                # none active needs a starting point: the campaign's first scene.
+                _names = [s["name"] for s in _slist if s.get("name")]
+                _start = ""
+                if _names and not any(s.get("active") for s in _slist):
+                    _authored = [s.get("foundry_scene_name") or s.get("name")
+                                 for s in (self._campaign_loader.campaign_scenes if self._campaign_loader else [])]
+                    _first = next((n for n in _authored if n in _names), _names[0])
+                    _start = f'No map is showing. Switch to "{_first}" and open there.\n'
+                _returning = await self._played_before()
+                if _returning:
+                    _story = (
+                        "This is a RETURNING table: the campaign is under way. Begin with a recap of two or three "
+                        "sentences drawn from CAMPAIGN MEMORY and the conversation so far — what they did, what it "
+                        "cost, what is unresolved. Then pick up at the current location exactly where things stood. "
+                        "Do not restart the story, repeat an old opening, or jump to another place.\n"
+                    )
+                else:
+                    _story = (
+                        "This is the table's FIRST session with you. Open at the current location, whatever chapter "
+                        "it belongs to; do not claim earlier events you were not told about.\n"
+                    )
+                _plan = ""
+                if self._campaign_loader:
+                    for _getter in ("get_session_plan", "get_character_hooks"):
+                        try:
+                            _note = await getattr(self._campaign_loader, _getter)()
+                        except Exception:
+                            logger.debug("Session material unavailable", exc_info=True)
+                            continue
+                        if isinstance(_note, str) and _note:
+                            _plan += _note[:4000] + "\n\n"
                 _prologue_prompt = ""
                 if prologue_summary:
                     _prologue_prompt = (
@@ -2819,20 +2862,19 @@ class GameLoop:
                 prompt = (
                     "[SESSION OPENING]\n"
                     + _prologue_prompt
+                    + _plan
                     + (_live_info + "\n\n" if _live_info else "")
-                    + "A new session has just started. Your REQUIRED opening sequence:\n"
-                    "1. Call `setup_scene` to configure the current map (set darkness, fog_exploration=false, "
-                    "tokenVision=false, global_illumination=true for outdoors/well-lit; "
-                    "global_illumination=false + darkness=0.6-0.8 for dungeons/night). "
-                    "IMPORTANT: tokenVision must always be false — the Levels module handles vision. "
-                    "Include a vivid `narrate` field in setup_scene to describe the location aloud.\n"
-                    "2. Call `place_token` for EACH player character listed above so they appear on the map.\n"
-                    "3. Optionally have a key NPC `speak` to draw the players into the scene.\n"
-                    "Do all of this in a single JSON response. Do NOT skip setup_scene or place_token.\n"
-                    "The scene displayed MUST match the story location. Use switch_scene to change to any "
-                    "available scene as the story moves between locations — do NOT generate new maps, "
-                    "all locations already have scenes."
-                    + _act1_hint
+                    + _start + _story
+                    + "Open the session:\n"
+                    "1. `narrate` the place through the characters' senses: what they see first, one sound or smell, "
+                    "and one thing that invites a closer look. Two or three short paragraphs. Use only what the "
+                    "characters can perceive; keep every GM-only detail back.\n"
+                    "2. `place_token` for each player character listed above as missing from the map, by the place "
+                    "they came in. If none is listed, place nobody.\n"
+                    "3. If someone who is visibly present would speak first, let them `speak`.\n"
+                    "4. End by asking the players what they do.\n"
+                    "This map is already prepared: leave its walls, vision and fog alone, and change its light only "
+                    "with `set_time` or `set_weather` when the story calls for it. Do NOT generate a new map."
                 )
             elif reason == "idle":
                 style_instruction = self._pick_idle_beat_style()
@@ -2975,6 +3017,48 @@ class GameLoop:
         except Exception as e:
             logger.warning(f"[Session] Could not narrate pending downtime outcomes: {e}")
 
+    async def prepare_session(self, session_id: str, campaign_name: str) -> None:
+        """What every way of starting or resuming a session needs before the
+        opening beat, so the chat command and the admin panel open alike."""
+        self.llm.set_usage_context(session_id, campaign_name)
+        if self._npc_llm:
+            self._npc_llm.set_usage_context(session_id, campaign_name)
+        await self.load_campaign_settlements(campaign_name)
+
+        # Rehydrate NPC goals/relationships persisted at the end of this
+        # campaign's last session (npc_persistence.save() in end_session) —
+        # without this, npc/persistence.py's whole save/load round trip has no
+        # effect. Update the existing registry in place (not a new instance)
+        # since other components hold the same reference (main.py's app.state,
+        # personality engine, TTS).
+        if self._npc_registry:
+            try:
+                loaded = await npc_persistence.load(self.db, campaign_name)
+                if loaded.npcs:
+                    self._npc_registry.npcs = loaded.npcs
+                    self._npc_registry.relationships = loaded.relationships
+            except Exception as e:
+                logger.warning(f"[Session] Failed to load persisted NPC records for '{campaign_name}': {e}")
+
+        try:
+            earlier = [sid for sid in await self.db.get_campaign_sessions_in_order(campaign_name) if sid != session_id]
+            await self.state_tracker.set_session_number(len(earlier) + 1)
+            # A session cut short (a crash, a restart) was never summarised, and
+            # its story would be missing from the recap. No-op for a closed one.
+            if earlier and self._memory:
+                await self._memory.close_session(campaign_name, earlier[-1])
+        except Exception as e:
+            logger.warning(f"[Session] Could not bring past sessions of '{campaign_name}' up to date: {e}")
+
+        # By id: the prompt's module notes are keyed on it, and titles differ.
+        info = await self.foundry.get_active_modules_info()
+        modules = info.get("modules") if isinstance(info, dict) else None
+        if modules:
+            self.llm.set_active_modules([m["id"] for m in modules if m.get("id") and m.get("active", True)])
+
+        # Picks an interrupted session's conversation back up; empty for a new one.
+        await self._restore_history()
+
     async def _cmd_start_session(self, campaign_name: str):
         """Handle '/gm start session [name]' — activate the AI GM for this session."""
         import uuid
@@ -2989,35 +3073,15 @@ class GameLoop:
 
         session_id = str(uuid.uuid4())
         await self.db.create_session(session_id, campaign_name)
-        self.llm.set_usage_context(session_id, campaign_name)
-        if self._npc_llm:
-            self._npc_llm.set_usage_context(session_id, campaign_name)
         # A prior session may have paused the listener after exhausting its
         # budget. Starting a new session is an explicit resume, so player
         # messages must be accepted as soon as the session is created.
         self._running = True
         self._player_message_count = 0
         self._reset_idle_timer()
-        await self.load_campaign_settlements(campaign_name)
+        await self.prepare_session(session_id, campaign_name)
 
-        # Rehydrate NPC goals/relationships persisted at the end of this
-        # campaign's last session (npc_persistence.save() in "/gm end
-        # session" below) — without this, npc/persistence.py's whole
-        # save/load round trip has no effect, since the registry is
-        # otherwise always created fresh at boot (main.py) with nothing
-        # ever reading these rows back. Update the existing registry
-        # in place (not a new instance) since other components hold the
-        # same reference (main.py's app.state, personality engine, TTS).
-        if self._npc_registry:
-            try:
-                loaded = await npc_persistence.load(self.db, campaign_name)
-                if loaded.npcs:
-                    self._npc_registry.npcs = loaded.npcs
-                    self._npc_registry.relationships = loaded.relationships
-            except Exception as e:
-                logger.warning(f"[Session] Failed to load persisted NPC records for '{campaign_name}': {e}")
-
-        # Reset scene state so the GM starts from Act 1, not a previous session's location
+        # Forget the last session's scene; the live one is read back from Foundry.
         if self.state_tracker:
             self.state_tracker.state.scene_data = {}
             self.state_tracker.state.current_scene = ""

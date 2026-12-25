@@ -741,6 +741,7 @@ class FoundryClient:
                     # to classify unknown disposition. Defaulting to friendly here
                     # caused hostile tokens to be mistaken for PCs and stall combat.
                     "disposition": t.get("disposition"),
+                    "hidden": bool(t.get("hidden")),
                 }
                 for t in tokens
             ]
@@ -771,9 +772,18 @@ class FoundryClient:
             "  const gs=sc.grid?.size||100;"
             "  const pcs=[...new Map(game.users.filter(u=>u.character&&u.role<4).map(u=>[u.character.id,u.character])).values()];"
             "  const toCreate=[]; let i=0;"
+            # Where the party comes in: the map's first or entrance pin, else
+            # the middle of the picture. sc.width/2 ignored the padding around
+            # it, which put them outside the walls on imported maps.
+            "  const d=sc.dimensions;"
+            "  const inside=p=>p.x>=d.sceneX&&p.x<d.sceneX+d.sceneWidth&&p.y>=d.sceneY&&p.y<d.sceneY+d.sceneHeight;"
+            "  const pins=sc.notes.contents.filter(inside);"
+            "  const door=pins.find(n=>/entrance|entry/i.test(n.text))??pins.find(n=>/^[A-Z]{0,2}1\\b/.test(n.text))"
+            "    ??{x:d.sceneX+d.sceneWidth/2,y:d.sceneY+d.sceneHeight/2};"
+            "  const snap=v=>Math.floor(v/gs)*gs;"
             "  for(const a of pcs){"
             "    if(sc.tokens.some(t=>t.actorId===a.id))continue;"
-            "    const td=await a.getTokenDocument({x:Math.round(sc.width/2)+i*gs,y:Math.round(sc.height/2),hidden:false});"
+            "    const td=await a.getTokenDocument({x:snap(door.x)+i*gs,y:snap(door.y),hidden:false});"
             "    const o=td.toObject(); delete o._id; toCreate.push(o); i++;"
             "  }"
             "  if(toCreate.length){await sc.createEmbeddedDocuments('Token',toCreate); placedPCs=toCreate.length;}"

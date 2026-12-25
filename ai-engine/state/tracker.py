@@ -83,10 +83,10 @@ class GameStateTracker:
             self._state.campaign = campaign
             await self._save_current()
 
-    async def increment_session(self):
-        """Increment session number with lock protection."""
+    async def set_session_number(self, number: int):
+        """Set which session of the campaign this is, with lock protection."""
         async with self._state_lock:
-            self._state.session_number += 1
+            self._state.session_number = number
             await self._save_current()
 
     async def update_combat(self, in_combat: bool, round_num: int = 0, turn: int = 0, turn_order: list = None):

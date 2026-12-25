@@ -356,9 +356,8 @@ class LLMManager:
                 # on every turn through generate(game_state_summary=...);
                 # ContextReinforcementManager's periodic pass is what supplies
                 # a state dict to get_reinforcement.
-                reinforcement = self._reinforcer.get_reinforcement(
-                    extra_context=extra_context,
-                )
+                # Nor extra_context: it is already in this very prompt, above.
+                reinforcement = self._reinforcer.get_reinforcement()
                 if reinforcement:
                     messages.append({"role": "system", "content": reinforcement})
                     logger.info(f"[Context] Reinforcement injected (turn #{self._turn_count})")

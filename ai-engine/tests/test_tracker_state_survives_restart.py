@@ -138,8 +138,7 @@ async def test_a_campaign_change_survives_a_restart():
 @pytest.mark.asyncio
 async def test_the_session_number_survives_a_restart():
     db, tracker = await _started()
-    await tracker.increment_session()
-    await tracker.increment_session()
+    await tracker.set_session_number(3)
 
     assert (await _reloaded(db)).session_number == 3
 
