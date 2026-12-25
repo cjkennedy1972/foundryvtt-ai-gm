@@ -50,6 +50,9 @@ BLOCKED_FROM_PLAYER_TURNS = {
 _PAYLOAD_OVERRIDES = {
     "place_token": {"actor_name": "placeholder", "x": 1.0, "y": 1.0},
     "bring_reinforcements": {"actor_name": "placeholder", "x": 1.0, "y": 1.0},
+    "set_door": {"operation": "open", "door_id": "d1"},
+    "focus_camera": {"token_id": "t1"},
+    "show_image": {"src": "worlds/x.png"},
 }
 
 
