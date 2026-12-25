@@ -697,7 +697,7 @@ def test_normal_input_records_reinforcement_flags_pacing_and_notifies():
     ll._on_results_callback = AsyncMock()
     ll._player_message_count = 10
     asyncio.run(ll._process_normal_input("go", "Aria", "S", "C"))
-    ll._record_exchange.assert_awaited_once_with("go", [{"type": "narrate"}])
+    ll._record_exchange.assert_awaited_once_with("go", [{"type": "narrate"}], speaker="Aria")
     ll._reinforcement_mgr.record_turn.assert_awaited_once_with("[Aria]: go", '[{"ok": 1}]')
     assert ll._pacing_due is True
     ll._on_results_callback.assert_awaited_once_with([{"ok": 1}])
@@ -718,6 +718,17 @@ def test_normal_input_error_falls_back_to_narration():
 
 
 # ------------------------------------------------------- records / memory
+
+def test_record_exchange_preserves_speakers_for_recap():
+    ll = make()
+    ll.db.save_conversation = AsyncMock()
+    asyncio.run(ll._record_exchange("I cast light.", [], speaker="Orren"))
+    batch = "Aria: I scout.\nOrren: I wait."
+    asyncio.run(ll._record_exchange(batch, [], speaker="Table"))
+    assert [call.args[-1] for call in ll.db.save_conversation.await_args_list] == [
+        "Orren: I cast light.", batch,
+    ]
+
 
 def test_record_exchange_logs_turn_and_starts_compaction_once(monkeypatch):
     memory = MagicMock()

@@ -77,3 +77,18 @@ def test_no_target_is_not_a_resolved_attack():
 def test_ignored_roll_in_player_text():
     scores = score_turn("I rolled a 20.", [narrate("Please roll again.")])
     assert not scores["roll_respect"]["score"]
+
+
+def test_third_person_perception_result_still_requires_a_discovery():
+    def score(text):
+        return score_turn("Perception roll of 20", [narrate(text)], players=["Orren"])["roll_respect"]["score"]
+    assert score("Orren notices a shadow behind the shield.")
+    assert score("He notices a shadow behind the shield.")
+    assert not score("Orren rolled a 20.")
+    assert not score("The guard notices the party.")
+
+
+def test_public_cinematic_counts_as_staging():
+    for kind, expected in [("arrival", 1), ("bad-url", 0)]:
+        action = {**narrate("The gates rise."), "cinematic": kind}
+        assert score_turn("Enter", [action], scene_change=True)["visual_use"]["score"] == expected

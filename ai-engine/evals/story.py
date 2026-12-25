@@ -76,12 +76,17 @@ def _agency(text, actions, players):
     return ""
 
 
-def _roll_violation(line, text, kinds, total):
+def _roll_violation(line, text, kinds, total, players=()):
     if total is None:
         match = re.search(r"\b(?:roll(?:ed)?|perception|investigation)\s*(?:of |an? |[:=] *)?(\d+)\b(?!d)", line, re.I)
         if match:
             total = int(match[1])
     if total is not None:
+        # In a party scene the GM may address the roller by name or pronoun.
+        subjects = ["he", "she", *[re.escape(p) for p in players if p]]
+        if re.search(r"\b(?:" + "|".join(subjects) +
+                     r")\s+(?:notices|spots|finds|hears|discerns|detects|sees|catches)\s+\w+", text, re.I):
+            return ""
         # Saying the number back is not resolving it ("The number 20 hangs in the air").
         if re.search(r"\b(?:you (?:spot|notice|find|see|hear|detect|discern|discover|"
                      r"catch|fail|hit|miss)|your eyes (?:catch|pick out)|success|failure|succeed|your (?:attack|shot|bolt) (?:hits|misses))\b",
@@ -112,13 +117,15 @@ def score_turn(line, actions, *, hidden=(), players=(), recent=(), total=None, s
     ))
     sentences = re.split(r'(?<=[.!?])["”]?\s+', narration)
     kinds = {a.get("type") for a in actions}
+    cinematic = any(a.get("type") == "narrate" and not a.get("whisper_to")
+                    and a.get("cinematic") in ("arrival", "memory", "dream", "vision") for a in actions)
     return {
         "secret_leak": _result(_leak(text, hidden)),
         "narration_length": _result(narration if len(sentences) > (12 if scene_change else 6) else ""),
         "repetition": _result(_repeat(text, recent)),
         "player_agency": _result(_agency(text, actions, players)),
-        "roll_respect": _result(_roll_violation(line, text, kinds, total)),
-        "visual_use": _result("" if kinds & STAGE else text or line) if scene_change else None,
+        "roll_respect": _result(_roll_violation(line, text, kinds, total, players)),
+        "visual_use": _result("" if cinematic or kinds & STAGE else text or line) if scene_change else None,
     }
 
 

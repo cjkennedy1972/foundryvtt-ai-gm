@@ -39,7 +39,17 @@ export function registerCinematics() {
       stage.remove();
     };
     close = finish;
-    const timer = setTimeout(finish, 9000);
+    // Give slow clients time to buffer before starting the playback watchdog.
+    let timer = setTimeout(finish, 15000);
+    const arm = (ms) => {
+      if (close !== finish) return;
+      clearTimeout(timer);
+      timer = setTimeout(finish, ms);
+    };
+    const captionOnly = () => {
+      video.remove();
+      arm(9000);
+    };
     skip.onclick = finish;
     document.addEventListener("keydown", escape);
     stage.append(video, caption, skip);
@@ -47,7 +57,8 @@ export function registerCinematics() {
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
       video.src = cue.src;
       video.onended = finish;
-      video.play().catch(() => video.remove());
-    } else video.remove();
+      video.onplaying = () => arm(12000);
+      video.play().catch(captionOnly);
+    } else captionOnly();
   });
 }
