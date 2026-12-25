@@ -45,6 +45,8 @@ def _no_auth_and_clean_registry(monkeypatch):
 def app_state():
     s = MagicMock()
     s.chat_listener = AsyncMock()
+    s.chat_listener._reset_idle_timer = MagicMock()
+    s.chat_listener.reset_ai_speakers = MagicMock()
     s.foundry_client = AsyncMock()
     return s
 

@@ -32,7 +32,8 @@ async def run_scene(scenario, model):
         if "s.walls.contents.filter(w=>w.door>0)" in code:
             return {"result": [w for w in setup.get("walls", []) if w.get("door")]}
         if "game.scenes.active" in code and "s.notes.contents" in code:
-            return {"result": {"name": scene, "party": [t for t in tokens if t["name"] in players]}}
+            return {"result": {**setup.get("map", {}), "walls": setup.get("walls", []), "name": scene,
+                               "party": [t for t in tokens if t["name"] in players]}}
         return await execute_js(code, **kwargs)
 
     foundry.execute_js = scene_query

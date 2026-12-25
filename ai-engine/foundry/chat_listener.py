@@ -2560,9 +2560,13 @@ class GameLoop:
         if query and isinstance(owners, dict) and owners:
             blocks.append(Block(1, "player agency", (
                 "Controlled by players: " + ", ".join(owners) + ". "
-                "Never supply their dialogue, feelings or choices. Use speak only for NPCs. "
+                "Never supply their dialogue, feelings or choices, including whether a companion waits. "
+                "Use speak only for NPCs. End on a concrete consequence or clue. Omit generic prompts "
+                "like 'What do you do?' and never mention documentation or game notes to players. "
                 "Start with what changes outside the characters. Skip retelling their input, stock mood "
-                "phrases and scenery already described. For rescue or escape, give a usable route and "
+                "phrases and scenery already described. Do not echo the previous narration's ending. "
+                "For rescue or escape, use only exits supported by the map or adventure text. "
+                "Never invent stairs or shortcuts. Avoid claiming a route is the only one. Give a supported option and "
                 "its risk if known, or a concrete way to find one. "
                 "Answer questions this turn. Give a concrete fact or tradeoff the party can act on. "
                 "When addressing an NPC, include their reply with speak now. A pause or a look alone is not an answer. "

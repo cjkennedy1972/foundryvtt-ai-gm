@@ -36,6 +36,7 @@ from config import settings
 def state():
     s = AppState()
     s.foundry_client = AsyncMock()
+    s.foundry_client.set_ai_name = MagicMock()
     s.foundry_client.is_connected = True
     s.foundry_client.execute_js = AsyncMock(return_value={"result": 42})
     s.foundry_client.roll = AsyncMock(return_value={"total": 17})
@@ -195,7 +196,8 @@ class TestStateAndSession:
         assert client.get("/api/session/active").json()["campaign_name"] == ""
 
     def test_session_events_are_bounded(self, client, state):
-        state.db.get_recent_events = AsyncMock(return_value=[])
+        state.db.get_active_session_info.return_value = {"session_id": "s1", "campaign": "Krynn"}
+        state.db.get_events.return_value = []
 
         resp = client.get("/api/session/events", params={"limit": 10_000})
 

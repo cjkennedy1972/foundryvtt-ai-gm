@@ -183,6 +183,7 @@ class TestSessionsAndUsage:
 
 class TestChatTest:
     def _ready(self, state):
+        state.db.get_active_session_info.return_value = None
         state.chat_listener = object()
         state.llm_manager = AsyncMock()
         state.llm_manager.generate.return_value = {"actions": [{"type": "speak"}]}
@@ -215,6 +216,7 @@ class TestChatTest:
 
 class TestGMChat:
     def _ready(self, state):
+        state.db.get_active_session_info.return_value = None
         state.llm_manager = AsyncMock()
         state.llm_manager.generate_text.return_value = "Use place_walls."
 

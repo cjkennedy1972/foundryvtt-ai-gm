@@ -210,6 +210,14 @@ def render_map(data: Dict[str, Any], doors: Optional[List[Dict[str, Any]]] = Non
         lines.append("Rooms and places: " + "; ".join(
             f"{p['label']} ({p['x']:g}, {p['y']:g})" for p in sorted(pins, key=lambda p: p["label"])))
     party = data.get("party") or []
+    if pins and party:
+        lines.append("Locations do not establish paths. Keep map markers out of narration. "
+                     "Never reveal undiscovered places or infer safe passage from missing walls.")
+        for token in party:
+            blocked = map_space.blocked_approaches(data, token)
+            if blocked:
+                lines.append(f"Straight approach blocked for {token.get('name', 'PC')} toward "
+                             + ", ".join(dict.fromkeys(blocked)) + ". A detour may exist.")
     near = sorted(doors or [], key=lambda d: min((distance(d, t) for t in party), default=0))[:DOORS_SHOWN]
     if near:
         lines.append(f"Doors{' nearest the party' if party and len(doors) > DOORS_SHOWN else ''}: " + "; ".join(
@@ -264,6 +272,17 @@ def render_rooms(data: Dict[str, Any], conversation: str = "") -> str:
                      "label")[:ROOMS_SHOWN]
 
     out, about = [], {}
+    if re.search(r"\b(escape|escaping|evacuate|flee|way out|way down|stairs?|stairwell|exit|trapped|flying down)\b",
+                 conversation, re.I):
+        # Escape instructions can have their own heading beyond the room excerpt.
+        for page_id in dict.fromkeys(p["page"] for p in chosen):
+            page = pages[page_id]
+            routes = [room_text(page, title) for _, title, *_ in sections(page)
+                      if re.match(r"^(escape routes?$|escaping |evacuation$|exits?$)", title)]
+            if any(routes):
+                out.append("### Escape options (GM only, respect prerequisites)\n" +
+                           clip(" ".join(routes), ROOM_CHARS))
+                break
     for pin in chosen:
         page = pages[pin["page"]]
         labels = [p["label"] for p in pins if p["page"] == pin["page"]]

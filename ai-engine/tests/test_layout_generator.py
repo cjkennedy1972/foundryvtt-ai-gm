@@ -315,9 +315,9 @@ class TestLayoutMaskGeneration:
         assert mask_path.exists()
         assert mask_path.suffix == ".png"
         # Verify it's a valid image
-        img = Image.open(mask_path)
-        assert img.size == (1024, 768)
-        assert img.mode == "L"  # grayscale
+        with Image.open(mask_path) as img:
+            assert img.size == (1024, 768)
+            assert img.mode == "L"  # grayscale
 
     def test_procedural_fallback_mask_is_valid_png(self, tmp_layout_dir):
         """Procedurally-generated fallback mask is also valid."""
@@ -344,11 +344,11 @@ class TestLayoutMaskGeneration:
         assert mask_path is not None
         assert mask_path.exists()
         assert mask_path.suffix == ".png"
-        img = Image.open(mask_path)
-        assert img.size == (1024, 768)
-        # Should have some white pixels (walls)
-        pixels = list(img.tobytes())
-        assert any(p > 0 for p in pixels), "Procedural mask has no walls drawn"
+        with Image.open(mask_path) as img:
+            assert img.size == (1024, 768)
+            # Should have some white pixels (walls)
+            pixels = list(img.tobytes())
+            assert any(p > 0 for p in pixels), "Procedural mask has no walls drawn"
 
 
 # ---------------------------------------------------------------------------
@@ -373,8 +373,8 @@ class TestNoRegression:
         mask_path = asyncio.run(mg.generate_layout_mask(setup, width=1024, height=768))
         assert mask_path is not None
         assert mask_path.exists()
-        img = Image.open(mask_path)
-        assert img.size == (1024, 768)
+        with Image.open(mask_path) as img:
+            assert img.size == (1024, 768)
 
 
 # ---------------------------------------------------------------------------

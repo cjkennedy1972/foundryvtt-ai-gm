@@ -121,3 +121,26 @@ def test_the_layout_lists_the_doors_nearest_the_party_and_marks_secret_ones():
     text = mb.render_map(DATA, doors)
     assert "[door_id: d0]" in text and "[door_id: d14]" not in text
     assert "SECRET, not found yet, closed at (1900, 2700) [door_id: d1]" in text
+
+
+def test_direct_approach_respects_floors_and_door_state():
+    data = {"party": [{"name": "Aria", "x": 0, "y": 0, "level": "lower"}],
+            "notes": [{"label": "Hall", "x": 150, "y": 50},
+                      {"label": "Loft", "x": 150, "y": 50, "levels": ["upper"]}],
+            "walls": [{"c": [100, 0, 100, 100], "move": 20, "door": 1, "ds": 2}]}
+    assert "Straight approach blocked for Aria toward Hall." in mb.render_map(data)
+    data["walls"][0]["ds"] = 1
+    assert "Straight approach blocked" not in mb.render_map(data)
+    data["walls"][0].update(ds=0, levels=["upper"])
+    assert "Straight approach blocked" not in mb.render_map(data)
+    data["walls"] = []
+    assert "Locations do not establish paths" in mb.render_map(data)
+
+
+def test_escape_question_retrieves_unpinned_journal_section():
+    page = PAGE + "<h3>Escaping the tower</h3><p>Lower the basket.</p><h3>Aftermath</h3><p>Secret.</p>"
+    data = dict(DATA, pages={"pg": page})
+    assert "Lower the basket" not in mb.render_rooms(data, "I study the pond")
+    routes = mb.render_rooms(data, "Is there a way down?")
+    assert "Lower the basket" in routes
+    assert "Secret." not in routes

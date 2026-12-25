@@ -36,7 +36,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler("ai-gm.log", encoding="utf-8")
+        logging.FileHandler("ai-gm.log", encoding="utf-8", delay=True)
     ]
 )
 logger = logging.getLogger("ai-gm")

@@ -449,10 +449,10 @@ def match_maps_to_scenes(
             # Compute grid from image dimensions (÷64)
             try:
                 from PIL import Image
-                img = Image.open(str(dest_path))
-                grid_w = max(1, img.width // 64)
-                grid_h = max(1, img.height // 64)
-                width_px, height_px = img.width, img.height
+                with Image.open(str(dest_path)) as img:
+                    width_px, height_px = img.size
+                grid_w = max(1, width_px // 64)
+                grid_h = max(1, height_px // 64)
             except Exception as e:
                 grid_w, grid_h = 16, 12  # fallback grid
                 width_px, height_px = grid_w * 64, grid_h * 64

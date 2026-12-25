@@ -204,4 +204,6 @@ def test_a_full_bleed_portrait_is_left_alone(tmp_path):
     path = tmp_path / "p.png"
     Image.new("RGB", (400, 500), (40, 30, 25)).save(path)
 
-    assert MapGenerator._trim_margins(path) is False and Image.open(path).size == (400, 500)
+    assert MapGenerator._trim_margins(path) is False
+    with Image.open(path) as portrait:
+        assert portrait.size == (400, 500)

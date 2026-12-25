@@ -32,10 +32,10 @@ class TestLayoutMask:
         }
         mask = _run(mg.generate_layout_mask(scene, 1024, 768, 128))
         from PIL import Image
-        img = Image.open(str(mask))
-        # CRITICAL: Must be exactly 1024x768 (requested dimensions) not 640x640.
-        # ComfyUI will scale this, and we need the origin at (0,0) to align with Foundry grid.
-        assert img.size == (1024, 768), f"Expected 1024x768, got {img.size}"
+        with Image.open(str(mask)) as img:
+            # CRITICAL: Must be exactly 1024x768 (requested dimensions) not 640x640.
+            # ComfyUI will scale this, and we need the origin at (0,0) to align with Foundry grid.
+            assert img.size == (1024, 768), f"Expected 1024x768, got {img.size}"
 
     def test_large_grid_uses_requested_dimensions(self, mg, tmp_path):
         """All masks use requested dimensions to prevent wall centering during ComfyUI scaling."""
@@ -46,9 +46,9 @@ class TestLayoutMask:
         }
         mask = _run(mg.generate_layout_mask(scene, 1024, 768, 64))
         from PIL import Image
-        img = Image.open(str(mask))
-        # Must be exactly 1024x768, not computed dimensions
-        assert img.size == (1024, 768), f"Expected 1024x768, got {img.size}"
+        with Image.open(str(mask)) as img:
+            # Must be exactly 1024x768, not computed dimensions
+            assert img.size == (1024, 768), f"Expected 1024x768, got {img.size}"
 
     def test_standard_room_matches_default(self, mg, tmp_path):
         """16x12 grid at 64px = 1024x768, matches default exactly."""
@@ -58,13 +58,13 @@ class TestLayoutMask:
         }
         mask = _run(mg.generate_layout_mask(scene, 1024, 768, 64))
         from PIL import Image
-        img = Image.open(str(mask))
-        assert img.size == (1024, 768)
-        # Verify walls are white (255), doors/background are black (0)
-        # Check a wall pixel (top edge, middle)
-        assert img.getpixel((512, 1)) > 200, "Wall pixel should be white"
-        # Check background (away from walls)
-        assert img.getpixel((100, 100)) < 50, "Background should be black"
+        with Image.open(str(mask)) as img:
+            assert img.size == (1024, 768)
+            # Verify walls are white (255), doors/background are black (0)
+            # Check a wall pixel (top edge, middle)
+            assert img.getpixel((512, 1)) > 200, "Wall pixel should be white"
+            # Check background (away from walls)
+            assert img.getpixel((100, 100)) < 50, "Background should be black"
 
     def test_no_walls_returns_none(self, mg, tmp_path):
         """Empty walls/doors returns None."""
@@ -87,9 +87,9 @@ class TestLayoutMask:
         }
         mask = _run(mg.generate_layout_mask(scene, 1024, 768, 128))
         from PIL import Image
-        img = Image.open(str(mask))
-        # Door gap: y=512, x from 128 to 384 (door from grid 1→3)
-        # Pixel (256, 512) is midpoint of door gap → should be black
-        assert img.getpixel((256, 512)) < 50, "Door gap should be black"
-        # Pixel (450, 512) is on the wall portion (x=450 > door end=384)
-        assert img.getpixel((450, 512)) > 200, "Wall pixel after door gap should be white"
+        with Image.open(str(mask)) as img:
+            # Door gap: y=512, x from 128 to 384 (door from grid 1→3)
+            # Pixel (256, 512) is midpoint of door gap → should be black
+            assert img.getpixel((256, 512)) < 50, "Door gap should be black"
+            # Pixel (450, 512) is on the wall portion (x=450 > door end=384)
+            assert img.getpixel((450, 512)) > 200, "Wall pixel after door gap should be white"

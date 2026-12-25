@@ -173,7 +173,7 @@ def test_procedural_mask_is_seeded_and_saved(mg, tmp_path):
     assert p.name.startswith("layout_mask_procedural_") and p.parent == tmp_path / "layouts"
     with PIL.open(p) as im:
         assert im.size == (1280, 960)
-        assert 255 in set(im.getdata())                        # real walls were drawn
+        assert im.getextrema()[1] == 255                        # real walls were drawn
     # bad generated layout -> None, no file
     mgmod_validate = mgmod.validate_scene_setup
     mgmod.validate_scene_setup = lambda s: (False, ["x"])

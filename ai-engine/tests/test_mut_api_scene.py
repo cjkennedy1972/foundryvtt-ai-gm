@@ -39,7 +39,7 @@ def test_idle_beat_without_active_session_is_400_and_runs_nothing():
 
 
 def test_exactly_max_cached_scenes_evicts_nothing():
-    sa = SceneAwareness(AsyncMock(), MagicMock())
+    sa = SceneAwareness(MagicMock(), MagicMock())
     for i in range(awareness.MAX_CACHED_SCENES):
         sa._cache_scene(f"s{i}", {})
     assert len(sa._scene_data) == awareness.MAX_CACHED_SCENES and "s0" in sa._scene_data

@@ -19,6 +19,8 @@ def _orch():
 
 def _foundry(actors=None):
     f = AsyncMock()
+    f._send.return_value = {"data": {"uuid": "JournalEntry.j1"}}
+    f.get_scene_by_name.return_value = {}
     f.get_actors.return_value = actors if actors is not None else []
     f.activate_scene_and_wait.return_value = {"ok": True}
     f.execute_js.return_value = {"result": []}

@@ -192,7 +192,8 @@ def test_map_scene_uses_the_campaign_reference_map(tmp_path):
     assert ca.reference_map_for({"name": "The Tavern", "description": "a map of Ansalon hangs here"}, maps) is None
     assert ca.reference_map_for({"name": "The Map Room", "description": "map of Taladas"}, maps) is None
     out = ca.map_still(str(f), tmp_path)
-    assert Image.open(out).size == ca.STILL_SIZE
+    with Image.open(out) as still:
+        assert still.size == ca.STILL_SIZE
 
 
 def test_load_maps_keeps_only_map_images(tmp_path):

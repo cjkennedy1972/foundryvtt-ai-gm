@@ -355,7 +355,9 @@ def test_backup_of_a_live_wal_database_contains_committed_rows_in_the_main_file(
     # Only the main db file: the checkpoint must have folded the WAL into it before copying.
     import shutil
     shutil.copy(f"{out}/game.db", copy)
-    rows = sqlite3.connect(copy).execute("SELECT v FROM t").fetchall()
+    from contextlib import closing
+    with closing(sqlite3.connect(copy)) as restored:
+        rows = restored.execute("SELECT v FROM t").fetchall()
     assert rows == [("committed-in-wal",)]
 
 
