@@ -70,6 +70,10 @@ async def test_victory_remembers_all_rounds_awards_once_and_allows_one_real_loot
     loop.foundry.get_scene_tokens.return_value = [*loop._pc_tokens, dict(loop._npc_tokens[0], hp=0)]
     assert await loop._check_combat_end()
     loop.foundry.execute_js.return_value = {"result": {"share": 150, "names": ["Aria"]}}
+    loop.dispatcher.execute_batch.return_value = [{
+        "type": "generate_treasure", "success": True,
+        "treasure": {"gold": 21, "gems": [{"name": "Jasper"}], "magical_items": [{"name": "Moonblade"}]},
+    }]
     await asyncio.gather(loop._end_combat(), loop._end_combat())
     loop.llm.generate.assert_awaited_once()
     prompt = loop.llm.generate.await_args.kwargs["user_message"]
@@ -78,6 +82,7 @@ async def test_victory_remembers_all_rounds_awards_once_and_allows_one_real_loot
     assert sum("updateDocuments" in c.args[0] for c in loop.foundry.execute_js.await_args_list) == 1
     chat = " ".join(c.args[0] for c in loop.foundry.chat_message.await_args_list)
     assert "gate stands open" in chat and "150 XP" in chat and "Aria" in chat
+    assert "21 gp" in chat and "Jasper" in chat and "Moonblade" in chat
     loop.dispatcher.execute_batch.assert_awaited_once_with([
         {"type": "generate_treasure", "cr": 0.5, "source": "model_turn"}])
 
@@ -125,3 +130,36 @@ async function award() { __BODY__ }
 """
     result = subprocess.check_output(["node", "-e", driver.replace("__BODY__", body)], timeout=10)
     assert json.loads(result) == [1, 85, 85, 10]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_scene_snapshot_uses_the_synthetic_actor_and_current_sheet_values():
+    from combat.foundry_state import TOKEN_STATE
+
+    driver = """
+const actor = {uuid:"Scene.s.Token.g.Actor.a", statuses:new Set(["blinded"]),
+   system:{attributes:{hp:{value:3,max:9}}, details:{xp:{value:50},cr:0.25}}};
+const game = {scenes:{active:{tokens:[{id:"g", actor}]}}};
+console.log(JSON.stringify((() => { __BODY__ })()));
+"""
+    output = subprocess.check_output(["node", "-e", driver.replace("__BODY__", TOKEN_STATE)], timeout=10)
+    assert json.loads(output)["g"] == {"actorUuid": "Scene.s.Token.g.Actor.a", "hp": 3, "maxHp": 9,
+                                       "conditions": ["blinded"], "xp": 50, "cr": 0.25}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_timeout_cannot_replay_attack_as_a_fallback(monkeypatch):
+    monkeypatch.setattr("combat.tactics.build_tactical_snapshot", AsyncMock(return_value=""))
+    loop = fight()
+    loop.llm.generate.return_value = {"actions": [{"type": "attack_with_item"}]}
+    loop.dispatcher.execute_batch.side_effect = [TimeoutError(), []]
+    await loop._process_npc_turn(loop._npc_tokens[0])
+    loop.dispatcher.execute_batch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_end_timeout_does_not_attempt_second_delete():
+    loop = fight()
+    loop.foundry.end_encounter.side_effect = TimeoutError()
+    await loop._end_combat()
+    assert not any("combat.delete()" in c.args[0] for c in loop.foundry.execute_js.await_args_list)

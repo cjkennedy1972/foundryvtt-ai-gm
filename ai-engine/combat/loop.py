@@ -718,7 +718,7 @@ class CombatLoop:
         combat_context = f"""
 ## COMBAT ROUND {self._round_number}
 **Current Turn:** {self._current_turn_index + 1}/{len(self._turn_order)}
-**Your Token:** {actor_name} (ID: {token['id']}){personality_block}
+**Your Token:** {actor_name} (ID: {token['id']}, attacker_uuid={actor_uuid}){personality_block}
 
 ## ALL COMBATANTS
 {self._build_combatant_list(token["id"])}
@@ -753,6 +753,7 @@ You may issue up to 2-3 actions for this turn. Use:
         _raw_timeout = getattr(_settings, "llm_combat_timeout", 60)
         llm_timeout = _raw_timeout if _raw_timeout > 0 else None
 
+        deciding = True
         try:
             # Ask LLM to decide NPC's action — with timeout to prevent deadlock
             result = await asyncio.wait_for(
@@ -770,6 +771,7 @@ You may issue up to 2-3 actions for this turn. Use:
                 timeout=llm_timeout,
             )
 
+            deciding = False
             if result.get("exit") in ("surrender", "flee"):
                 token["_exit"] = result["exit"]
                 verb = "surrenders" if token["_exit"] == "surrender" else "flees"
@@ -815,6 +817,9 @@ You may issue up to 2-3 actions for this turn. Use:
                 })
 
         except asyncio.TimeoutError:
+            if not deciding:
+                logger.warning("[Combat] Turn timed out after the decision for %s. Skipping fallback.", actor_name)
+                return
             logger.warning(f"[Combat] LLM timeout for {actor_name} after {llm_timeout}s — using generic behavior")
             fallback_actions = await self._generic_npc_behavior(token, combat_context)
             fallback_actions = _limit_multiattack_actions(fallback_actions, multiattack_count)
@@ -1474,7 +1479,7 @@ Return an action array with `narrate` action(s) describing the lair's response
             return 0
 
     async def _award_xp(self) -> str:
-        total = sum(int(t.get("xp") or 0) for t in self._defeated.values())
+        total = sum(int(t["xp"]) for t in self._defeated.values() if isinstance(t.get("xp"), (int, float)))
         if not total or self._outcome not in ("victory", "surrender", "flee"):
             return ""
         ids = [t["id"] for t in self._pc_tokens] + list(self._dead_pc_tokens)
@@ -1482,7 +1487,8 @@ Return an action array with `narrate` action(s) describing the lair's response
             response = await self.foundry.execute_js(award_xp(self._encounter_id, ids, total))
             paid = response.get("result")
             if paid:
-                return f"{', '.join(paid['names'])} earned **{paid['share']} XP each** from defeated foes."
+                each = " each" if len(paid["names"]) > 1 else ""
+                return f"{', '.join(paid['names'])} earned **{paid['share']} XP{each}** from defeated foes."
         except Exception as e:
             logger.warning("[Combat] XP award unconfirmed, not retrying: %s", e)
         return ""
@@ -1514,11 +1520,19 @@ Return an action array with `narrate` action(s) describing the lair's response
             actions = response.get("actions", [])
             text = next((a["text"].strip() for a in actions if a.get("type") == "narrate"
                          and isinstance(a.get("text"), str) and a["text"].strip()), "")
+            if not text or text.startswith("The GM pauses"):
+                text = fallback
             if loot and any(a.get("type") == "generate_treasure" for a in actions):
                 cr = max(float(t.get("cr") or 0) for t in self._defeated.values())
-                await self.dispatcher.execute_batch(stamp_model_origin([{"type": "generate_treasure", "cr": cr}]))
-            if text and not text.startswith("The GM pauses"):
-                return text
+                results = await self.dispatcher.execute_batch(stamp_model_origin([{"type": "generate_treasure", "cr": cr}]))
+                if results and results[0].get("success") and results[0].get("treasure"):
+                    treasure = results[0]["treasure"]
+                    items = [f"{treasure['gold']} gp"] if treasure.get("gold") else []
+                    items.extend(item["name"] for key in ("gems", "items", "magical_items")
+                                 for item in treasure.get(key, []) if item.get("name"))
+                    if items:
+                        text += "\nAvailable to collect — " + ", ".join(items) + "."
+            return text
         except Exception as e:
             logger.warning("[Combat] Could not generate aftermath: %s", e)
         return fallback
@@ -1531,6 +1545,8 @@ Return an action array with `narrate` action(s) describing the lair's response
         self._running = False
         xp_line = await self._award_xp()
         report = "\n".join(self._round_log)
+        if self._outcome == "defeat":
+            report += "\nParty down: " + ", ".join(t.get("name", "ally") for t in self._dead_pc_tokens.values())
         if self._defeated:
             report += "\nDefeated: " + ", ".join(t.get("name", "foe") for t in self._defeated.values())
         beat = await self._aftermath(report)
@@ -1566,11 +1582,12 @@ Return an action array with `narrate` action(s) describing the lair's response
             await self.foundry.end_encounter()
         except Exception as e:
             logger.warning(f"[Combat] end_encounter failed: {e}")
-        try:
-            from foundry import scripts
-            await self.foundry.execute_js(scripts.end_combat())
-        except Exception as e:
-            logger.warning(f"[Combat] Foundry Combat cleanup failed: {e}")
+        else:
+            try:
+                from foundry import scripts
+                await self.foundry.execute_js(scripts.end_combat())
+            except Exception as e:
+                logger.warning(f"[Combat] Foundry Combat cleanup failed: {e}")
 
         await self._clear_bossbar()
         try:
