@@ -211,6 +211,11 @@ def test_start_session_creates_resets_state_rehydrates_npcs_and_opens(monkeypatc
     ll.state_tracker.save = AsyncMock()
     ll.sync_active_scene = AsyncMock()
     ll.load_campaign_settlements = AsyncMock()
+    ll.db.get_campaign_sessions_in_order = AsyncMock(return_value=["old-1", "old-2"])
+    ll.state_tracker.set_session_number = AsyncMock()
+    ll._memory = MagicMock(close_session=AsyncMock(), recent_messages=AsyncMock(return_value=[]))
+    ll.foundry.get_active_modules_info = AsyncMock(return_value={"modules": [
+        {"id": "midi-qol", "title": "Midi QOL", "active": True}, {"id": "off", "active": False}]})
     ll._narrate_pending_downtime = AsyncMock()
     ll._process_proactive_action = AsyncMock()
     ll._reset_idle_timer = MagicMock()
@@ -225,6 +230,9 @@ def test_start_session_creates_resets_state_rehydrates_npcs_and_opens(monkeypatc
     assert registry.npcs == {"n": 1} and registry.relationships == {"r": 2}   # updated in place
     assert ll.state_tracker.state.current_scene == "" and ll.state_tracker.state.scene_data == {}
     ll.state_tracker.save.assert_awaited_once()
+    ll.state_tracker.set_session_number.assert_awaited_once_with(3)
+    ll._memory.close_session.assert_awaited_once_with("Camp", "old-2")          # a session cut short still gets its recap
+    ll.llm.set_active_modules.assert_called_once_with(["midi-qol"])             # by id, which the prompt is keyed on
     ll.sync_active_scene.assert_awaited_once()
     ll._narrate_pending_downtime.assert_awaited_once_with(sid, "Camp")
     ll._process_proactive_action.assert_awaited_once_with(reason="session_start")
@@ -252,13 +260,10 @@ def _proactive(reason="idle"):
 def test_pacing_beat_prompt_counts_exchanges_and_results_reach_dispatcher_and_callback():
     ll = _proactive()
     ll._player_message_count = 12
-    scene = MagicMock()
-    scene.get_context_summary = MagicMock(return_value="Goblins near")
-    ll._scene_awareness = scene
     run(ll._run_proactive_action("pacing"))
     kw = ll.llm.generate.await_args.kwargs
     assert "After 12 player exchanges" in kw["user_message"]
-    assert kw["extra_context"] == "CTX\n\n## SCENE\nGoblins near"
+    assert kw["extra_context"] == "CTX"
     ll._record_exchange.assert_awaited_once_with(None, [{"type": "narrate", "text": "x"}])
     ll._record_action_resolved_events.assert_awaited_once_with([{"type": "narrate", "success": True}], trigger_npcs=False)
     ll._on_results_callback.assert_awaited_once()
@@ -297,20 +302,35 @@ def _opening(ll, scenes=None, actors=None, prologue=None, scene_js=None):
     return ll
 
 
-def test_session_opening_prompt_includes_live_world_and_act_one_hint(monkeypatch):
+def test_session_opening_names_only_the_heroes_missing_from_the_map(monkeypatch):
     ll = _proactive()
     monkeypatch.setattr(cl, "load_prologue_entry", AsyncMock(return_value=None))
     _opening(ll,
              scenes=[{"name": "Zeta", "active": False}, {"name": "Monastery Gate", "active": True}, {"name": ""}],
-             actors=[{"name": "Aria", "uuid": "A1", "has_player_owner": True}, {"name": "Orc", "uuid": "A2"}],
+             actors=[{"name": "Aria", "uuid": "Actor.A1", "has_player_owner": True}, {"name": "Orc", "uuid": "Actor.A2"},
+                     {"name": "Bo", "uuid": "Actor.B1", "has_player_owner": True}],
              scene_js={"name": "Zeta", "bg": ""})
+    ll.foundry.get_scene_tokens = AsyncMock(return_value=[{"id": "t", "name": "Bo", "actorUuid": "B1"}])
     run(ll._run_proactive_action("session_start"))
     prompt = ll.llm.generate.await_args.kwargs["user_message"]
     assert prompt.startswith("[SESSION OPENING]")
     assert "Active scene: Zeta. Background image: NONE" in prompt
-    assert 'Available Foundry scenes (all have maps): "Zeta", "Monastery Gate" (ACTIVE)' in prompt
-    assert "Aria (uuid=A1)" in prompt and "Orc" not in prompt
-    assert 'Switch to and narrate from "Monastery Gate"' in prompt
+    assert "Aria (uuid=Actor.A1)" in prompt and "Orc" not in prompt and "Bo (" not in prompt
+    # The map on the table is where the party is, whatever the other maps are called.
+    assert "Switch to" not in prompt
+    # A published map keeps the vision it came with.
+    assert "tokenVision" not in prompt and "setup_scene` to configure" not in prompt
+
+
+def test_session_opening_recaps_a_campaign_with_history(monkeypatch):
+    monkeypatch.setattr(cl, "load_prologue_entry", AsyncMock(return_value=None))
+    for played, expected in ((["old"], "RETURNING table"), ([], "FIRST session")):
+        ll = _proactive()
+        ll.db.get_campaign_sessions_in_order = AsyncMock(return_value=played)
+        _opening(ll, scenes=[{"name": "Beta", "active": True}], scene_js={"name": "Beta", "bg": "b.webp"})
+        run(ll._run_proactive_action("session_start"))
+        prompt = ll.llm.generate.await_args.kwargs["user_message"]
+        assert expected in prompt and "beginning of the campaign" not in prompt
 
 
 def test_session_opening_falls_back_to_active_scene_and_shows_bg(monkeypatch):
@@ -321,13 +341,13 @@ def test_session_opening_falls_back_to_active_scene_and_shows_bg(monkeypatch):
     run(ll._run_proactive_action("session_start"))
     prompt = ll.llm.generate.await_args.kwargs["user_message"]
     assert "Background image: maps/b.webp" in prompt
-    assert 'Begin at "Beta"' in prompt
+    assert "Switch to" not in prompt
     # no active scene -> the first listed
     ll = _proactive()
     monkeypatch.setattr(cl, "load_prologue_entry", AsyncMock(return_value=None))
     _opening(ll, scenes=[{"name": "Alpha", "active": False}], scene_js=None)
     run(ll._run_proactive_action("session_start"))
-    assert 'Begin at "Alpha"' in ll.llm.generate.await_args.kwargs["user_message"]
+    assert 'Switch to "Alpha"' in ll.llm.generate.await_args.kwargs["user_message"]
 
 
 def test_session_opening_plays_prologue_then_cleans_up_interrupt_event(monkeypatch):

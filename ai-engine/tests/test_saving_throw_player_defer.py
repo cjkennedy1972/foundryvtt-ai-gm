@@ -53,7 +53,7 @@ def test_pc_saving_throw_is_deferred_to_player():
     f.request_saving_throw.assert_not_called()
     f.chat_message.assert_awaited_once()
     prompt = f.chat_message.await_args.args[0]
-    assert "Beringar" in prompt and "Dexterity" in prompt and "15" in prompt
+    assert "Beringar" in prompt and "Dexterity" in prompt and "15" not in prompt
 
 
 def test_npc_saving_throw_still_auto_rolls():
@@ -79,7 +79,7 @@ def test_use_save_item_defers_pc_targets_and_resolves_npc_targets():
     assert call_args is not None
     f.chat_message.assert_awaited_once()
     prompt = f.chat_message.await_args.args[0]
-    assert "Beringar" in prompt and "Dex" in prompt and "15" in prompt
+    assert "Beringar" in prompt and "Dex" in prompt and "15" not in prompt
 
 
 def test_use_save_item_no_pc_targets_no_defer_prompt():
@@ -102,7 +102,7 @@ def test_environmental_save_defers_pc_targets_and_resolves_npc_targets():
     assert out["deferred_players"] == ["Beringar"]
     f.chat_message.assert_awaited_once()
     prompt = f.chat_message.await_args.args[0]
-    assert "Beringar" in prompt and "Dexterity" in prompt and "15" in prompt and "poison gas trap" in prompt
+    assert "Beringar" in prompt and "Dexterity" in prompt and "15" not in prompt and "poison gas trap" not in prompt
 
 
 def test_environmental_save_no_pc_targets_no_defer_prompt():

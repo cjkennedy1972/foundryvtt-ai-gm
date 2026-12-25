@@ -423,8 +423,16 @@ async def admin_websocket(websocket: WebSocket):
 
 
 # --- Entry Point ---
-if __name__ == "__main__":
+def _probe_admin_port(host: str, port: int):
     import socket
+
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        probe.bind((host, port))
+        probe.listen()
+
+
+if __name__ == "__main__":
     import uvicorn
 
     # Fail loudly before lifespan startup: uvicorn binds the socket *after*
@@ -432,8 +440,7 @@ if __name__ == "__main__":
     # (propagate=False), so it never reaches ai-gm.log — a duplicate engine
     # looks like an unexplained instant self-shutdown.
     try:
-        with socket.socket() as probe:
-            probe.bind((settings.admin_host, settings.admin_port))
+        _probe_admin_port(settings.admin_host, settings.admin_port)
     except OSError:
         logger.error(
             f"Port {settings.admin_port} is already in use — another engine is "

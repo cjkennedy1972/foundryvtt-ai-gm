@@ -76,9 +76,7 @@ def test_condition_present_checks_the_statuses_set_for_the_given_id():
     assert 'actor.statuses?.has("prone")' in js and 'fromUuid("Actor.1")' in js
 
 
-def test_combat_scripts_do_not_open_dialogs():
-    js = scripts.end_combat()
-    assert "combat.delete()" in js and "endCombat(" not in js
+def test_set_combat_turn_sets_round_and_turn_together():
     assert "combat.update({round: 4, turn: 0})" in scripts.set_combat_turn(4, 0)
 
 
@@ -97,4 +95,4 @@ def test_set_token_vision_rejects_non_finite_numbers():
             scripts.set_token_vision("t", bad)
         with pytest.raises(ValueError):
             scripts.set_token_vision("t", 60, light_radius=bad)
-    assert "'sight.range':60.0" in scripts.set_token_vision("t", 60)
+    assert "upd['sight.range']=60.0" in scripts.set_token_vision("t", 60)

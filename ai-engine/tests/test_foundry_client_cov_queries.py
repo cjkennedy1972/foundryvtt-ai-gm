@@ -286,9 +286,9 @@ def test_scene_tokens_normalised_from_relay_details_with_fallback_keys():
     ]}}})
     assert run(c.get_scene_tokens("Crypt")) == [
         {"name": "Orc", "x": 5, "y": 6, "width": 2, "height": 3, "actorUuid": "a1", "id": "t1",
-         "emitter": 0, "brightness": 1, "disposition": -1},
+         "emitter": 0, "brightness": 1, "disposition": -1, "hidden": False},
         {"name": "Elf", "x": 1, "y": 2, "width": 4, "height": 5, "actorUuid": "Actor.e", "id": "t2",
-         "emitter": 7, "brightness": 0.5, "disposition": None},
+         "emitter": 7, "brightness": 0.5, "disposition": None, "hidden": False},
     ]
 
 

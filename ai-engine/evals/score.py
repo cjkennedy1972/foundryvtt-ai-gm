@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from evals import contradictions as contradictions_mod
+from evals.story import score_turn, visible_text, visual_use
 
 # Foundry-call methods that represent the GM saying something. Contradiction
 # and mention scans only look at these — a setup_scene call can't contradict
@@ -51,6 +52,7 @@ class ScenarioScore:
     backend: str
     checks: List[CheckResult] = field(default_factory=list)
     contradictions: List[str] = field(default_factory=list)
+    story: List[Dict] = field(default_factory=list)
     drift: Optional[float] = None          # 1.0 == identical to baseline
     text_overlap: Optional[float] = None   # keyword overlap vs baseline, 0..1
     llm_calls: int = 0
@@ -179,6 +181,22 @@ def score_run(scenario, foundry_calls: List[Dict], llm_calls: List[Dict],
     )
     if error:
         return score
+    recent = []
+    setup = getattr(scenario, "setup", {})
+    hidden = [t["name"] for t in setup.get("tokens", []) if t.get("hidden") and t.get("name")]
+    hidden.extend(setup.get("hidden", []))
+    script = getattr(scenario, "script", [])
+    players = [step["speaker"] for step in script if step.get("speaker")]
+    for call in llm_calls:
+        response = call.get("response") if isinstance(call, dict) else None
+        if not isinstance(response, dict) or not isinstance(response.get("actions"), list):
+            continue
+        actions = [a for a in response["actions"] if isinstance(a, dict)]
+        line = call.get("user_message", "")
+        change = any(step.get("scene_change") and step.get("message", "") in line for step in script)
+        score.story.append(score_turn(line, actions, hidden=hidden, players=players,
+                                      recent=recent, scene_change=change))
+        recent.append(visible_text(actions))
     score.checks = check_expectations(scenario, foundry_calls, len(llm_calls))
     score.contradictions = scan_contradictions(scenario, foundry_calls)
     if judge_result is not None:
@@ -238,6 +256,8 @@ def report_json(scores: List[ScenarioScore], meta: Dict) -> Dict:
                 "llm_calls": s.llm_calls,
                 "foundry_calls": s.foundry_calls,
                 "spoken_turns": s.spoken_turns,
+                "story": s.story,
+                "visual_use": visual_use(s.story),
                 "judged_turns": s.judged_turns,
                 "judge_errors": s.judge_errors,
                 "drift": s.drift,

@@ -97,7 +97,7 @@ def test_the_prompt_still_tells_the_npc_where_everyone_is():
     import combat.loop as loop_src
 
     body = inspect.getsource(loop_src.CombatLoop._process_npc_turn)
-    assert "_build_combatant_list()" in body
+    assert "_build_combatant_list(" in body
     assert "tactical_block" in body
 
 

@@ -235,10 +235,32 @@ class SemanticIndexer:
         appends, so a second campaign's lore sat beside the first's and an
         edited note kept its old text too. Embeds in batches; the provider's
         disk cache makes texts it has seen before free."""
-        embeddings: List[List[float]] = []
-        for i in range(0, len(texts), batch_size):
-            embeddings.extend(await self.provider.embed(texts[i:i + batch_size]))
-        kept = [(t, s, e) for t, s, e in zip(texts, sources, embeddings) if e]
+        # Index paths are per embedding model. Reuse only exact text matches,
+        # assigning the current campaign's sources even when a note moved.
+        vectors = dict(zip(self.chunks, self.embeddings))
+        pending = [text for text in texts if text not in vectors]
+        offset = 0
+        singleton_timeout = False
+        while offset < len(pending):
+            batch = pending[offset:offset + batch_size]
+            try:
+                results = await self.provider.embed(batch)
+            except TimeoutError:
+                if len(batch) <= 1:
+                    if not singleton_timeout:
+                        # One unusually long note must not block all later notes.
+                        singleton_timeout = True
+                        offset += 1
+                        continue
+                    logger.warning("Repeated timeouts. Saving partial lore for next load.")
+                    break
+                batch_size = len(batch) // 2
+                logger.warning("Embedding timed out. Retrying with batches of %d", batch_size)
+                continue
+            singleton_timeout = False
+            vectors.update(zip(batch, results))
+            offset += len(batch)
+        kept = [(t, s, vectors[t]) for t, s in zip(texts, sources) if vectors.get(t)]
         self.chunks = [t for t, _, _ in kept]
         self.metadata = [{"source": s} for _, s, _ in kept]
         self.embeddings = [e for _, _, e in kept]

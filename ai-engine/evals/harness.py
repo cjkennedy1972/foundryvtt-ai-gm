@@ -302,10 +302,15 @@ class RecordingLLM:
                 first_token_at = time.perf_counter() - start
             chunks.append(token)
             yield token
+        try:
+            response = json.loads("".join(chunks))
+        except ValueError:
+            response = None
         self.calls.append({
             "user_message": user_message,
             "game_state_summary": game_state_summary,
             "extra_context": extra_context,
+            "response": response,
             "first_token_s": round(first_token_at, 3) if first_token_at is not None else None,
             "total_latency_s": round(time.perf_counter() - start, 3),
             "tokens": len(chunks),

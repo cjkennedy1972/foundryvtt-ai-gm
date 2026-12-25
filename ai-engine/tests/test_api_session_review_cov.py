@@ -51,7 +51,8 @@ class TestSettings:
 
 
     def test_applies_runtime_changes_to_settings_and_components(self, state):
-        state.llm_manager = SimpleNamespace(model="old", _temperature=0.0, _ai_tone="x")
+        state.llm_manager = SimpleNamespace(model="old", _temperature=0.0, _ai_tone="x",
+                                            invalidate_system_prompt=MagicMock())
         state.foundry_client = MagicMock()
         state.token_usage = SimpleNamespace(budget=1)
         r = _client(state).post("/api/settings", json={
@@ -63,6 +64,7 @@ class TestSettings:
         assert settings.comfyui_url == "http://comfy:1" and settings.llm_token_budget == 500
         assert (state.llm_manager.model, state.llm_manager._temperature, state.llm_manager._ai_tone) == (
             "m-2", 0.4, "grim")
+        state.llm_manager.invalidate_system_prompt.assert_called_once()   # the tone is in the cached prompt
         state.foundry_client.set_ai_name.assert_called_once_with("Zed")
         assert state.token_usage.budget == 500
 

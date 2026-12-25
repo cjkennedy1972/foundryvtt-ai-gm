@@ -57,8 +57,6 @@ def test_play_sound_skips_cleanly_when_no_match():
 
     result = asyncio.run(execute_play_sound("explosion", foundry=foundry))
 
-    # No doomed relay call, and NOT a failure (must not trigger the retry loop).
     foundry.play_sound.assert_not_awaited()
-    assert result["skipped"] is True
-    assert result["success"] is True
-    assert "error" not in result
+    assert result["success"] is False
+    assert "harp" in result["error"]

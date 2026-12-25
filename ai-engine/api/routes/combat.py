@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from api.deps import ApiError, AppState, ErrorResponse, get_app_state, require_foundry
+from foundry.map_brief import fight_tokens
 
 router = APIRouter(prefix="/api/combat", tags=["combat"])
 
@@ -33,7 +34,7 @@ async def start_combat_endpoint(state: AppState = Depends(get_app_state)):
             ).model_dump()
         )
     try:
-        tokens = await state.foundry_client.get_scene_tokens()
+        tokens = await fight_tokens(state.foundry_client)
         if not tokens:
             return JSONResponse(
                 status_code=400,

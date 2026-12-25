@@ -262,7 +262,7 @@ class UpdateVisionAction(BaseModel):
     """update vision and fog of war."""
 
     token_id: str = Field(..., min_length=1)
-    vision_range: float = Field(..., ge=0, le=1000, description="Vision range in feet")
+    vision_range: Optional[float] = Field(None, ge=0, le=1000, description="Vision range in feet; omit to leave it alone")
     has_light: bool = Field(False, description="Token has a light source")
     light_radius: Optional[float] = Field(None, ge=0, le=500, description="Light radius in feet")
 
@@ -371,11 +371,72 @@ class PlaceTokenAction(BaseModel):
     y: float = Field(..., ge=0, le=MAX_COORD)
     disposition: int = Field(0, ge=-1, le=1, description="-1=hostile, 0=neutral, 1=friendly")
     hidden: bool = Field(False, description="Start hidden from players")
+    count: int = Field(1, ge=1, le=8, description="Copies to place (non-PC actors only)")
 
     @model_validator(mode="after")
     def _require_identifier(self):
         if not (self.actor_name or self.uuid):
             raise ValueError("place_token requires actor_name or uuid")
+        return self
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
+
+
+class PlayEffectAction(BaseModel):
+    source: Optional[str] = Field(None)
+    """play a JB2A/Sequencer effect at a token, point, or token-to-token."""
+
+    effect: str = Field(..., min_length=1, max_length=200, description="Short descriptive name, e.g. 'fire bolt', 'healing', 'explosion'")
+    token_id: Optional[str] = Field(None, max_length=200, description="Target token (id, actor uuid, or name)")
+    source_token_id: Optional[str] = Field(None, max_length=200, description="Origin token for a token-to-token effect")
+    x: Optional[float] = Field(None, ge=MIN_COORD, le=MAX_COORD)
+    y: Optional[float] = Field(None, ge=MIN_COORD, le=MAX_COORD)
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
+
+
+class SetDoorAction(BaseModel):
+    source: Optional[str] = Field(None)
+    """open, close, lock or unlock a door on the current scene."""
+
+    operation: Literal["open", "close", "lock", "unlock"] = Field(...)
+    door_id: Optional[str] = Field(None, max_length=200, description="Wall/door id; required for secret doors")
+    token_id: Optional[str] = Field(None, max_length=200, description="Pick the door nearest this token")
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
+
+
+class FocusCameraAction(BaseModel):
+    source: Optional[str] = Field(None)
+    """move players' view to a token or point and ping there."""
+
+    token_id: Optional[str] = Field(None, max_length=200)
+    x: Optional[float] = Field(None, ge=MIN_COORD, le=MAX_COORD)
+    y: Optional[float] = Field(None, ge=MIN_COORD, le=MAX_COORD)
+    scale: Optional[float] = Field(None, gt=0, le=10, description="Zoom scale (1.0 = 100%)")
+
+    @model_validator(mode="after")
+    def _require_target(self):
+        if not self.token_id and (self.x is None or self.y is None):
+            raise ValueError("focus_camera requires token_id or x and y")
+        return self
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
+
+
+class ShowImageAction(BaseModel):
+    source: Optional[str] = Field(None)
+    """show an image or journal page image to players as a handout."""
+
+    src: Optional[str] = Field(None, max_length=1000, description="Foundry data path (no external URLs)")
+    journal: Optional[str] = Field(None, max_length=200, description="Journal entry name or id")
+    page: Optional[str] = Field(None, max_length=200, description="Journal page name (default: first image page)")
+    title: Optional[str] = Field(None, max_length=200)
+
+    @model_validator(mode="after")
+    def _require_target(self):
+        if not self.src and not self.journal:
+            raise ValueError("show_image requires src or journal")
         return self
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
@@ -727,6 +788,10 @@ ACTION_SCHEMAS: dict[str, type[BaseModel]] = {
     "place_lights": PlaceLightsAction,
     "place_sounds": PlaceSoundsAction,
     "place_token": PlaceTokenAction,
+    "play_effect": PlayEffectAction,
+    "set_door": SetDoorAction,
+    "focus_camera": FocusCameraAction,
+    "show_image": ShowImageAction,
     "bring_reinforcements": BringReinforcementsAction,
     "configure_scene": ConfigureSceneAction,
     "setup_scene": SetupSceneAction,

@@ -96,7 +96,7 @@ def test_an_aura_still_says_it_is_narration_only(client, state):
         "token_id": "tok1", "effect_type": "aura", "effect_name": "protection",
     })
 
-    assert resp.json().get("rendered_in_foundry") is False
+    assert resp.json().get("rendered_in_foundry") is True
     state.foundry_client.add_effect.assert_not_awaited()
 
 

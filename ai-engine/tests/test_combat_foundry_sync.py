@@ -99,12 +99,11 @@ def test_end_combat_calls_foundry_combat_cleanup():
     loop.foundry.end_encounter = AsyncMock()
     loop.foundry.chat_message = AsyncMock()
 
+    loop._encounter_id = "fight1"
     asyncio.run(loop._end_combat())
 
-    # end_encounter (existing relay call) AND the direct Combat.delete() both run
-    assert loop.foundry.end_encounter.await_count == 1
-    assert loop.foundry.execute_js.await_count == 1
-    assert "combat.delete()" in loop.foundry.execute_js.call_args.args[0]
+    # Once, and by id: another encounter may be the current one by now.
+    loop.foundry.end_encounter.assert_awaited_once_with("fight1")
 
 
 def test_announce_initiative_can_be_called():

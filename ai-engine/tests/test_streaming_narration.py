@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Tests for CKP-92 — streamed narration via ``generate_stream``.
 
-The key behavioral contract: the LLM still emits exactly the same
-``{"actions": [...]}`` JSON it always has (so action quality is unchanged),
-but a ``narrate``/``speak`` action is delivered to the player the moment its
-object completes in the stream — before the rest of the turn has finished
-generating. Mechanical actions keep their original referee → dispatcher
-pipeline, dispatched once the stream ends.
+Pure narration streams as soon as the action array closes. If the turn rolls
+dice, only the follow-up grounded in the results can narrate the outcome.
 
 Run:
     cd ai-engine && python -m pytest tests/test_streaming_narration.py -v
@@ -32,7 +28,7 @@ logging.basicConfig(level=logging.WARNING)
 
 
 class GatedStreamLLM(ScriptedLLM):
-    """ScriptedLLM whose stream halts after the first complete action object
+    """ScriptedLLM whose stream halts after the actions array
     until ``_gate`` is set — lets a test prove narration was delivered before
     the turn finished generating."""
 
@@ -48,21 +44,7 @@ class GatedStreamLLM(ScriptedLLM):
         self._idx += 1
         text = json.dumps(resp, ensure_ascii=False)
 
-        # Cut after the first complete action object so the incremental
-        # decoder can extract it while the rest of the turn is still "on the
-        # wire".
-        key = '"actions"'
-        start = text.find(key)
-        colon = text.find(":", start + len(key))
-        j = colon + 1
-        while j < len(text) and text[j] in " \t\r\n":
-            j += 1
-        assert text[j] == "["
-        j += 1
-        decoder = json.JSONDecoder()
-        _, end = decoder.raw_decode(text[j:])
-        cutoff = j + end
-
+        cutoff = text.rindex("]") + 1
         yield text[:cutoff]
         await self._gate.wait()
         yield text[cutoff:]
@@ -134,7 +116,6 @@ def test_narration_delivered_before_turn_completes():
     llm = GatedStreamLLM([{
         "actions": [
             {"type": "narrate", "text": "The goblin snarls and charges."},
-            {"type": "roll", "formula": "1d20+3", "speaker": "Goblin"},
         ]
     }])
     foundry, db, listener = _listener(llm)
@@ -148,7 +129,7 @@ async def _run_narration_before_complete(llm, foundry, db, listener):
         "I raise my shield.", "Aria", "game state", "ctx"))
 
     # Wait until the narration chat message appears — while the stream is
-    # still gated (the roll has NOT been dispatched yet).
+    # still gated.
     for _ in range(500):
         chats = foundry.calls_of("chat_message")
         if any("snarls" in c.get("text", "") for c in chats):
@@ -157,18 +138,9 @@ async def _run_narration_before_complete(llm, foundry, db, listener):
     else:
         raise AssertionError("narration never reached the player")
 
-    # The mechanical action must still be pending (stream not complete).
-    assert not foundry.calls_of("roll_dice") and not foundry.calls_of("roll"), (
-        "mechanical action dispatched before the stream completed"
-    )
-
-    # Release the rest of the turn.
     llm._gate.set()
     actions, results = await asyncio.wait_for(task, timeout=10)
-
-    assert [a["type"] for a in actions] == ["narrate", "roll"]
-    roll_calls = foundry.calls_of("roll_dice") or foundry.calls_of("roll")
-    assert roll_calls, "roll mechanical action never dispatched"
+    assert [a["type"] for a in actions] == ["narrate"]
 
     metrics = listener._last_stream_metrics
     assert metrics["first_narration_s"] is not None
@@ -179,6 +151,11 @@ def test_streaming_turn_full_pipeline():
     """A normal scripted turn through the streaming path must dispatch every
     action (narration + mechanical) exactly like the blocking path did."""
     llm = ScriptedLLM([{
+        "actions": [
+            {"type": "narrate", "text": "The goblin kills you."},
+            {"type": "roll", "formula": "1d20+3", "speaker": "Goblin"},
+        ]
+    }, {
         "actions": [
             {"type": "narrate", "text": "The goblin eyes you from the shadows."},
             {"type": "speak", "npc_name": "Goblin", "text": "Who goes there?!"},
@@ -196,9 +173,12 @@ def test_streaming_turn_full_pipeline():
     actions, results = asyncio.run(run())
 
     types = [a["type"] for a in actions]
-    assert types == ["narrate", "speak", "roll"], types
+    assert types == ["roll", "narrate", "speak"], types
+    assert len(llm.calls) == 2 and "15" in llm.calls[1]
+    assert len(foundry.calls_of("roll")) == 1
 
     texts = [c.get("text", "") for c in foundry.calls_of("chat_message")]
+    assert not any("kills" in t for t in texts)
     assert any("shadows" in t for t in texts), "narration missing from chat"
     assert any("Who goes there" in t for t in texts), "speak missing from chat"
     assert foundry.calls_of("roll_dice") or foundry.calls_of("roll"), "roll missing"

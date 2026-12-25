@@ -96,6 +96,7 @@ class LLMManager:
         self._max_tokens = settings.llm_max_output_tokens or 2048
         effort = settings.llm_reasoning_effort
         self._reasoning = {"reasoning_effort": effort} if effort else {}
+        self._json_format = {"response_format": {"type": "json_object"}} if settings.llm_json_mode else {}
         # Total context budget — driven by config so it tracks the model's real
         # window instead of a hardcoded value that could silently overflow it.
         self._max_history_tokens = settings.max_context_tokens or 50000
@@ -355,9 +356,8 @@ class LLMManager:
                 # on every turn through generate(game_state_summary=...);
                 # ContextReinforcementManager's periodic pass is what supplies
                 # a state dict to get_reinforcement.
-                reinforcement = self._reinforcer.get_reinforcement(
-                    extra_context=extra_context,
-                )
+                # Nor extra_context: it is already in this very prompt, above.
+                reinforcement = self._reinforcer.get_reinforcement()
                 if reinforcement:
                     messages.append({"role": "system", "content": reinforcement})
                     logger.info(f"[Context] Reinforcement injected (turn #{self._turn_count})")
@@ -499,7 +499,7 @@ class LLMManager:
                         "max_tokens": self._max_tokens,
                         **self._reasoning,
                         "top_p": 0.9,
-                        "response_format": {"type": "json_object"},
+                        **self._json_format,
                     }
                     await self._before_llm_call(attempt_messages)
                     resp = await self._http.post(self._endpoint_url, json=payload, timeout=120)
@@ -655,7 +655,7 @@ class LLMManager:
                 "max_tokens": self._max_tokens,
                 **self._reasoning,
                 "stream": True,
-                "response_format": {"type": "json_object"},
+                **self._json_format,
             }
             async with self._http.stream("POST", self._endpoint_url, json=payload, timeout=300) as resp:
                 resp.raise_for_status()

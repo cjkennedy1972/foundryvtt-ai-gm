@@ -97,3 +97,15 @@ def test_target_token_id_resolved_before_use():
 
     js_arg = foundry.execute_js.call_args.args[0]
     assert '"realTokenId"' in js_arg
+
+
+def test_duplicate_target_requires_a_token_id_before_attack():
+    foundry = _stub_foundry({"ok": True, "hit": False, "attackTotal": 9, "targetAc": 14})
+    foundry.get_scene_tokens.return_value = [
+        {"id": tid, "name": "Goblin", "actorUuid": "Actor.gob"} for tid in ("g1", "g2", "g3")]
+    for target in ("goblin", "Actor.gob"):
+        result = asyncio.run(execute_attack_with_item("Actor.a", "Dagger", target, foundry=foundry))
+        assert not result["success"] and "ambiguous" in result["error"].lower()
+    foundry.execute_js.assert_not_called()
+    result = asyncio.run(execute_attack_with_item("Actor.a", "Dagger", "g3", foundry=foundry))
+    assert result["success"] and result["target_token_id"] == "g3"

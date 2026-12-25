@@ -67,7 +67,8 @@ def test_an_actor_that_already_has_a_token_is_moved_not_duplicated():
 
     out = run(c.place_token("Probe Dummy", x=700, y=700, disposition=-1))
 
-    assert out == {"moved": True, "token_id": "iP9HcDMHQpKQoEsh", "actor": "Probe Dummy"}
+    assert out == {"moved": True, "revealed": False, "token_id": "iP9HcDMHQpKQoEsh",
+                   "token_ids": ["iP9HcDMHQpKQoEsh"], "actor": "Probe Dummy"}
     assert c.move_token.await_count == 1
 
 

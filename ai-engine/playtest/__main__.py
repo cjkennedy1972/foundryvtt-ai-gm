@@ -64,7 +64,8 @@ async def _main(args: argparse.Namespace) -> int:
             return 3
 
         print(f"precheck ok in '{accounts.world}'; running '{scenario_name}' ({len(steps)} steps)")
-        report = await run_scenario(scenario_name, steps, bots, settings.foundry_username)
+        report = await run_scenario(scenario_name, steps, bots, settings.foundry_username,
+                                    hidden=args.hidden, players=args.pc)
     finally:
         for bot in bots.values():
             try:
@@ -86,6 +87,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Automated playtest against the Umbraeth test world.")
     parser.add_argument("--accounts", default=os.path.join(HERE, "accounts.local.json"),
                         help="player accounts file (default: playtest/accounts.local.json)")
+    parser.add_argument("--hidden", action="append", default=[], help="hidden name or trap, repeat as needed")
+    parser.add_argument("--pc", action="append", default=[], help="player character name, repeat as needed")
     parser.add_argument("--scenario", required=True, help="scenario JSON file")
     return asyncio.run(_main(parser.parse_args()))
 

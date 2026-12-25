@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     thinking_param: str = "thinking=false"
     # Sent as reasoning_effort with GM turns when set. "none" stops LocalAI models thinking before they answer.
     llm_reasoning_effort: str = ""
+    # Ask for JSON mode (response_format) on GM turns. Off for servers that reject it with an error.
+    llm_json_mode: bool = True
     max_context_tokens: int = Field(default=50000, gt=0)
     comfyui_url: str = "http://127.0.0.1:18188"
     comfyui_timeout: int = 300
@@ -156,7 +158,9 @@ class Settings(BaseSettings):
     chat_message_max_length: int = 4096
     # Hard cap for one session. Zero disables the cap (not recommended when
     # autonomous/off-session ticks are enabled).
-    llm_token_budget: int = Field(default=100_000, ge=0)
+    # 4 hours × 60 minutes × 4 turns × 20k prompt + completion tokens = 19.2M.
+    # Leave room for retries and background calls on a local model.
+    llm_token_budget: int = Field(default=30_000_000, ge=0)
 
     # Context reinforcement to prevent LLM drift
     context_reinforce_interval: int = 5

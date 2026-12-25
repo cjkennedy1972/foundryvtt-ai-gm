@@ -237,3 +237,27 @@ async def list_comfyui_models(state: AppState = Depends(get_app_state)):
                 code="COMFYUI_MODELS_FAILED"
             ).model_dump()
         )
+
+
+@router.post("/api/foundry/connect")
+async def connect_foundry(state: AppState = Depends(get_app_state)):
+    """Log into the world Foundry is serving without starting a campaign."""
+    client = state.foundry_client
+    if not client:
+        raise HTTPException(503, "Foundry client unavailable")
+    try:
+        await client.ensure_connected()
+        if not client.is_connected:
+            raise HTTPException(502, "Foundry login failed")
+        response = await client.execute_js(
+            "return {title: game.world?.title ?? '', id: game.world?.id ?? ''};"
+        )
+        world = response.get("result") or {}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Foundry connection failed")
+        raise HTTPException(502, "Foundry connection failed") from exc
+    if not world.get("id") and not world.get("title"):
+        raise HTTPException(502, "Foundry reported no active world")
+    return {"connected": client.is_connected, "world": world}

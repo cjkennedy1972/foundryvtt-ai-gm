@@ -31,7 +31,7 @@ def test_every_action_type_still_resolves_to_a_callable():
     assert unresolved == []
     # 49 with bring_reinforcements. use_action was withdrawn (#184): it sent a "track-action" the
     # relay has no endpoint for, so it failed every time it was used.
-    assert len(executors.ACTION_HANDLERS) == 49, "a handler was lost or added"
+    assert len(executors.ACTION_HANDLERS) == 53, "a handler was lost or added"
 
 
 def test_the_import_surface_survived():

@@ -78,7 +78,7 @@ async def test_each_mutator_persists_what_it_changed(t):
     assert t.db.rows["game_state"]["mode"] == GameMode.COMBAT
     await t.set_scene("Crypt")
     await t.set_campaign("krynn")
-    await t.increment_session()
+    await t.set_session_number(2)
     await t.set_scene_data({"a": 1})
     await t.set_scene_data({"b": 2})
     await t.set_npc_context("Mara is wary")
@@ -239,7 +239,7 @@ async def test_update_sets_known_fields_ignores_unknown_and_persists(t):
 
 @pytest.mark.asyncio
 async def test_concurrent_mutations_do_not_lose_updates(t):
-    await asyncio.gather(*(t.increment_session() for _ in range(25)))
+    await asyncio.gather(*(t.record_event(f"e{i}") for i in range(25)), t.set_session_number(26))
     assert t.state.session_number == 26
     assert t.db.rows["game_state"]["session_number"] == 26
 

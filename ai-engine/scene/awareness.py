@@ -253,7 +253,7 @@ class SceneAwareness:
             await self.load_scene(scene_name)
 
         scene_info = self._scene_data.get(scene_name, {})
-        tokens = scene_info.get("tokens", [])
+        tokens = [t for t in scene_info.get("tokens", []) if not t.get("hidden")]
         familiarity = self._scene_familiarity.get(scene_name, 0)
 
         # Build description from tokens
@@ -287,7 +287,8 @@ class SceneAwareness:
             return ""
 
         scene_info = self._scene_data.get(self._current_scene, {})
-        tokens = scene_info.get("tokens", [])
+        # Only what the players can see: this text is not marked as secret.
+        tokens = [t for t in scene_info.get("tokens", []) if not t.get("hidden")]
 
         lines = [f"**Current Scene:** {self._current_scene}"]
         if tokens:

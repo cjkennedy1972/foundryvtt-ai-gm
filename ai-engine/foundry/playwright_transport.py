@@ -68,7 +68,7 @@ _INSTALL_CHANNEL = """(channel) => {
     author: m.author ? {id: m.author.id, name: m.author.name} : null,
     flavor: m.flavor || "", isRoll: m.isRoll || false,
     rolls: (m.rolls || []).map(r => ({
-      formula: r.formula, total: r.total, isCritical: !!r.isCritical, isFumble: !!r.isFumble,
+      type: r.options?.type || r.constructor?.name, formula: r.formula, total: r.total, isCritical: !!r.isCritical, isFumble: !!r.isFumble,
       dice: (r.dice || []).map(d => ({faces: d.faces,
         results: (d.results || []).map(x => ({result: x.result, active: x.active}))})),
     })),
@@ -84,7 +84,7 @@ _INSTALL_CHANNEL = """(channel) => {
   if (channel === "chat-events" || channel === "roll-events") {
     if (!window.__aigmChatHooks) {
       window.__aigmChatHooks = true;
-      const emitRoll = (m, r) => {
+      const emitRoll = (m, r, updated = false) => {
           const roll = {id: m.id, messageId: m.id, user: {id: m.author?.id, name: m.author?.name},
             speaker: m.speaker?.alias ?? m.author?.name ?? "Unknown", flavor: m.flavor || "",
             formula: r.formula, rollTotal: r.total, roll: r.total, total: r.total,
@@ -92,6 +92,7 @@ _INSTALL_CHANNEL = """(channel) => {
             dice: (r.dice || []).map(d => ({faces: d.faces,
               results: (d.results || []).map(x => ({result: x.result, active: x.active}))})),
             timestamp: Date.now()};
+          if (updated) roll.message = serializeMessage(m);
           emit({type: "roll-event", roll, data: roll});
       };
       Hooks.on("createChatMessage", (m) => {
@@ -102,7 +103,7 @@ _INSTALL_CHANNEL = """(channel) => {
       });
       // midi-qol creates an empty card, then adds the attack and damage rolls by updating it.
       Hooks.on("updateChatMessage", (m, changed) => {
-        if (channels.has("roll-events") && changed.rolls && m.rolls?.length) emitRoll(m, m.rolls.at(-1));
+        if (channels.has("roll-events") && changed.rolls && m.rolls?.length) emitRoll(m, m.rolls.at(-1), true);
       });
       Hooks.on("deleteChatMessage", (m) => {
         if (channels.has("chat-events")) {

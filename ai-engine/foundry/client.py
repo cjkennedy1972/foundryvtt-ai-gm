@@ -256,7 +256,9 @@ class FoundryClient:
         """Register a push-event handler for a channel."""
         if channel not in self._handlers:
             self._handlers[channel] = []
-        self._handlers[channel].append(handler)
+        # Starting a session again registers the same handlers; twice would play every message twice.
+        if handler not in self._handlers[channel]:
+            self._handlers[channel].append(handler)
 
     async def wait_for_hook(self, hook_name: str, timeout: float = 10.0) -> bool:
         """Wait for a specific Foundry hook to fire, replacing sleep-based waits.
@@ -741,6 +743,7 @@ class FoundryClient:
                     # to classify unknown disposition. Defaulting to friendly here
                     # caused hostile tokens to be mistaken for PCs and stall combat.
                     "disposition": t.get("disposition"),
+                    "hidden": bool(t.get("hidden")),
                 }
                 for t in tokens
             ]
@@ -771,9 +774,18 @@ class FoundryClient:
             "  const gs=sc.grid?.size||100;"
             "  const pcs=[...new Map(game.users.filter(u=>u.character&&u.role<4).map(u=>[u.character.id,u.character])).values()];"
             "  const toCreate=[]; let i=0;"
+            # Where the party comes in: the map's first or entrance pin, else
+            # the middle of the picture. sc.width/2 ignored the padding around
+            # it, which put them outside the walls on imported maps.
+            "  const d=sc.dimensions;"
+            "  const inside=p=>p.x>=d.sceneX&&p.x<d.sceneX+d.sceneWidth&&p.y>=d.sceneY&&p.y<d.sceneY+d.sceneHeight;"
+            "  const pins=sc.notes.contents.filter(inside);"
+            "  const door=pins.find(n=>/entrance|entry/i.test(n.text))??pins.find(n=>/^[A-Z]{0,2}1\\b/.test(n.text))"
+            "    ??{x:d.sceneX+d.sceneWidth/2,y:d.sceneY+d.sceneHeight/2};"
+            "  const snap=v=>Math.floor(v/gs)*gs;"
             "  for(const a of pcs){"
             "    if(sc.tokens.some(t=>t.actorId===a.id))continue;"
-            "    const td=await a.getTokenDocument({x:Math.round(sc.width/2)+i*gs,y:Math.round(sc.height/2),hidden:false});"
+            "    const td=await a.getTokenDocument({x:snap(door.x)+i*gs,y:snap(door.y),hidden:false});"
             "    const o=td.toObject(); delete o._id; toCreate.push(o); i++;"
             "  }"
             "  if(toCreate.length){await sc.createEmbeddedDocuments('Token',toCreate); placedPCs=toCreate.length;}"
@@ -905,8 +917,9 @@ class FoundryClient:
             params["name"] = name
         return await self._send("start-encounter", **params)
 
-    async def end_encounter(self) -> dict:
-        return await self._send("end-encounter")
+    async def end_encounter(self, encounter_id: str = None) -> dict:
+        """End the given encounter, or the current one when none is named."""
+        return await self._send("end-encounter", **({"encounterId": encounter_id} if encounter_id else {}))
 
     async def use_spell_slot(self, actor_uuid: str, spell_level) -> dict:
         """Consume one spell slot. Returns {ok, used, remaining}.
@@ -1531,7 +1544,17 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             "||s.tokens.find(t=>t.actor?.uuid&&t.actor.uuid.toLowerCase()===wl)"
             "||s.tokens.find(t=>t.name&&t.name.toLowerCase()===wl);"
             "if(!tok)return{ok:false,error:'token not found',tried:want};"
-            "const upd={x:" + repr(float(x)) + ",y:" + repr(float(y)) + "};"
+            # Snap to the live grid and clamp inside the map image (sceneRect),
+            # not the padded canvas.
+            "const _rect=canvas.dimensions.sceneRect,_gs=s.grid?.size||100;"
+            "let _sx=" + repr(float(x)) + ",_sy=" + repr(float(y)) + ";"
+            "try{const tl=canvas.grid.getTopLeftPoint({x:_sx,y:_sy});_sx=tl.x;_sy=tl.y;}catch(e){_sx=Math.floor(_sx/_gs)*_gs;_sy=Math.floor(_sy/_gs)*_gs;}"
+            # In whole squares: the picture rarely starts on a grid line, and
+            # clamping to its edge left the token between two squares.
+            "const _fit=(v,o,len,n)=>Math.min(Math.max(v,Math.round(o/_gs)*_gs),(Math.round((o+len)/_gs)-n)*_gs);"
+            "_sx=_fit(_sx,_rect.x,_rect.width,tok.width||1);"
+            "_sy=_fit(_sy,_rect.y,_rect.height,tok.height||1);"
+            "const upd={x:_sx,y:_sy};"
             # Levels module requires a valid 'level' reference on token update —
             # without it, tok.update() throws "level must exist" and the move
             # silently fails (caught below). Mirror the level the token is
@@ -1542,6 +1565,7 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             # the committed position (the live x/y animates), so compare that —
             # otherwise the GM narrates a move that never happened.
             "const ox=tok._source.x,oy=tok._source.y;"
+            "if(ox===_sx&&oy===_sy)return{ok:true,id:tok.id,name:tok.name,x:ox,y:oy,fromX:ox,fromY:oy};"
             "await tok.update(upd);"
             "const moved=tok._source.x!==ox||tok._source.y!==oy;"
             "return moved?{ok:true,id:tok.id,name:tok.name,x:tok._source.x,y:tok._source.y,fromX:ox,fromY:oy}"
@@ -1560,6 +1584,34 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             logger.warning(f"move_token via execute-js failed ({e}); falling back to the move-token message")
             return await self._send("move-token", tokenId=token_id, x=x, y=y)
 
+    async def _scene_geometry(self) -> dict:
+        """Live grid size + map-image rect (sceneRect) for snapping/clamping."""
+        try:
+            res = await self.execute_js(
+                "const s=canvas?.scene; if(!s) return null;"
+                "const r=canvas.dimensions.sceneRect;"
+                "return {grid: s.grid?.size||100, rect:{x:r.x,y:r.y,width:r.width,height:r.height},"
+                "level: s.levels?.length ? s.levels[0]._id : null};"
+            )
+            g = res.get("result") if isinstance(res, dict) else None
+            if isinstance(g, dict) and g.get("rect"):
+                return g
+        except Exception:
+            pass
+        return {"grid": 100, "rect": {"x": 0, "y": 0, "width": 100000, "height": 100000}, "level": None}
+
+    @staticmethod
+    def _snap_clamp(x: float, y: float, geo: dict, w: int = 1, h: int = 1) -> tuple:
+        # The grid counts from the canvas corner, not the picture's.
+        gs = geo.get("grid") or 100
+        rect = geo["rect"]
+
+        def fit(v, start, length, n):
+            return min(max(v // gs, round(start / gs)), round((start + length) / gs) - n) * gs
+
+        sx, sy = fit(x, rect["x"], rect["width"], w), fit(y, rect["y"], rect["height"], h)
+        return sx, sy
+
     async def place_token(
         self,
         actor_name: str = None,
@@ -1568,11 +1620,13 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         disposition: int = 0,
         hidden: bool = False,
         uuid: str = None,
+        count: int = 1,
     ) -> dict:
-        """Place an actor's token on the current scene at (x, y) pixels.
+        """Place an actor's token(s) on the current scene at (x, y) pixels.
 
-        Resolves the actor by uuid (preferred, the LLM usually has it) or by
-        name, then creates a Token canvas document.
+        A single place of a creature that already has a (possibly hidden)
+        token moves and reveals it; count>1 adds copies on free adjacent
+        squares. Player characters are never duplicated and are linked.
         disposition: -1=hostile, 0=neutral, 1=friendly
         """
         actors = await self.get_actors(world_only=True)
@@ -1598,42 +1652,24 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         # Normalize the display name from the resolved actor (uuid path has none).
         actor_name = actor.get("name", actor_name or "Token")
 
-        # Don't spawn a duplicate: if this actor already has a token on the active
-        # scene, move that token to the requested spot instead of creating another
-        # copy (the repeated "another copy of my character" seen in play).
         actor_uuid_full = actor.get("uuid", "")
         actor_short = actor_uuid_full.split(".")[-1]
+        is_pc = bool(actor.get("has_player_owner"))
+        wanted = 1 if is_pc else max(1, min(8, int(count or 1)))
+        geo = await self._scene_geometry()
+        level_id = geo.get("level")
+        x, y = self._snap_clamp(x, y, geo)
         try:
-            for t in await self.get_scene_tokens():
-                au = str(t.get("actorUuid", ""))
-                tid = t.get("id")
-                if tid and au and (au == actor_uuid_full or au.split(".")[-1] == actor_short):
-                    logger.info(
-                        f"place_token: '{actor_name}' already on scene — moving "
-                        f"existing token {tid} instead of duplicating"
-                    )
-                    move_result = await self.move_token(tid, x, y)
-                    moved_ok = bool(move_result.get("ok") or move_result.get("success"))
-                    if not moved_ok:
-                        err = move_result.get("error", "unknown error")
-                        logger.warning(
-                            f"place_token: failed to move '{actor_name}' token {tid}: {err}"
-                        )
-                        return {"error": f"Failed to move '{actor_name}' token: {err}", "token_id": tid, "actor": actor_name}
-                    return {"moved": True, "token_id": tid, "actor": actor_name}
+            occupied = await self.get_scene_tokens()
         except Exception as e:
-            logger.debug(f"place_token dedup check failed (creating anyway): {e}")
-
-        # Resolve the active Levels module level so the token appears on the
-        # correct layer. Without this, Levels assigns whatever level was last
-        # active in the headless browser, which is usually wrong.
-        level_id = None
-        try:
-            js = "const lvls=canvas?.scene?.levels; return lvls?.length ? lvls[0]._id : null"
-            lres = await self.execute_js(js)
-            level_id = lres.get("result") if isinstance(lres, dict) else None
-        except Exception:
-            logger.warning("[Scene] Level lookup failed; scene will be treated as single-level", exc_info=True)
+            logger.debug(f"place_token token scan failed (creating anyway): {e}")
+            occupied = []
+        existing = [t for t in occupied if t.get("id")
+                    and str(t.get("actorUuid", "")).split(".")[-1] == actor_short]
+        # Those already waiting unseen come out first; asking for one creature
+        # that is in view moves it rather than making a second.
+        waiting = [t for t in existing if t.get("hidden")]
+        reuse = waiting[:wanted] if waiting and not hidden else existing[:1] if wanted == 1 else []
 
         # Pull the prototype token's texture so the token shows the actor's image
         proto_img = actor.get("img") or "icons/svg/mystery-man.svg"
@@ -1644,32 +1680,77 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         except Exception:
             logger.warning("[Scene] Prototype image lookup failed; falling back to the default token art", exc_info=True)
 
-        token_data = {
-            "name": actor_name,
-            "actorId": actor.get("uuid", "").split(".")[-1],
-            "actorLink": False,
-            "x": x,
-            "y": y,
-            "disposition": disposition,
-            "hidden": hidden,
-            "width": 1,
-            "height": 1,
-            "texture": {"src": proto_img},
-        }
-        if level_id:
-            token_data["level"] = level_id
+        # Free adjacent squares (ring search), inside the map rect.
+        gs = geo.get("grid") or 100
+        rect = geo["rect"]
+        def footprint(t):
+            return t.get("x") or 0, t.get("y") or 0, (t.get("width") or 1) * gs, (t.get("height") or 1) * gs
 
-        # Player-owned tokens need vision enabled so the player doesn't see
-        # a black screen when tokenVision is on. Default to 60ft darkvision
-        # range which the actor's own sheet will override if configured.
-        if actor.get("has_player_owner"):
-            token_data["sight"] = {
-                "enabled": True,
-                "range": 60,
-                "visionMode": "basic",
+        taken = [footprint(t) for t in occupied if t not in reuse]
+        need = wanted
+        spots: list = []
+        for r in range(0, 12):
+            for dx in range(-r, r + 1):
+                for dy in range(-r, r + 1):
+                    if max(abs(dx), abs(dy)) != r or len(spots) >= need:
+                        continue
+                    cx, cy = x + dx * gs, y + dy * gs
+                    # A token being moved keeps its own size; new ones are one square.
+                    w, h = footprint(reuse[len(spots)])[2:] if len(spots) < len(reuse) else (gs, gs)
+                    if cx < rect["x"] or cy < rect["y"] or cx + w > rect["x"] + rect["width"] or cy + h > rect["y"] + rect["height"]:
+                        continue
+                    if any(cx < tx + tw and tx < cx + w and cy < ty + th and ty < cy + h for tx, ty, tw, th in taken):
+                        continue
+                    taken.append((cx, cy, w, h))
+                    spots.append((cx, cy))
+            if len(spots) >= need:
+                break
+        moved, revealed = [], False
+        for token, (cx, cy) in zip(reuse, spots):
+            tid = token["id"]
+            move_result = await self.move_token(tid, cx, cy)
+            if not (move_result.get("ok") or move_result.get("success")):
+                err = move_result.get("error", "unknown error")
+                return {"error": f"Failed to move '{actor_name}' token: {err}", "token_id": tid, "actor": actor_name}
+            if token.get("hidden") and not hidden:
+                shown = await self.execute_js(
+                    f"const t=(canvas?.scene??game.scenes.active)?.tokens.get({json.dumps(tid)});"
+                    "if(!t)return false;await t.update({hidden:false});return true;"
+                )
+                if not (isinstance(shown, dict) and shown.get("result")):
+                    return {"error": f"Moved '{actor_name}' but could not reveal it", "token_id": tid, "actor": actor_name}
+                revealed = True
+            moved.append(tid)
+        spots = spots[len(moved):]
+        if moved and not spots:
+            return {"moved": True, "revealed": revealed, "token_id": moved[0], "token_ids": moved, "actor": actor_name}
+        batch = []
+        for cx, cy in spots:
+            td = {
+                "name": actor_name,
+                "actorId": actor_short,
+                "actorLink": is_pc,
+                "x": cx, "y": cy,
+                "disposition": disposition,
+                "hidden": hidden,
+                "width": 1, "height": 1,
+                "texture": {"src": proto_img},
             }
-
-        return await self.canvas_create("tokens", token_data)
+            if level_id:
+                td["level"] = level_id
+            if is_pc:
+                td["sight"] = {"enabled": True, "range": 60, "visionMode": "basic"}
+            batch.append(td)
+        if not batch:
+            return {"error": f"No free square for '{actor_name}'", "actor": actor_name}
+        created = await self.canvas_create("tokens", batch if len(batch) > 1 else batch[0])
+        ids = []
+        if isinstance(created, dict):
+            data = created.get("data") or created.get("documents") or []
+            if isinstance(data, list):
+                ids = [d.get("_id") or d.get("id") for d in data if isinstance(d, dict)]
+        return {"actor": actor_name, "token_ids": moved + ids, "token_id": (moved + ids or [None])[0],
+                "count": len(moved) + len(batch), "result": created}
 
     async def get_actor_dispositions(self, names: list) -> dict:
         """Return {actorName: prototypeToken.disposition} for the given names.

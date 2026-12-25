@@ -36,7 +36,6 @@ from campaign.modules import (  # noqa: F401
     monks_tokenbar,
     storyteller_cinema,
     storyteller_x,
-    inactive_tokens,
     aura_effects,
     light_switch,
     quartermaster,

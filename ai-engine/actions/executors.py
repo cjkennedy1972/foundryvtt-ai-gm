@@ -6,11 +6,13 @@ schemas have already ensured correct types, ranges, and field names).
 """
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Optional
 
 from foundry.client import FoundryClient
+from foundry.map_brief import fighters, on_map, read_map
 from config import settings
 from immersion.arrivals import arrive
 from immersion.cinema import CinemaDirector, reading_time
@@ -48,6 +50,12 @@ from actions.system_actions import (  # noqa: F401
     execute_execute_macro,
     execute_pause_game,
     execute_resume_game,
+)
+from actions.stage_actions import (  # noqa: F401
+    execute_focus_camera,
+    execute_play_effect,
+    execute_set_door,
+    execute_show_image,
 )
 
 
@@ -335,16 +343,13 @@ async def _resolve_token_id(identifier: str, foundry: FoundryClient) -> str:
     for t in tokens:
         if str(t.get("id", "")) == ident:
             return ident
-    # 2. Match by actor uuid (full or trailing id segment).
-    for t in tokens:
-        au = str(t.get("actorUuid", ""))
-        if au and (au.lower() == ident_l or au.split(".")[-1].lower() == short):
-            return str(t.get("id") or ident)
-    # 3. Match by token/actor display name.
-    for t in tokens:
-        if str(t.get("name", "")).lower() == ident_l:
-            return str(t.get("id") or ident)
-    return ident
+    matches = [t for t in tokens if t.get("actorUuid")
+               and str(t["actorUuid"]).split(".")[-1].lower() == short]
+    if not matches:
+        matches = [t for t in tokens if str(t.get("name", "")).lower() == ident_l]
+    if len(matches) > 1:
+        raise ValueError(f"Ambiguous target {ident!r}. Use a specific target_token_id.")
+    return str(matches[0].get("id") or ident) if matches else ident
 
 
 async def execute_move_token(
@@ -581,13 +586,22 @@ async def execute_start_encounter(
 ) -> dict:
     """Begin combat and optionally auto-roll initiative for turn order.
 
-    token_ids is optional — when omitted, all tokens on the active scene are used.
+    token_ids is optional — when omitted, the party and everyone in view are
+    used. Hidden creatures fight only when named: a published map also carries
+    spare tokens parked beside it, hidden bystanders and the foes of other rooms.
     """
     if not token_ids:
         # Fall back to all tokens currently on the scene
         try:
             scene_tokens = await foundry.get_scene_tokens()
-            token_ids = [t["id"] for t in scene_tokens if t.get("id")]
+            map_data = await read_map(foundry)
+            token_ids = [t["id"] for t in fighters(map_data, scene_tokens)]
+            party = {p.get("id") for p in map_data.get("party") or []}
+            if token_ids and party.issuperset(token_ids) and any(
+                    t.get("hidden") and (t.get("disposition") or 0) < 0 and on_map(map_data, t) for t in scene_tokens):
+                return {"type": "start_encounter", "success": False, "retry": True, "token_ids": [],
+                        "error": "No foe is in view. Give token_ids: the party's and those of the hidden creatures "
+                                 "that attack now"}
             if not token_ids:
                 logger.error(f"[Combat] WARNING: No tokens found on active scene. Scene has {len(scene_tokens)} entries, but none have IDs.")
                 for t in scene_tokens:
@@ -614,6 +628,15 @@ async def execute_start_encounter(
     result = await foundry.start_encounter(
         tokens=token_ids, roll_all=auto_roll_initiative, name=encounter_name
     )
+    # Whoever joins the fight steps out of hiding: players cannot fight what they cannot see.
+    try:
+        await foundry.execute_js(
+            f"const s=canvas?.scene;const ids={json.dumps(token_ids)};if(!s)return 0;"
+            "const u=ids.filter(id=>s.tokens.get(id)?.hidden).map(id=>({_id:id,hidden:false}));"
+            "if(u.length)await s.updateEmbeddedDocuments('Token',u);return u.length;"
+        )
+    except Exception as e:
+        logger.warning(f"[Combat] Could not reveal the combatants: {e}")
     logger.info(
         f"[Combat] Started encounter{f' {encounter_name!r}' if encounter_name else ''} "
         f"with {len(token_ids)} tokens (roll_initiative={auto_roll_initiative})"
@@ -878,9 +901,10 @@ async def execute_skill_check(
         except _PlayerLookupFailed:
             return _lookup_failed_result("skill_check")
         if pc_name:
+            # The reason stays out of it: the GM writes it knowing what is there ("search for hidden pits").
             await foundry.chat_message(
-                f"🎲 **{pc_name}**, make a **{skill.title()}** check (DC {dc})"
-                f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
+                f"🎲 **{pc_name}**, make a **{skill.title()}** check"
+                f"{advantage_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
             logger.info(
@@ -889,7 +913,7 @@ async def execute_skill_check(
             )
             return {
                 "type": "skill_check", "skill": skill, "dc": dc, "advantage": advantage,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     logger.info(f"[Skill Check] {skill} DC {dc}{advantage_text}{reason_text}")
@@ -920,8 +944,8 @@ async def execute_saving_throw(
             return _lookup_failed_result("saving_throw")
         if pc_name:
             await foundry.chat_message(
-                f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw (DC {dc})"
-                f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
+                f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw"
+                f"{advantage_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
             logger.info(
@@ -930,7 +954,7 @@ async def execute_saving_throw(
             )
             return {
                 "type": "saving_throw", "ability": ability, "dc": dc, "advantage": advantage,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     logger.info(f"[Saving Throw] {ability} DC {dc}{advantage_text}{reason_text}")
@@ -1143,8 +1167,6 @@ async def execute_passive_check(
     Passive score = 10 + skill mod (+ proficiency if trained).
     Used in exploration/downtime; combat typically uses active rolls.
     """
-    reason_text = f" ({reason})" if reason else ""
-
     # Only passive Perception is commonly used; others default to active rolls
     if skill.lower() not in ["perception", "prc"]:
         logger.info(f"[Passive Check] {skill} is not typically passive — recommend active roll")
@@ -1162,21 +1184,13 @@ async def execute_passive_check(
         logger.warning(f"[Passive Check] Could not calculate passive score: {e}")
         passive_score = 10
 
-    actor_name = await _player_actor_name(actor_uuid, foundry) or actor_uuid
-    success = passive_score >= dc
-
-    message = f"🔍 **{actor_name}** passive {skill.title()}: {passive_score} vs DC {dc}{reason_text} — "
-    message += f"{'**Success!**' if success else '**Failure.** (Hidden things go unnoticed.)'}"
-
-    await foundry.chat_message(message, speaker="GM")
-    logger.info(f"[Passive Check] {actor_name} passive {skill}: {passive_score} vs DC {dc}: {'SUCCESS' if success else 'FAILURE'}")
-
     return {
         "type": "passive_check",
         "skill": skill,
         "dc": dc,
         "passive_score": passive_score,
-        "success": success,
+        "success": True,
+        "passed": passive_score >= dc,
         "reason": reason,
     }
 
@@ -1268,11 +1282,11 @@ async def execute_attack_with_item(
             logger.info(f"[Attack] Deferred {item_name} to player '{pc_name}' (players roll their own dice)")
             return {
                 "type": "attack_with_item", "item": item_name,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
-    resolved_target = await _resolve_token_id(target_token_id, foundry)
     try:
+        resolved_target = await _resolve_token_id(target_token_id, foundry)
         res = await foundry.execute_js(
             scripts.resolve_item_attack(attacker_uuid, item_name, resolved_target, advantage=advantage, disadvantage=disadvantage)
         )
@@ -1336,7 +1350,7 @@ async def execute_use_save_item(
     """Trigger a save-based item/spell (breath weapon, AoE spell) against
     one or more targets, via the item's real dnd5e "save" Activity.
 
-    Player-owned targets are deferred (told the ability/DC, not auto-rolled)
+    Player-owned targets are deferred (told the ability, not auto-rolled)
     same as execute_roll/execute_skill_check/execute_saving_throw; NPC
     targets are resolved for real (see foundry/scripts.py:resolve_item_save).
     """
@@ -1363,7 +1377,7 @@ async def execute_use_save_item(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{(result.get('ability') or '').title()}** saving throw (DC {result.get('dc')}) "
+            f"**{(result.get('ability') or '').title()}** saving throw "
             f"against {item_name}! (Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )
@@ -1396,7 +1410,6 @@ async def execute_environmental_save(
     resolved_targets, auto_resolve_ids, deferred_names = await _split_targets_by_ownership(
         target_token_ids, foundry
     )
-    reason_text = f" — {reason}" if reason else ""
 
     try:
         res = await foundry.execute_js(
@@ -1417,7 +1430,7 @@ async def execute_environmental_save(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{ability.title()}** saving throw (DC {dc}){reason_text}. "
+            f"**{ability.title()}** saving throw. "
             "(Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )
@@ -1458,7 +1471,7 @@ async def execute_opportunity_attack(
             logger.info(f"[Opportunity Attack] Deferred to player '{pc_name}' (players roll their own dice)")
             return {
                 "type": "opportunity_attack", "attacker": attacker_uuid, "target": target_uuid,
-                "reason": reason, "deferred_to_player": True, "success": True,
+                "reason": reason, "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     # There is no "opportunity-attack" Foundry message type — sending one got
@@ -1565,22 +1578,60 @@ async def execute_set_soundscape(
     return {"type": "set_soundscape", "soundscape": place, "playing": await play_soundscape(foundry, place)}
 
 
+_TIME_OF_DAY = {  # name -> (hour, scene darkness)
+    "dawn": (6, 0.35), "morning": (9, 0.05), "noon": (12, 0.0),
+    "afternoon": (15, 0.05), "dusk": (18, 0.45), "evening": (20, 0.7), "night": (23, 0.9),
+}
+
+
+async def _write_scene(foundry: FoundryClient, updates: dict) -> None:
+    """configure_scene reports a rejected write in its result; raise it so it isn't taken for done."""
+    res = await foundry.configure_scene(updates)
+    if isinstance(res, dict) and res.get("error"):
+        raise RuntimeError(res["error"])
+
+
 async def execute_set_time(
-    time: str, app_state = None, source: Optional[str] = None
+    time: str, app_state = None, foundry: FoundryClient = None, source: Optional[str] = None
 ) -> dict:
-    """Set time of day for atmosphere."""
+    """Set time of day: in-memory state, scene darkness, and world time."""
     if not app_state or not hasattr(app_state, 'ambient_manager'):
         return {"type": "set_time", "error": "Ambient manager not available"}
 
     from immersion.ambient import TimeOfDay
     try:
         time_type = TimeOfDay(time.lower())
-        result = app_state.ambient_manager.set_time(time_type)
-        logger.info(f"[Time] Set to {time}")
-        return {"type": "set_time", "result": result}
     except ValueError:
         logger.error(f"[Time] Invalid time type: {time}")
         return {"type": "set_time", "error": f"Unknown time: {time}"}
+    result = app_state.ambient_manager.set_time(time_type)
+    hour, darkness = _TIME_OF_DAY[time_type.value]
+    scene_darkness, world_time, error = None, False, None
+    if foundry is not None:
+        try:
+            res = await foundry.execute_js(
+                "const s=canvas?.scene; return s ? {locked: !!(s.getFlag?.('ai-gm','darknessLocked') ?? s.flags?.['ai-gm']?.darknessLocked), indoor: !!(s.getFlag?.('ai-gm','indoor') ?? s.flags?.['ai-gm']?.indoor)} : null;"
+            )
+            info = res.get("result") if isinstance(res, dict) else None
+            if not (isinstance(info, dict) and (info.get("locked") or info.get("indoor"))):
+                try:
+                    await _write_scene(foundry, {"darkness": darkness})
+                    scene_darkness = darkness
+                except Exception as e:
+                    error = f"Scene lighting did not change: {e}"
+                    logger.warning(f"[Time] {error}")
+            # Going "back" an hour means it already is that time: a jump of most
+            # of a day would end every running effect.
+            target = hour * 3600
+            res2 = await foundry.execute_js(
+                f"try {{ const cur = game.time.worldTime % 86400; let d = {target} - cur; if (d < 0) d += 86400; if (d >= 64800) return false; await game.time.advance(d); return true; }} catch(e) {{ return false; }}"
+            )
+            world_time = bool(res2.get("result")) if isinstance(res2, dict) else False
+        except Exception as e:
+            logger.warning(f"[Time] Scene/world-time update failed: {e}")
+    logger.info(f"[Time] Set to {time} (scene darkness: {scene_darkness}, world time: {world_time})")
+    out = {"type": "set_time", "result": result, "scene_darkness": scene_darkness, "world_time_advanced": world_time}
+    return {**out, "error": error} if error else out
 
 
 async def execute_apply_token_effect(
@@ -1608,6 +1659,31 @@ async def execute_apply_token_effect(
     # Foundry equivalent, so they stay a record and say so rather than implying
     # something appeared.
     rendered, render_error = False, None
+    if effect_type == "aura" and foundry is not None:
+        # Render the aura as a token light (colour/radius from the aura table);
+        # a persistent Sequencer ring would need a known JB2A path per aura.
+        import json as _json
+        _table = getattr(app_state.effects_manager, "AURA_TYPES", {})
+        aura = _table.get(effect_name.strip().lower(), {}) if isinstance(_table, dict) else {}
+        if not isinstance(aura, dict):
+            aura = {}
+        color, radius = aura.get("color", "#ffffff"), aura.get("radius", 15)
+        js = (
+            f"const want={_json.dumps(str(token_id))}; const s=canvas?.scene; if(!s) return {{ok:false,error:'no active scene'}};"
+            "const tok=s.tokens.find(t=>t.id===want)||s.tokens.find(t=>(t.name||'').toLowerCase()===want.toLowerCase());"
+            "if(!tok) return {ok:false,error:'token not found'}; if(tok.hidden) return {ok:false,error:'token is hidden'};"
+            f"await tok.update({{'light.bright':{_json.dumps(radius / 2)},'light.dim':{_json.dumps(radius)},'light.color':{_json.dumps(color)},'light.alpha':0.4}});"
+            "return {ok:true};"
+        )
+        try:
+            res = await foundry.execute_js(js)
+            outcome = res.get("result") if isinstance(res, dict) else None
+            if isinstance(outcome, dict) and outcome.get("ok"):
+                rendered = True
+            else:
+                render_error = (outcome or {}).get("error", "aura render failed") if isinstance(outcome, dict) else "aura render failed"
+        except Exception as e:
+            render_error = f"{type(e).__name__}: {e}"
     if effect_type == "condition" and foundry is not None:
         actor_uuid = await _actor_uuid_for_token(token_id, foundry)
         if not actor_uuid:
@@ -1620,6 +1696,8 @@ async def execute_apply_token_effect(
                 render_error = f"{type(e).__name__}: {e}"
                 logger.warning(f"[Effect] {effect_name} on {token_id} not applied in Foundry: {e}")
 
+    if not rendered and not render_error:
+        render_error = "effect recorded but not rendered (no Foundry connection)"
     logger.info(
         f"[Effect] Applied {effect_name} ({effect_type}) to {token_id} "
         f"(rendered_in_foundry={rendered})"
@@ -1644,16 +1722,19 @@ async def _actor_uuid_for_token(token_id: str, foundry: FoundryClient) -> Option
 
 
 async def execute_update_vision(
-    token_id: str, vision_range: float, has_light: bool = False,
+    token_id: str, vision_range: Optional[float] = None, has_light: bool = False,
     light_radius: Optional[float] = None, app_state = None, foundry: FoundryClient = None, source: Optional[str] = None
 ) -> dict:
     """Update vision and fog of war."""
     if not app_state or not hasattr(app_state, 'vision_manager'):
         return {"type": "update_vision", "error": "Vision manager not available"}
 
-    result = app_state.vision_manager.set_vision_range(token_id, vision_range)
+    light = light_radius if has_light or light_radius == 0 else None
+    if vision_range is None and light is None:
+        return {"type": "update_vision", "error": "Give a vision_range, or has_light with a light_radius"}
+    result = {} if vision_range is None else app_state.vision_manager.set_vision_range(token_id, vision_range)
 
-    if has_light and light_radius:
+    if light:
         result["light"] = app_state.vision_manager.apply_light_source(token_id, light_radius)
 
     # VisionManager is in-memory bookkeeping — nothing in immersion/ reaches
@@ -1668,8 +1749,7 @@ async def execute_update_vision(
         try:
             res = await foundry.execute_js(
                 scripts.set_token_vision(
-                    token_id, vision_range,
-                    light_radius if (has_light and light_radius) else None,
+                    token_id, vision_range, light,
                 )
             )
             outcome = res.get("result") if isinstance(res, dict) else None
@@ -1685,11 +1765,12 @@ async def execute_update_vision(
         logger.warning(f"[Vision] {token_id} not updated in Foundry: {render_error}")
     else:
         logger.info(
-            f"[Vision] {token_id}: vision {vision_range}ft"
-            + (f", light {light_radius}ft" if has_light and light_radius else "")
+            f"[Vision] {token_id}:"
+            + (f" vision {vision_range}ft" if vision_range is not None else "")
+            + (f" light {light}ft" if light is not None else "")
         )
 
-    out = {"type": "update_vision", "result": result, "rendered_in_foundry": rendered}
+    out = {"type": "update_vision", "result": result, "rendered_in_foundry": rendered, "success": rendered}
     if render_error:
         out["error"] = render_error
     return out
@@ -1762,6 +1843,8 @@ async def execute_place_sounds(
             logger.warning(f"[Sounds] Failed to clear existing sounds: {e}")
 
     result = await foundry.canvas_create("sounds", sounds)
+    if isinstance(result, dict) and result.get("error"):
+        return {"type": "place_sounds", "count": 0, "success": False, "error": str(result["error"]), "result": result}
     logger.info(f"[Sounds] Placed {len(sounds)} sound emitters")
     return {"type": "place_sounds", "count": len(sounds), "result": result}
 
@@ -1790,29 +1873,18 @@ async def execute_bring_reinforcements(
 async def execute_place_token(
     actor_name: Optional[str] = None, x: float = 0.0, y: float = 0.0,
     disposition: int = 0, hidden: bool = False,
-    uuid: Optional[str] = None,
+    uuid: Optional[str] = None, count: int = 1,
     foundry: FoundryClient = None, source: Optional[str] = None, app_state=None
 ) -> dict:
     """Place an actor's token on the current scene (by name or uuid)."""
     result = await foundry.place_token(
-        actor_name, x, y, disposition=disposition, hidden=hidden, uuid=uuid
+        actor_name, x, y, disposition=disposition, hidden=hidden, uuid=uuid, count=count
     )
     logger.info(f"[Token] Placed '{actor_name}' at ({x}, {y}) disposition={disposition}")
 
-    # ── Extract and track scene from token placement ──────────────────────
-    # When a token is placed, Foundry returns the sceneId. Track this so
-    # subsequent operations (get_scene_tokens, start_encounter, etc.) know
-    # which scene to operate on.
-    scene_id = result.get("sceneId") if isinstance(result, dict) else None
-    if scene_id and hasattr(foundry, "_track_scene"):
-        try:
-            foundry._track_scene(scene_id)
-            logger.debug(f"[Token] Tracked scene {scene_id} from token placement")
-        except Exception as e:
-            logger.debug(f"[Token] Could not track scene: {e}")
-
     if disposition < 0 and not hidden:
-        _join_fight(app_state, [tid] if (tid := _extract_token_id(result)) else [])
+        ids = result.get("token_ids") if isinstance(result, dict) else None
+        _join_fight(app_state, ids or ([tid] if (tid := _extract_token_id(result)) else []))
 
     return {"type": "place_token", "actor": actor_name, "x": x, "y": y, "result": result}
 
@@ -1834,14 +1906,14 @@ async def execute_configure_scene(
         updates["globalLight"] = global_illumination
     if fog_exploration is not None:
         updates["fogExploration"] = fog_exploration
-    # Always sent, so even a darkness-only call turns core token vision off: the Levels module
-    # handles vision and enabling it black-screens players (system prompt: "Always set
-    # tokenVision: false"). An explicit caller value is honoured for worlds without Levels.
-    updates["tokenVision"] = tokenVision if tokenVision is not None else False
+    if tokenVision is not None:
+        updates["tokenVision"] = tokenVision
     if grid_size is not None:
         updates["grid"] = {"size": grid_size}
 
     result = await foundry.configure_scene(updates, scene_name=scene_name)
+    if isinstance(result, dict) and result.get("error"):
+        return {"type": "configure_scene", "updates": updates, "error": result["error"]}
     logger.info(f"[Scene] Configured: {list(updates.keys())}")
     return {"type": "configure_scene", "updates": updates, "result": result}
 
@@ -1889,7 +1961,7 @@ async def execute_setup_scene(
     # Set background image if provided
     if background_src:
         try:
-            await foundry.configure_scene({"background": {"src": background_src}})
+            await _write_scene(foundry, {"background": {"src": background_src}})
             results["background"] = background_src
             logger.info(f"[Setup] Set background: {background_src}")
         except Exception as e:
@@ -1904,12 +1976,12 @@ async def execute_setup_scene(
         scene_updates["globalLight"] = global_illumination
     if fog_exploration is not None:
         scene_updates["fogExploration"] = fog_exploration
-    # Always sent (see execute_configure_scene): the Levels-module black-screen guard.
-    scene_updates["tokenVision"] = tokenVision if tokenVision is not None else False
+    if tokenVision is not None:
+        scene_updates["tokenVision"] = tokenVision
     if grid_size is not None:
         scene_updates["grid"] = {"size": grid_size}
     try:
-        await foundry.configure_scene(scene_updates)
+        await _write_scene(foundry, scene_updates)
         results["scene_config"] = scene_updates
         logger.info(f"[Setup] Scene config: {scene_updates}")
     except Exception as e:
@@ -1969,7 +2041,7 @@ async def execute_setup_scene(
                 hidden = tok.get("hidden", False)
                 if actor_name:
                     try:
-                        tok_result = await foundry.place_token(actor_name, x, y, disposition=disposition, hidden=hidden)
+                        tok_result = await foundry.place_token(actor_name, x, y, disposition=disposition, hidden=hidden, count=tok.get("count", 1))
                         if isinstance(tok_result, dict) and tok_result.get("error"):
                             logger.warning(f"[Setup] Failed to place token '{actor_name}': {tok_result['error']}")
                         else:
@@ -2074,8 +2146,8 @@ async def execute_generate_map(
         )
         background_src = upload_result.get("path", f"{foundry_path}/{filename}")
     except Exception as e:
-        logger.warning(f"[MapGen] Upload failed, using local path: {e}")
-        background_src = str(output_file)
+        logger.warning(f"[MapGen] Upload failed: {e}")
+        return {"type": "generate_map", "error": f"Map upload failed: {e}"}
 
     # Create the Foundry scene
     scene_data = {
@@ -2090,6 +2162,10 @@ async def execute_generate_map(
         "fogExploration": True,
         "tokenVision": True,
         "darkness": 0.0,
+        # A painted map has no walls or lights to match its picture, so it is lit
+        # evenly; `atmosphere` is what each later turn reads back as its mood.
+        "globalLight": True,
+        "flags": {"ai-gm": {"type": "generated_map", "atmosphere": prompt[:200]}},
     }
     try:
         create_result = await foundry.create_entity("Scene", scene_data)
@@ -2099,6 +2175,7 @@ async def execute_generate_map(
         if switch_to_scene:
             await asyncio.sleep(0.5)  # let Foundry finish creating the scene
             await foundry.set_active_scene(scene_name)
+            await _notify_scene_change(app_state, scene_name)
             await play_soundscape(foundry)
 
         # Narrate the new location so players know where they are
@@ -2172,6 +2249,10 @@ ACTION_HANDLERS = {
     "place_lights": execute_place_lights,
     "place_sounds": execute_place_sounds,
     "place_token": execute_place_token,
+    "play_effect": execute_play_effect,
+    "set_door": execute_set_door,
+    "focus_camera": execute_focus_camera,
+    "show_image": execute_show_image,
     "bring_reinforcements": execute_bring_reinforcements,
     "configure_scene": execute_configure_scene,
     "setup_scene": execute_setup_scene,

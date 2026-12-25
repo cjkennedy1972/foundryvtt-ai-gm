@@ -437,12 +437,19 @@ class TestStartCampaignSuccessPath:
 
     def test_continuing_reuses_the_active_session(self, client, ready):
         """Creating a second session would split one night's events in two."""
-        ready.db.get_active_session = AsyncMock(return_value="abc12345")
+        ready.db.get_active_session_info = AsyncMock(return_value={"session_id": "abc12345", "campaign": "Valenthal"})
 
         resp = self._start(client, {"campaign_name": "Valenthal", "continue_from_last": True})
 
         assert resp.json()["session_id"] == "abc12345"
         ready.db.create_session.assert_not_awaited()
+
+    def test_another_campaigns_session_is_not_continued(self, client, ready):
+        ready.db.get_active_session_info = AsyncMock(return_value={"session_id": "abc12345", "campaign": "Krynn"})
+
+        self._start(client, {"campaign_name": "Valenthal", "continue_from_last": True})
+
+        ready.db.create_session.assert_awaited_once()
 
     def test_continue_with_no_active_session_starts_a_new_one(self, client, ready):
         resp = self._start(client, {"campaign_name": "Valenthal", "continue_from_last": True})

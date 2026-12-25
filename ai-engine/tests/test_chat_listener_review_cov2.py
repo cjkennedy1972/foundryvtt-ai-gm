@@ -501,10 +501,10 @@ def test_turn_context_assembles_blocks_within_budget(monkeypatch):
     ll._build_location_context.assert_awaited_once_with("query\nearlier")
     for part in ("LOC", "CHARS", "MEM", "LORE"):
         assert part in out
-    ll._memory_context.reset_mock()
-    out = run(ll._turn_context(""))                                     # proactive beat: no recall
-    ll._memory_context.assert_not_awaited()
-    assert "MEM" not in out and "LORE" not in out
+    # A beat the GM starts itself still remembers the campaign, and looks up the place.
+    monkeypatch.setattr(cl.map_brief, "read_map", AsyncMock(return_value={"name": "Map 6.4: Temple"}))
+    assert "MEM" in run(ll._turn_context(""))
+    ll._lore_context.assert_awaited_with("Temple")
 
 
 def test_lore_context_formats_hits_and_degrades_quietly():
@@ -569,7 +569,7 @@ def test_npc_context_lists_party_and_tokens_with_registry_personality():
     chars = next(b for b in blocks if b.label == "characters").text
     assert "- Goblin [uuid: Actor.2] (HP: 5/9) [token_id: t1] hostile at (100, 200)" in chars
     assert "- Aria [uuid: Actor.1] (HP: 5/9) — not on this map" in chars
-    assert "  Gruff and suspicious" in chars and "..." in chars
+    assert "  Gruff and suspicious" in chars
     texts = [b.text for b in blocks]
     assert "Scene mood: dusty" in texts
     assert "Weather showing on this map: rain" in texts

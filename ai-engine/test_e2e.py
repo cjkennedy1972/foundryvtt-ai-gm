@@ -187,7 +187,7 @@ def test_state_tracker():
         # Check that async methods exist
         methods_to_check = [
             'load', 'save', 'set_mode', 'set_scene', 'set_campaign',
-            'increment_session', 'update_combat', 'record_event'
+            'set_session_number', 'update_combat', 'record_event'
         ]
 
         for method_name in methods_to_check:

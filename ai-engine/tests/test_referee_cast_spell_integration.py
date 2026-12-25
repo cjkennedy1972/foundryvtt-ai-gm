@@ -35,7 +35,7 @@ class _StreamingLLMStub:
             yield text[i:i + step]
             await asyncio.sleep(0)
 
-    async def generate(self, user_message, game_state_summary="", extra_context=""):
+    async def generate(self, user_message, game_state_summary="", extra_context="", persist_history=True):
         self.generate_calls += 1
         return self._retry_response
 
