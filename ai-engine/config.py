@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     thinking_param: str = "thinking=false"
     # Sent as reasoning_effort with GM turns when set. "none" stops LocalAI models thinking before they answer.
     llm_reasoning_effort: str = ""
+    # Ask for JSON mode (response_format) on GM turns. Off for servers that reject it with an error.
+    llm_json_mode: bool = True
     max_context_tokens: int = Field(default=50000, gt=0)
     comfyui_url: str = "http://127.0.0.1:18188"
     comfyui_timeout: int = 300

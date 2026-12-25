@@ -58,6 +58,28 @@ async def test_reasoning_effort_reaches_every_kind_of_turn_only_when_set(monkeyp
     assert [p.get("reasoning_effort") for p in sent] == [effort or None] * 3
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_json_mode_can_be_left_out_for_servers_that_reject_it(monkeypatch, enabled):
+    sent = []
+
+    def reply(request):
+        sent.append(json.loads(request.content))
+        message = {"content": '{"actions": []}'}
+        if sent[-1].get("stream"):
+            return httpx.Response(200, text="data: " + json.dumps({"choices": [{"delta": message}]}) + "\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    monkeypatch.setattr(settings, "llm_json_mode", enabled)
+    monkeypatch.setattr(settings, "llm_min_call_interval", 0)
+    mgr = LLMManager()
+    mgr._http = httpx.AsyncClient(transport=httpx.MockTransport(reply))
+    await mgr.generate("hi")
+    async for _ in mgr.generate_stream("hi"):
+        pass
+    assert [p.get("response_format") for p in sent] == [{"type": "json_object"} if enabled else None] * 2
+
+
 if __name__ == "__main__":
     test_default_output_cap_is_small()
     test_manager_uses_configured_cap()

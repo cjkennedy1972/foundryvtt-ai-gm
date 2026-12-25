@@ -96,6 +96,7 @@ class LLMManager:
         self._max_tokens = settings.llm_max_output_tokens or 2048
         effort = settings.llm_reasoning_effort
         self._reasoning = {"reasoning_effort": effort} if effort else {}
+        self._json_format = {"response_format": {"type": "json_object"}} if settings.llm_json_mode else {}
         # Total context budget — driven by config so it tracks the model's real
         # window instead of a hardcoded value that could silently overflow it.
         self._max_history_tokens = settings.max_context_tokens or 50000
@@ -499,7 +500,7 @@ class LLMManager:
                         "max_tokens": self._max_tokens,
                         **self._reasoning,
                         "top_p": 0.9,
-                        "response_format": {"type": "json_object"},
+                        **self._json_format,
                     }
                     await self._before_llm_call(attempt_messages)
                     resp = await self._http.post(self._endpoint_url, json=payload, timeout=120)
@@ -655,7 +656,7 @@ class LLMManager:
                 "max_tokens": self._max_tokens,
                 **self._reasoning,
                 "stream": True,
-                "response_format": {"type": "json_object"},
+                **self._json_format,
             }
             async with self._http.stream("POST", self._endpoint_url, json=payload, timeout=300) as resp:
                 resp.raise_for_status()
