@@ -211,3 +211,18 @@ async def test_clearing_stale_scene_data_survives_a_restart():
     assert await tracker.clear_stale_scene_data() is True
 
     assert (await _reloaded(db)).scene_data == {}
+
+
+@pytest.mark.asyncio
+async def test_campaign_switch_preserves_previous_save_without_reusing_it():
+    db, tracker = await _started()
+    await tracker.set_campaign("Old")
+    await tracker.set_scene("Old dungeon")
+    await tracker.set_npc_context("A secret")
+    await tracker.set_campaign("Dragonlance")
+    assert not tracker.state.current_scene and not tracker.state.npc_context
+    await tracker.set_scene("Temple")
+    await tracker.set_campaign("Old")
+    assert tracker.state.current_scene == "Old dungeon"
+    await tracker.set_campaign("Dragonlance")
+    assert (await _reloaded(db)).current_scene == "Temple"

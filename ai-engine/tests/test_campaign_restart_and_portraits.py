@@ -65,7 +65,11 @@ def test_delete_campaign_history_scoped_to_campaign(tmp_path):
         await db.create_session("sess-b", "Campaign B")
         await db.save_conversation("sess-b", "Campaign B", "user", "other campaign")
 
+        await db.save_state("faction_plans:Campaign A", {"a": 1})
+        await db.save_state("faction_plans:Campaign B", {"b": 2})
         deleted = await db.delete_campaign_history("Campaign A")
+        assert not await db.load_state("faction_plans:Campaign A")
+        assert await db.load_state("faction_plans:Campaign B") == {"b": 2}
         assert deleted == 1
 
         assert await db.get_conversation_history("Campaign A") == []

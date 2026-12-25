@@ -81,3 +81,13 @@ def test_a_save_a_monster_forces_is_remembered_for_the_player():
         {"type": "use_save_item", "success": True, "ability": "dex", "dc": 13, "item": "Breath", "deferred_players": ["Aria"]}])
     run(loop._dispatch([{}]))
     assert "dex saving throw (private DC 13)" in next(iter(ll._pending_checks.values()))
+
+
+def test_typed_roll_during_pause_keeps_the_pending_check():
+    ll = make()
+    ll._running = False
+    ll._is_player_message = AsyncMock(return_value=True)
+    ll._pending_checks["user1"] = "perception"
+    run(ll.handle_message({"author": {"id": "user1"}, "content": "18"}))
+    ll._is_player_message.assert_awaited_once()
+    assert ll._pending_checks == {"user1": "perception"}

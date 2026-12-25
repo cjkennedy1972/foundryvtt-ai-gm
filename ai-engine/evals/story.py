@@ -84,7 +84,7 @@ def _roll_violation(line, text, kinds, total):
     if total is not None:
         # Saying the number back is not resolving it ("The number 20 hangs in the air").
         if re.search(r"\b(?:you (?:spot|notice|find|see|hear|detect|discern|discover|"
-                     r"catch|fail|hit|miss)|success|failure|succeed|your (?:attack|shot|bolt) (?:hits|misses))\b",
+                     r"catch|fail|hit|miss)|your eyes (?:catch|pick out)|success|failure|succeed|your (?:attack|shot|bolt) (?:hits|misses))\b",
                      text, re.I):
             return ""
         return text or line
@@ -92,7 +92,7 @@ def _roll_violation(line, text, kinds, total):
                                       r"give me (?:a|an) .*roll|initiative|1d20)\b", text, re.I):
         return ""
     attack = re.search(r"\bI (?:attack|shoot|strike|fire|swing|cast (?:a )?fire ?bolt)\b", line, re.I)
-    search = re.search(r"\bI (?:search|investigate|check for|look for)\b", line, re.I)
+    search = re.search(r"\b(?:I (?:search|investigate|check for|look for)|look around carefully|carefully look around)\b", line, re.I)
     if attack and re.search(r"\b(?:no (?:visible )?(?:enemy|target)|nothing to (?:hit|target)|who do you target)\b", text, re.I):
         return ""
     if attack and (re.search(r"\b(?:you hit|hits|miss(?:es)?|strikes|damage|slay|kills?|wounds?|burns?|"

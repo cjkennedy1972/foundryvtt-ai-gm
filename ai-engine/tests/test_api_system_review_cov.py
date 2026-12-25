@@ -204,3 +204,13 @@ class TestComfyUI:
         assert h.status_code == 503 and h.json()["code"] == "COMFYUI_HEALTH_CHECK_FAILED"
         assert m.status_code == 503 and m.json()["code"] == "COMFYUI_MODELS_FAILED"
         assert "internal" not in h.text + m.text
+
+
+def test_idle_status_uses_the_connected_world_instead_of_saved_session(state):
+    state.db = SimpleNamespace(get_active_session_info=AsyncMock(return_value=None))
+    state.foundry_client = SimpleNamespace(is_connected=True)
+    state.state_tracker = SimpleNamespace(state=SimpleNamespace(campaign="Old"))
+    state.linked_campaign = "Dragonlance"
+    state.connected_world = {"id": "krynn"}
+    status = _client(state).get("/api/status").json()
+    assert (status["campaign"], status["session"], status["world"]["id"]) == ("Dragonlance", 0, "krynn")

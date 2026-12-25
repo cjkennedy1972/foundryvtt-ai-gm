@@ -17,7 +17,7 @@ def restore_mutated_settings():
     model and temperature. A test that drives one of those leaves the value
     behind for every test after it.
     """
-    before = {name: getattr(settings, name) for name in settings.model_fields}
+    before = {name: getattr(settings, name) for name in type(settings).model_fields}
     yield
     for name, value in before.items():
         if getattr(settings, name) is not value:
@@ -43,6 +43,11 @@ BLOCKED_FROM_PLAYER_TURNS = {
     "execute_macro",
     "pause_game",
     "resume_game",
+    "publish_quest",
+    "publish_faction_update",
+    "advance_campaign_time",
+    "publish_clue",
+    "publish_recap",
 }
 
 # Schemas with model-level validators that field-by-field synthesis cannot

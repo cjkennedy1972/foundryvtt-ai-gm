@@ -19,6 +19,7 @@ export class AIGMControlPanel extends HandlebarsApplicationMixin(ApplicationV2) 
       ...Object.fromEntries(SIMPLE_ACTIONS.map((name) => [name, simple(name)])),
       setMode(event, target) { return this.deps.controls.setMode(target.dataset.mode); },
       switchScene(event, target) { return this.deps.controls.switchToScene(target.dataset.scene); },
+      handouts() { return this.deps.handouts(); },
       narrate() { return this.#narrate(); },
     },
   };
@@ -34,7 +35,7 @@ export class AIGMControlPanel extends HandlebarsApplicationMixin(ApplicationV2) 
   }
 
   async _prepareContext() {
-    return buildContext(this.deps.state, { operator: this.deps.isOperator(), t: this.deps.t });
+    return { ...buildContext(this.deps.state, { operator: this.deps.isOperator(), t: this.deps.t }), gm: game.user.isGM };
   }
 
   _onFirstRender() {

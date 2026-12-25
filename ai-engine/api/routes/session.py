@@ -69,6 +69,10 @@ class GMChatRequest(BaseModel):
 async def get_state(state: AppState = Depends(get_app_state)):
 
     """Get full game state."""
+    if state.db and not await state.db.get_active_session_info():
+        from state.models import GameState
+        linked = state.linked_campaign if state.foundry_client and state.foundry_client.is_connected else ""
+        return GameState(campaign=linked, session_number=0).model_dump()
     if state.state_tracker:
         return state.state_tracker.state.model_dump()
     return {}
@@ -157,14 +161,14 @@ async def update_game_state(state_data: StateUpdate, state: AppState = Depends(g
                 status="error", error="State tracker not available", code="STATE_NOT_READY"
             ).model_dump()
         )
+    if state_data.campaign:
+        await state.state_tracker.set_campaign(state_data.campaign)
     if state_data.mode:
         await state.state_tracker.set_mode(GameMode(state_data.mode))
     if state_data.scene:
         await state.state_tracker.set_scene(state_data.scene)
     if state_data.session:
         state.state_tracker.state.session_number = state_data.session
-    if state_data.campaign:
-        await state.state_tracker.set_campaign(state_data.campaign)
     await state.state_tracker.save()
     return {"status": "ok", "state": state.state_tracker.state.model_dump()}
 

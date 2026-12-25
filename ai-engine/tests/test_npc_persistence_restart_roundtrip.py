@@ -31,6 +31,7 @@ def _make_listener(db, npc_registry, **overrides):
     listener.foundry.chat_message = AsyncMock()
     listener.foundry.get_active_modules_info = AsyncMock(return_value={"modules": []})
     listener.foundry.create_entity = AsyncMock(return_value={"uuid": "JournalEntry.abc"})
+    listener.state_tracker.set_campaign = AsyncMock()
     listener.state_tracker.save = AsyncMock()
     listener.sync_active_scene = AsyncMock()
     listener._process_proactive_action = AsyncMock()  # opening narration, irrelevant here

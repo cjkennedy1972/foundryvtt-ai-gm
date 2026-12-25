@@ -14,6 +14,7 @@ def test_builds_hidden_mat_tile_from_grid_coords():
     d = docs[0]
     # grid -> pixels
     assert (d["x"], d["y"], d["width"], d["height"]) == (512, 384, 64, 64)
+    assert d["texture"] == {"anchorX": 0, "anchorY": 0}
     assert d["hidden"] is True
     mat = d["flags"]["monks-active-tiles"]
     assert mat["active"] is True

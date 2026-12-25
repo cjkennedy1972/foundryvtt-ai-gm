@@ -65,6 +65,14 @@ class CinemaDirector:
         if not text or not await self.available():
             return False
         options: Dict[str, Any] = {"side": side if side in ("left", "right") else "left"}
+        if not portrait and speaker and speaker != "GM":
+            # Character sheets can depict a disguised NPC's real identity. Prefer the visible token.
+            visible = await self._js(
+                f"const name={json.dumps(speaker)}.toLowerCase(); "
+                "return game.scenes.active?.tokens.find(t=>!t.hidden && t.name.toLowerCase()===name)"
+                "?.texture?.src ?? null;")
+            if isinstance(visible, str) and not visible.startswith(("/", "icons/")) and ":" not in visible:
+                portrait = visible
         if portrait:
             options["portrait"] = str(portrait)
         if duration_s:

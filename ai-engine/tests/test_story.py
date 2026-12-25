@@ -16,8 +16,10 @@ def narrate(text):
     ("repetition", "Again the water coils around your boots.", "A bell tolls.",
      {"recent": ["The water coils around your boots!"]}),
     ("player_agency", "Grazen decides to flee.", "Grazen hears a bell.", {"players": ["Grazen"]}),
+    ("roll_respect", "Nothing moves.", "Roll Perception.", {"line": "I stop and look around carefully."}),
     ("roll_respect", "Your bolt hits.", "Roll to hit.", {"line": "I fire a fire bolt!"}),
     ("roll_respect", "You find nothing.", "Where do you search?", {"line": "I search the room."}),
+    ("roll_respect", "You rolled 20.", "Your eyes catch a ripple.", {"line": "Perception roll of 20"}),
     ("roll_respect", "Roll Perception.", "You notice a seam.", {"line": "Perception roll of 20"}),
 ])
 def test_story_text(key, bad, good, kwargs):

@@ -59,19 +59,28 @@ async def _select_playwright_world(campaign_name: str, state: AppState) -> str |
     current = result.get("result") or {}
     if not current.get("title") and not current.get("id"):
         return "The playwright session did not report an active Foundry world."
+    state.connected_world = current
+    state.linked_campaign = ""
+    state.foundry_client.linked_campaign = ""
     linked = get_campaign_world(campaign_name) or {}
     want_name = linked.get("world_name") or ""
     want_id = linked.get("world_id") or ""
     if not want_name and not want_id:
         link_world_to_campaign(campaign_name, current.get("title") or "", current.get("id") or "")
         logger.info("Linked Foundry world '%s' to campaign '%s'", current.get("title"), campaign_name)
-        return None
-    if current.get("title") == want_name or (want_id and current.get("id") == want_id):
-        return None
-    return (
-        f"Foundry is serving '{current.get('title')}', but campaign '{campaign_name}' is linked to "
-        f"'{want_name}'. Switch worlds in Foundry and start the campaign again."
-    )
+    elif want_id and current.get("id") != want_id and current.get("title") == want_name:
+        raise ApiError(
+            f"Campaign '{campaign_name}' requires world ID '{want_id}', not '{current.get('id')}'.",
+            "CAMPAIGN_WORLD_MISMATCH", 409,
+        )
+    elif (current.get("id") != want_id if want_id else current.get("title") != want_name):
+        return (
+            f"Foundry is serving '{current.get('title')}', but campaign '{campaign_name}' is linked to "
+            f"'{want_name}'. Switch worlds in Foundry and start the campaign again."
+        )
+    state.linked_campaign = campaign_name
+    state.foundry_client.linked_campaign = campaign_name
+    return None
 
 
 async def _select_campaign_world(campaign_name: str, state: AppState) -> str | None:

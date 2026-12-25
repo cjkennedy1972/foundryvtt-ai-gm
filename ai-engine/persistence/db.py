@@ -612,6 +612,7 @@ class Database:
         Returns the number of sessions removed.
         """
         async with self._write_lock:
+            await self._conn.execute("DELETE FROM game_state WHERE key = ?", ("faction_plans:" + campaign,))
             # canon_proposals is keyed directly by campaign, not session_id —
             # clear it unconditionally so a restart doesn't leave orphaned
             # pending proposals behind even if session_info is already empty.

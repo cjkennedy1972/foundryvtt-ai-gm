@@ -80,6 +80,19 @@ class GameStateTracker:
     async def set_campaign(self, campaign: str):
         """Set campaign with lock protection."""
         async with self._state_lock:
+            if self._state.campaign and self._state.campaign != campaign:
+                previous = self._state
+                await self.db.save_state("campaign_state:" + previous.campaign, previous.model_dump())
+                saved = await self.db.load_state("campaign_state:" + campaign)
+                self._state = (GameState(**saved) if saved and saved.get("campaign") == campaign
+                               else GameState(campaign=campaign))
+                try:
+                    await self._save_current()
+                except Exception:
+                    self._state = previous
+                    raise
+                self._combat_snapshot = None
+                return
             self._state.campaign = campaign
             await self._save_current()
 

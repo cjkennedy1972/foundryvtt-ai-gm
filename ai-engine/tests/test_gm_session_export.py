@@ -55,6 +55,7 @@ def test_end_then_start_session_reactivates_player_input():
     listener = _make_listener()
     listener.db.get_active_session = AsyncMock(side_effect=[None, "s2"])
     listener.db.create_session = AsyncMock()
+    listener.state_tracker.set_campaign = AsyncMock()
     listener.state_tracker.save = AsyncMock()
     listener.sync_active_scene = AsyncMock()
     listener._export_session_recap = AsyncMock()

@@ -303,6 +303,13 @@ class GameLoop:
         if combat_loop:
             combat_loop.on_result = self._remember_check
         self._scene_awareness = scene_awareness
+        from scene.exploration import Exploration
+        exploration = getattr(scene_awareness, "exploration", None)
+        self._exploration = exploration if isinstance(exploration, Exploration) else None
+        if self._exploration:
+            self._exploration.on_beat = self._on_exploration
+            self._exploration._is_playing = self._exploration_active
+            self._exploration.is_gm = self._is_gm_author
         self._reinforcement_mgr = reinforcement_mgr
         self._memory = campaign_memory
         self._compaction: Optional[asyncio.Task] = None
@@ -841,20 +848,29 @@ class GameLoop:
             if isinstance(prologue_interrupt, asyncio.Event) and not prologue_interrupt.is_set():
                 prologue_interrupt.set()
 
+            # Respect the pause flag for normal player messages
+            if not self._running:
+                return
+
             # A result typed instead of rolled ("20", "I got a 14") answers the check that was asked for.
             if not is_roll and _TYPED_ROLL.fullmatch(content.strip()):
                 author = inner.get("author") or inner.get("user") or {}
                 uid = author.get("id") if isinstance(author, dict) else author
                 requested = self._pending_checks.pop(uid, None) or self._pending_checks.pop(speaker, None)
+                if requested and self._exploration and not inner.get("whisper"):
+                    skill = requested.split()[0].lower()
+                    code = {"perception": "prc", "investigation": "inv", "survival": "sur"}.get(skill, skill)
+                    actor = inner.get("speaker")
+                    if code in ("prc", "inv", "sur") and isinstance(actor, dict):
+                        try:
+                            await self._exploration.searched(actor, code, int(re.search(r"\d+", content)[0]))
+                        except Exception:
+                            logger.warning("Could not check the map for the typed roll", exc_info=True)
                 content = f"{content.strip()} (" + (
                     f"requested check: {requested}" if requested
                     else "a die result for what they last tried; say what it reveals and never the number") + ")"
 
             logger.info(f"Chat message from {speaker}: {content[:100]}")
-
-            # Respect the pause flag for normal player messages
-            if not self._running:
-                return
 
             if not is_roll and (content.startswith("/npc ") or content.strip() == "/npc"):
                 await self._handle_npc_chat(speaker, content)
@@ -1421,6 +1437,8 @@ class GameLoop:
                 content, speaker, game_state, extra_context, advance_turn=False
             )
 
+            if self._exploration:
+                self._exploration.acknowledge(results)
             await self._record_exchange(content, _recorded_actions(actions, results))
 
             # Record turn for context reinforcement
@@ -1576,6 +1594,8 @@ class GameLoop:
             actions, results = await self._process_player_input(
                 content, speaker, game_state, extra_context, advance_turn=finishing
             )
+            if self._exploration:
+                self._exploration.acknowledge(results)
             await self._record_exchange(content, _recorded_actions(actions, results))
 
             # Notify admin panel
@@ -1660,7 +1680,9 @@ class GameLoop:
             command = content[4:].strip()
 
         if command.startswith("start session"):
-            campaign_name = command[len("start session"):].strip() or settings.default_campaign or "Adventure"
+            linked = getattr(self.foundry, "linked_campaign", "")
+            campaign_name = (command[len("start session"):].strip() or
+                             (linked if isinstance(linked, str) else "") or settings.default_campaign or "Adventure")
             await self._cmd_start_session(campaign_name)
         elif command.startswith("downtime "):
             await self._cmd_resolve_downtime(command[len("downtime "):].strip())
@@ -1949,6 +1971,7 @@ class GameLoop:
         # (the canon LLM call alone can take up to ~2 minutes).
         await asyncio.gather(
             self._export_session_recap(session_id, campaign_folder, summary_text),
+            self._export_public_session_recap(session_id, campaign_name),
             self._generate_and_store_canon_proposals(session_id, campaign_name, campaign_folder, recap),
             return_exceptions=True,
         )
@@ -2070,6 +2093,57 @@ class GameLoop:
             await self.narrative_sink.narration(
                 f"⚠️ Session ending, but recap export failed: {e}", speaker="GM"
             )
+
+    async def _export_public_session_recap(self, session_id: str, campaign_name: str):
+        """Share a recap built only from public GM narration, never table memory."""
+        if not campaign_name:
+            return
+        try:
+            from campaign.player_chronicle import public_narrations, render_recap
+
+            rows = await self.db.get_conversation_history(campaign_name, session_id, limit=800)
+            public_lines = public_narrations(rows)
+            if not public_lines:
+                logger.info(f"[Session] No public narration for player recap {session_id}")
+                return
+            transcript = "\n".join(public_lines)[-16000:]
+            recap = "\n".join(public_lines[-12:])
+            try:
+                prompt = (
+                    "Summarize these already-public GM narrations as a short player-facing campaign recap. "
+                    "Use only facts explicitly present in the text. Do not invent, infer hidden motives, "
+                    "or add private player actions. Preserve names and unresolved events. Return plain text only.\n"
+                    "<<<PUBLIC_NARRATION>>>\n" + transcript + "\n<<<END_PUBLIC_NARRATION>>>"
+                )
+                drafted = await self.llm.generate_text(prompt)
+                if isinstance(drafted, str) and drafted.strip():
+                    recap = drafted.strip()[:6000]
+            except Exception as exc:
+                logger.info(f"[Session] Player recap summary unavailable, using public narration excerpts: {exc}")
+            date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            title = f"Previously — {date_str}"
+            poster = None
+            try:
+                response = await self.foundry.execute_js("""
+                    const path='ai-gm-cinematic/'+game.world.id+'/'+game.scenes.active?.id+'/recap.jpg';
+                    return (await fetch(path,{method:'HEAD'})).ok ? path : null;
+                """)
+                path = response.get("result") if isinstance(response, dict) else None
+                if isinstance(path, str) and re.fullmatch(r"ai-gm-cinematic/[\w-]+/[\w-]+/recap\.jpg", path):
+                    poster = path
+            except Exception:
+                logger.debug("No recap illustration available", exc_info=True)
+            await self.foundry.create_entity("JournalEntry", {
+                "name": title,
+                "ownership": {"default": 2},
+                "pages": [{"name": title, "type": "text",
+                           "text": {"content": render_recap(title, recap, poster), "format": 1}}],
+                "flags": {"aigm-control-panel": {"type": "public_session_recap", "session_id": session_id,
+                                                   "campaign": campaign_name}},
+            })
+            logger.info(f"[Session] Player-visible public recap exported for {session_id}")
+        except Exception as exc:
+            logger.warning(f"[Session] Public recap export failed for {session_id}: {exc}", exc_info=True)
 
     async def _generate_and_store_canon_proposals(
         self, session_id: str, campaign_name: str, campaign_folder, session_recap: str = "",
@@ -2478,6 +2552,8 @@ class GameLoop:
             logger.debug(f"[Map] Could not list doors: {e}")
             doors = []
         blocks.append(Block(1, "map", map_brief.render_map(map_data, doors)))
+        from foundry.handouts import suggestions
+        blocks.append(Block(3, "handouts", suggestions(map_data, query)))
         blocks.append(Block(2, "rooms", map_brief.render_rooms(map_data, conversation)))
         blocks += await self._get_npc_context(conversation, map_data)
         blocks.append(Block(2, "heroes", map_brief.render_players(map_data)))
@@ -2488,6 +2564,44 @@ class GameLoop:
         lore = await self._lore_context(query or map_brief.scene_topic(map_data))
         if lore:
             blocks.append(Block(3, "lore", lore))
+        if re.search(r"\bnearest (?:enemy|foe|hostile)\b", query, re.I):
+            blocks.append(Block(1, "target", (
+                "Check for a visible hostile before committing the attack. If none is visible, "
+                "ask what the player wants to target. Stop before casting, spending resources or "
+                "describing an attack. Never select a hidden creature."
+            )))
+        if doors and re.search(r"\bopen\b", query, re.I) and re.search(r"\bdoors?\b", query, re.I):
+            blocks.append(Block(1, "door interaction", (
+                "Use the actual door state. Closed does not mean locked or stuck. For an ordinary closed "
+                "door, move into reach, then set_door open with the matching door_id before walking through. "
+                "For double doors use both adjacent leaves. Never invent resistance or bypass a lock."
+            )))
+        if re.search(r"\b(?:perception|investigation|survival)\b", query, re.I) and re.search(
+                r"\b(?:rolled|roll|requested check)\b", query, re.I):
+            blocks.append(Block(1, "search result", (
+                "Resolve this roll now. Lead with a direct result (You notice, You hear, or You fail to discern). Give one "
+                "actionable detail grounded in the scene. Honor known discoveries and sight lines. "
+                "Do not repeat the room description or name a secret that remains hidden."
+            )))
+        # Only the current declaration can trigger a check. History includes past searches.
+        if not re.search(r"\b(?:rolled|roll|result|total|requested check)\b", query, re.I):
+            skill = None
+            if re.search(r"\b(?:look around carefully|carefully look around|scan for danger)\b", query, re.I):
+                skill = "Perception"
+            elif re.search(r"\bI (?:carefully )?(?:search|investigate|check for traps)\b", query, re.I):
+                skill = "Investigation"
+            if skill:
+                blocks.append(Block(1, "active search", (
+                    f"Active search this turn. If the outcome is uncertain, request a {skill} "
+                    "skill_check for the searching character now. Use the adventure DC if given. "
+                    "Give at most one sensory detail, then stop. Reveal no result until the roll."
+                )))
+        from worldclock.plans import describe
+        plans = await describe(self.db, getattr(getattr(self.state_tracker, "state", None), "campaign", ""))
+        if plans:
+            blocks.append(Block(2, "private faction plans", plans))
+        if self._exploration and self._exploration.pending:
+            blocks.append(Block(1, "exploration", self._exploration.take_beats(retain=True)))
         return fit_blocks(blocks, settings.turn_context_max_tokens)
 
     async def _lore_context(self, query: str) -> str:
@@ -2900,6 +3014,18 @@ class GameLoop:
     # so a pacing-check landing right after an idle nudge doesn't double-nudge.
     _MIN_PROACTIVE_GAP = 15.0
 
+    async def _exploration_active(self):
+        return (self._running and not self._degraded_mode_active and
+                self.state_tracker.state.mode != "combat" and await self.db.get_active_session())
+
+    async def _on_exploration(self):
+        # Recheck after taking the lock. A normal turn may already have covered the movement.
+        async with self._turn_lock:
+            if (self._running and self._exploration.pending and not self._degraded_mode_active
+                    and self.state_tracker.state.mode != "combat" and await self.db.get_active_session()):
+                await self._run_proactive_action("exploration")
+                self._last_proactive_beat_at = time.monotonic()
+
     async def _process_proactive_action(self, reason: str = "idle"):
         """Ask the LLM to advance the scene without waiting for a player message."""
         # Self-initiated beats must never overlap a turn that is already running
@@ -2930,6 +3056,7 @@ class GameLoop:
             game_state = self.state_tracker.get_snapshot()
             extra_context = await self._turn_context("")
             prologue_summary = ""
+            play_arrival = False
             if reason == "session_start":
                 prologue_entry = None
                 try:
@@ -2961,10 +3088,16 @@ class GameLoop:
                 try:
                     _sjs = (
                         "const s=canvas?.scene;"
-                        "return s ? {name:s.name,bg:s.background?.src||s.img||''} : null;"
+                        "return s ? {name:s.name,bg:s.background?.src||s.img||'',"
+                        "arrival:!!game.modules.get('aigm-control-panel')?.active && "
+                        "await fetch('ai-gm-cinematic/'+game.world.id+'/'+s.id+'/arrival.mp4',"
+                        "{method:'HEAD'}).then(r=>r.ok).catch(()=>false)} : null;"
                     )
                     _sres = await self.foundry.execute_js(_sjs)
                     _sd = (_sres.get("result") or {}) if isinstance(_sres, dict) else {}
+                    if _sd.get("arrival") and not prologue_entry:
+                        play_arrival = True
+                        extra_context += '\nA scene clip is ready. Set cinematic="arrival" on the opening narrate action.'
                     if _sd.get("name"):
                         _bg = _sd.get("bg", "")
                         if _bg:
@@ -3055,6 +3188,9 @@ class GameLoop:
                     "This map is already prepared: leave its walls, vision and fog alone, and change its light only "
                     "with `set_time` or `set_weather` when the story calls for it. Do NOT generate a new map."
                 )
+            elif reason == "exploration":
+                from scene.exploration import PROMPT
+                prompt = PROMPT
             elif reason == "idle":
                 style_instruction = self._pick_idle_beat_style()
                 prompt = (
@@ -3083,6 +3219,11 @@ class GameLoop:
             )
 
             actions = result.get("actions", [])
+            if play_arrival:
+                for action in actions:
+                    if action.get("type") == "narrate" and not action.get("whisper_to"):
+                        action.setdefault("cinematic", "arrival")
+                        break
             if actions:
                 await self._record_actions(actions)
                 await self._record_exchange(None, actions)
@@ -3090,6 +3231,8 @@ class GameLoop:
             # Stamp copies: the originals were just recorded into the exchange history.
             dispatch_results = await self.dispatcher.execute_batch(stamp_model_origin([dict(a) for a in actions]))
             dispatched = True
+            if self._exploration:
+                self._exploration.acknowledge(dispatch_results)
             if dispatch_results:
                 await self._record_action_resolved_events(dispatch_results, trigger_npcs=False)
                 logger.info(f"[Pacing] Proactive GM ({reason}): {len(actions)} actions executed")
@@ -3250,6 +3393,9 @@ class GameLoop:
             )
             return
 
+        if self.state_tracker:
+            await self.state_tracker.set_campaign(campaign_name)
+            await self._update_player_actors()
         session_id = str(uuid.uuid4())
         await self.db.create_session(session_id, campaign_name)
         # A prior session may have paused the listener after exhausting its

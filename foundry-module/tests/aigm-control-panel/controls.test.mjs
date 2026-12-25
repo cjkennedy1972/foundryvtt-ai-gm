@@ -12,7 +12,7 @@ function setup(clientOverrides = {}, deps = {}) {
   const client = {
     pause: record("pause", res(true)), resume: record("resume", res(true)), narrate: record("narrate", res(true)),
     endSession: record("endSession", res(true)), roll: record("roll", res(true, { data: { roll: { formula: "2d6", total: 9 } } })),
-    isPlayerTurn: async () => res(true, { player_turn: false }), pan: record("pan", res(true)), zoom: record("zoom", res(true)),
+    isPlayerTurn: async () => res(true, { ok: true, data: { player_turn: false } }), pan: record("pan", res(true)), zoom: record("zoom", res(true)),
     ...clientOverrides,
   };
   const state = createState();
@@ -45,9 +45,17 @@ test("a failed pause reports the action and the engine's error and leaves the st
 });
 
 test("the camera refuses to move during a player's turn", async () => {
-  const { controls, log } = setup({ isPlayerTurn: async () => res(true, { player_turn: true }) });
+  const { controls, log } = setup({ isPlayerTurn: async () => res(true, { ok: true, data: { player_turn: true } }) });
   await controls.pan();
   assert.deepEqual(log.warn, ["AIGM.notify.playerTurn"]);
+  assert.equal(log.calls.filter((c) => c[0] === "pan").length, 0);
+});
+
+test("the camera stays still when the engine cannot confirm whose turn it is", async () => {
+  const { controls, log } = setup({ isPlayerTurn: async () => res(false) });
+  await controls.pan();
+  assert.deepEqual(log.warn, []);
+  assert.match(log.error[0], /AIGM\.action\.camera.*boom/);
   assert.equal(log.calls.filter((c) => c[0] === "pan").length, 0);
 });
 

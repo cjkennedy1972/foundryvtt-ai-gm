@@ -157,3 +157,10 @@ async def get_spatial_context_endpoint(scene_name: str = "", state: AppState = D
                 "tokens": []
             }
         )
+
+
+@router.get("/api/scene/handout-ratings")
+async def handout_ratings(world: str):
+    """Only opaque page references and categories. The GM client reads the artwork locally."""
+    from foundry.handouts import catalog
+    return {f"{r['j']}/{r['p']}/{r['i']}": r["group"] for r in catalog(world)}

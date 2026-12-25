@@ -806,7 +806,7 @@ def count_scene_placeables(scene_name: str) -> str:
     )
 
 
-def teardown_by_flag() -> str:
+def teardown_by_flag(campaign: str = "") -> str:
     """Delete every document (actors/journal/tables/playlists/scenes) flagged
     flags['ai-gm'] — one round-trip regardless of how many entities exist.
 
@@ -815,7 +815,12 @@ def teardown_by_flag() -> str:
 
     Returns {label: deletedCount} per collection.
     """
-    return r"""
+    return "const campaign = " + json.dumps(campaign) + ";\n" + r"""
+const chronicle = d => {
+  const f = d.flags?.["aigm-control-panel"];
+  return campaign && f?.campaign === campaign &&
+    (f.chronicleKey || f.questKey || f.type === "public_session_recap");
+};
 const results = {};
 const ours = d => Object.keys(d.flags?.["ai-gm"] ?? {}).some(k => !["weather", "soundscape"].includes(k));
 const collections = [
@@ -826,7 +831,7 @@ const collections = [
   ["scenes",    game.scenes],
 ];
 for (const [label, col] of collections) {
-  const toDelete = col.filter(ours).map(d => d.id);
+  const toDelete = col.filter(d => ours(d) || (label === "journal" && chronicle(d))).map(d => d.id);
   results[label] = toDelete.length;
   if (toDelete.length > 0) {
     await col.documentClass.deleteDocuments(toDelete);

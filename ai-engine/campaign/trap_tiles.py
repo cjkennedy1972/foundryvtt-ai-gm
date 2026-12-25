@@ -63,6 +63,7 @@ def build_trap_tile_docs(
         docs.append({
             "x": gx * grid_px,
             "y": gy * grid_px,
+            "texture": {"anchorX": 0, "anchorY": 0},  # grid coordinates mark the top-left corner
             "width": gw * grid_px,
             "height": gh * grid_px,
             "hidden": True,  # invisible to players; it is a trigger region
