@@ -241,3 +241,34 @@ def test_a_map_that_cannot_be_read_changes_nothing():
 
 def test_remembering_a_visit_does_not_make_a_users_map_ours_to_delete():
     assert ex.map_space.EXPLORED != "ai-gm" and ex.map_space.EXPLORED not in teardown_by_flag()
+
+
+def test_failed_save_stays_pending_and_later_events_survive_acknowledgement():
+    f = Foundry(world([pc(600, 200, passive=10)]))
+    e = explorer(f)
+    run(e.look())
+    f.walk(900, 200)
+    run(e.look())
+    first = e.take_beats(retain=True)
+    assert "environmental_save" in first
+    e.acknowledge([{"type": "environmental_save", "success": False}])
+    assert e.take_beats(retain=True) == first
+    e._beats.append("Another character enters.")
+    e.acknowledge([{"type": "narrate", "success": True},
+                   {"type": "environmental_save", "success": True,
+                    "_audit": {"params": '{"target_token_ids":["g"]}'}}])
+    remaining = e.take_beats()
+    assert "Another character" in remaining and "environmental_save" not in remaining
+
+
+def test_failed_reveals_retry_the_complete_payload():
+    f = Foundry(world([]))
+    e = explorer(f)
+    f.broken = True
+    run(e._save("room", {"dangers.pit": "found"}, [
+        {"kind": "drawing", "ids": ["pit"]}, {"kind": "door", "ids": ["wall"]}]))
+    f.broken = False
+    run(e._save("room", {}, []))
+    assert f.saved[-1]["drawings"] == ["pit"]
+    assert f.saved[-1]["doors"] == ["wall"]
+    assert not e._unsaved

@@ -63,7 +63,9 @@ def public_narrations(rows: list[dict]) -> list[str]:
             action = json.loads(row.get("content") or "")
         except (TypeError, json.JSONDecodeError):
             continue
-        if not isinstance(action, dict) or action.get("type") not in {"narrate", "speak"}:
+        # Speech can acquire a restricted audience after generation via Polyglot.
+        # The raw transcript cannot prove who understood it.
+        if not isinstance(action, dict) or action.get("type") != "narrate":
             continue
         if action.get("whisper_to") or action.get("language"):
             continue

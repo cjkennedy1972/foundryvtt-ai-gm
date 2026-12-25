@@ -35,11 +35,12 @@ PROMPT = (
 _SAVE_JS = """
 const {scene, flags, drawings, doors} = %s;
 const s = game.scenes.get(scene); if (!s) return false;
-await s.update(flags);
+
 const show = drawings.filter(id => s.drawings.has(id)).map(_id => ({_id, hidden: false}));
 if (show.length) await s.updateEmbeddedDocuments('Drawing', show);
 const open = doors.filter(id => s.walls.get(id)?.door === 2).map(_id => ({_id, door: 1}));
 if (open.length) await s.updateEmbeddedDocuments('Wall', open);
+await s.update(flags);
 return true;
 """
 
@@ -56,7 +57,8 @@ class Exploration:
         self.on_beat: Optional[Callable[[], Awaitable[None]]] = None
         self._is_playing = is_playing
         self.is_gm = lambda message: False
-        self._beats: deque = deque(maxlen=12)
+        self._beats: deque = deque()
+        self._presented = ()
         self._at: Dict[Tuple[str, str], Tuple[map_space.Point, float]] = {}     # (scene, token) -> centre, elevation
         self._room: Dict[Tuple[str, str], str] = {}     # the last room each was in; a corridor does not change it
         self._unsaved: Dict[str, Dict[str, Any]] = {}   # scene -> what Foundry refused to store, tried again next time
@@ -252,12 +254,14 @@ class Exploration:
     def _recall(self, scene: str, data: Dict) -> None:
         """Add what could not be saved earlier to what the map remembers."""
         explored = data["explored"] = dict(data.get("explored") or {})
-        for path, value in self._unsaved.get(scene, {}).items():
+        for path, value in self._unsaved.get(scene, {}).get("flags", {}).items():
             kind, name = path.split(".", 1)
             explored[kind] = {**(explored.get(kind) or {}), name: value}
 
     async def _save(self, scene: str, flags: Dict[str, Any], met: List[Dict]) -> None:
-        flags = {**self._unsaved.pop(scene, {}), **flags}
+        prior = self._unsaved.get(scene, {})
+        flags = {**prior.get("flags", {}), **flags}
+        met = prior.get("met", []) + met
         if not flags:
             return
         payload = {
@@ -271,7 +275,9 @@ class Exploration:
                 raise RuntimeError(f"Foundry answered {res!r}")
         except Exception as e:
             logger.warning(f"[Explore] Could not store what the party found, will try again: {e}")
-            self._unsaved[scene] = flags
+            self._unsaved[scene] = {"flags": flags, "met": met}
+        else:
+            self._unsaved.pop(scene, None)
 
     async def _change_ambience(self, scene: str, party: List[Dict]) -> None:
         """Play the room most of the party is in, when its name says what it sounds like."""
@@ -286,10 +292,41 @@ class Exploration:
     def pending(self) -> bool:
         return bool(self._beats)
 
-    def take_beats(self) -> str:
+    def acknowledge(self, results):
+        """Only retire presented events whose narration or trap save landed."""
+        spoken = False
+        saves = []
+        for result in results or []:
+            if not result.get("success"):
+                continue
+            if result.get("type") == "narrate":
+                spoken = True
+            if result.get("type") == "environmental_save":
+                try:
+                    params = json.loads(result["_audit"]["params"])
+                    saves.append(set(params["target_token_ids"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        for beat in self._presented:
+            if "environmental_save" in beat:
+                targets = set(re.findall(r"\[token_id: ([^\]]+)\]", beat))
+                match = next((s for s in saves if targets and targets <= s), None)
+                if match is None:
+                    continue
+                saves.remove(match)
+            elif not spoken:
+                continue
+            self._beats.remove(beat)
+        self._presented = ()
+
+    def take_beats(self, *, retain=False) -> str:
         """What happened since the GM last spoke, for one turn's context. Taken once."""
         beats = list(self._beats)
-        self._beats.clear()
+        if retain:
+            self._presented = tuple(beats)
+        else:
+            self._presented = ()
+            self._beats.clear()
         if not beats:
             return ""
         return ("## JUST HAPPENED ON THE MAP — GM EYES ONLY\n"

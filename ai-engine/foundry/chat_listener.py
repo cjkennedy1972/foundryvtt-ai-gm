@@ -1437,6 +1437,8 @@ class GameLoop:
                 content, speaker, game_state, extra_context, advance_turn=False
             )
 
+            if self._exploration:
+                self._exploration.acknowledge(results)
             await self._record_exchange(content, _recorded_actions(actions, results))
 
             # Record turn for context reinforcement
@@ -1592,6 +1594,8 @@ class GameLoop:
             actions, results = await self._process_player_input(
                 content, speaker, game_state, extra_context, advance_turn=finishing
             )
+            if self._exploration:
+                self._exploration.acknowledge(results)
             await self._record_exchange(content, _recorded_actions(actions, results))
 
             # Notify admin panel
@@ -2597,7 +2601,7 @@ class GameLoop:
         if plans:
             blocks.append(Block(2, "private faction plans", plans))
         if self._exploration and self._exploration.pending:
-            blocks.append(Block(1, "exploration", self._exploration.take_beats()))
+            blocks.append(Block(1, "exploration", self._exploration.take_beats(retain=True)))
         return fit_blocks(blocks, settings.turn_context_max_tokens)
 
     async def _lore_context(self, query: str) -> str:
@@ -3227,6 +3231,8 @@ class GameLoop:
             # Stamp copies: the originals were just recorded into the exchange history.
             dispatch_results = await self.dispatcher.execute_batch(stamp_model_origin([dict(a) for a in actions]))
             dispatched = True
+            if self._exploration:
+                self._exploration.acknowledge(dispatch_results)
             if dispatch_results:
                 await self._record_action_resolved_events(dispatch_results, trigger_npcs=False)
                 logger.info(f"[Pacing] Proactive GM ({reason}): {len(actions)} actions executed")

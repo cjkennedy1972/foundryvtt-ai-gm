@@ -1144,7 +1144,7 @@ class DeploymentMixin:
         from foundry import scripts
 
         try:
-            js_result = await foundry_client.execute_js(scripts.teardown_by_flag())
+            js_result = await foundry_client.execute_js(scripts.teardown_by_flag(campaign_name))
             # execute-js-result wraps the JS return value in {"result": ...}
             counts = js_result.get("result") if isinstance(js_result, dict) else None
             if not isinstance(counts, dict):

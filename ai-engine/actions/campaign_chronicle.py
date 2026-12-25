@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from campaign.player_chronicle import clean, render_quest_board, render_recap, slug
+from campaign.player_chronicle import clean, render_recap, slug
 from immersion.languages import tongue
 
 
@@ -89,7 +90,7 @@ async def _campaign_name(app_state) -> str:
         return ""
     try:
         info = await db.get_active_session_info()
-        return clean((info or {}).get("campaign"), 180)
+        return (info or {}).get("campaign") or ""
     except Exception:
         return ""
 
@@ -104,36 +105,41 @@ async def _run(foundry, js: str, action: str) -> dict:
     return {"type": action, "success": True, **{k: v for k, v in out.items() if k != "ok"}}
 
 
-async def publish_quest(title: str, summary: str = "", objective: str = "", deadline: str = "",
-                        deadline_world_time: Optional[int] = None, stakes: str = "", status: str = "active",
-                        quest_giver: str = "", location: str = "", difficulty: str = "medium",
-                        xp_reward: int = 0, time_limit_days: int = 0, foundry=None, app_state=None, **_):
+def _key(name: str) -> str:
+    return slug(name) + "-" + hashlib.sha256(name.encode()).hexdigest()
+
+
+async def publish_quest(title: str, foundry=None, app_state=None, **fields):
     campaign = await _campaign_name(app_state)
     if not campaign:
         return {"type": "publish_quest", "success": False, "error": "No active campaign"}
-    row = {"id": slug(title), "title": clean(title, 120), "summary": clean(summary),
-           "objective": clean(objective), "deadline": clean(deadline, 120), "stakes": clean(stakes),
-           "deadlineWorldTime": deadline_world_time, "status": status,
-           "questGiver": clean(quest_giver, 120), "location": clean(location, 180),
-           "difficulty": difficulty, "xpReward": xp_reward, "timeLimitDays": time_limit_days}
+    quest = PublishQuestAction(title=title, **fields)
+    aliases = {"deadline_world_time": "deadlineWorldTime", "quest_giver": "questGiver",
+               "xp_reward": "xpReward", "time_limit_days": "timeLimitDays"}
+    defaults = {aliases.get(k, k): v for k, v in quest.model_dump(exclude={"source"}).items()}
+    defaults["id"] = _key(title)
+    patch = {aliases.get(k, k): defaults[aliases.get(k, k)] for k in quest.model_fields_set - {"source"}}
     js = f"""
-const key={_quoted('campaign-quest-log-'+slug(campaign))};
-let entry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.chronicleKey===key);
-if(!entry) entry=await JournalEntry.create({{name:{_quoted('Campaign Quest Log — '+campaign)},ownership:{{default:2}},flags:{{'aigm-control-panel':{{chronicleKey:key,quests:[]}}}},pages:[{{name:'Quests',type:'text',text:{{content:'<h1>Campaign Quests</h1><p>No active quests yet.</p>'}}}}]}});
-const row={_quoted(row)};
-let quests=entry.flags?.['aigm-control-panel']?.quests||[]; const i=quests.findIndex(q=>q.id===row.id);
-if(i<0) quests.push(row); else quests[i]={{...quests[i],...row}};
+const key={_quoted('campaign-quest-log-'+_key(campaign))};
+let entry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.campaign==={_quoted(campaign)} && j.flags['aigm-control-panel'].chronicleKey===key);
+if(!entry) entry=await JournalEntry.create({{name:{_quoted('Campaign Quest Log — '+campaign)},ownership:{{default:2}},flags:{{'aigm-control-panel':{{chronicleKey:key,campaign:{_quoted(campaign)},quests:[]}}}},pages:[{{name:'Quests',type:'text',text:{{content:'<h1>Campaign Quests</h1><p>No active quests yet.</p>'}}}}]}});
+const defaults={_quoted(defaults)}, patch={_quoted(patch)};
+const quests=[...(entry.flags?.['aigm-control-panel']?.quests||[])];
+const i=quests.findIndex(q=>q.id===defaults.id);
+const row=i<0 ? defaults : {{...quests[i],...patch}};
+if(i<0) quests.push(row); else quests[i]=row;
 await entry.update({{'flags.aigm-control-panel.quests':quests}});
 const page=entry.pages.contents.find(p=>p.name==='Quests')||entry.pages.contents[0];
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
-const content='<h1>Campaign Quests</h1>'+quests.map(q=>'<h2>'+esc(q.title)+'</h2><p><strong>'+esc(q.status.replace('_',' ').replace(/\\b\\w/g,c=>c.toUpperCase()))+'</strong></p>'+[['What you know',q.summary],['Objective',q.objective],['Deadline',q.deadline],['What is at stake',q.stakes]].filter(x=>x[1]).map(x=>'<p><strong>'+x[0]+':</strong> '+esc(x[1])+'</p>').join('')).join('');
+const renderQuest=q=>'<h2>'+esc(q.title)+'</h2><p><strong>'+esc(q.status.replace('_',' ').replace(/\\b\\w/g,c=>c.toUpperCase()))+'</strong></p>'+[['What you know',q.summary],['Objective',q.objective],['Deadline',q.deadline],['What is at stake',q.stakes]].filter(x=>x[1]).map(x=>'<p><strong>'+x[0]+':</strong> '+esc(x[1])+'</p>').join('');
+const content='<h1>Campaign Quests</h1>'+quests.map(renderQuest).join('');
 await page.update({{text:{{content}}}});
-const questKey={_quoted('campaign-quest-'+slug(campaign)+'-'+slug(title))};
-let questEntry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.questKey===questKey);
-if(!questEntry) questEntry=await JournalEntry.create({{name:'Quest — '+row.title,ownership:{{default:2}},flags:{{'aigm-control-panel':{{questKey,campaign:{_quoted(campaign)}}}}},pages:[{{name:row.title,type:'text',text:{{content:{_quoted(render_quest_board([row]))}}}}}]}});
+const questKey={_quoted('campaign-quest-'+_key(campaign)+'-'+_key(title))};
+let questEntry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.campaign==={_quoted(campaign)} && j.flags['aigm-control-panel'].questKey===questKey);
+if(!questEntry) questEntry=await JournalEntry.create({{name:'Quest — '+row.title,ownership:{{default:2}},flags:{{'aigm-control-panel':{{questKey,campaign:{_quoted(campaign)}}}}},pages:[{{name:row.title,type:'text',text:{{content:renderQuest(row)}}}}]}});
 else {{
   await questEntry.update({{name:'Quest — '+row.title,'flags.aigm-control-panel.campaign':{_quoted(campaign)}}});
-  const qp=questEntry.pages.contents[0]; if(qp) await qp.update({{name:row.title,text:{{content:{_quoted(render_quest_board([row]))}}}}});
+  const qp=questEntry.pages.contents[0]; if(qp) await qp.update({{name:row.title,text:{{content:renderQuest(row)}}}});
 }}
 if(game.modules.get('progress-tracker')?.active) await questEntry.update({{'flags.progress-tracker':{{enabled:true,status:row.status,objectives:row.objective?[row.objective]:[],completed:row.status==='completed'?1:0}}}});
 if(game.modules.get('rpgx-quest-log')?.active) await questEntry.update({{'flags.rpgx-quest-log':{{questGiver:row.questGiver,location:row.location,difficulty:row.difficulty,xpReward:row.xpReward,timeLimitDays:row.timeLimitDays,calendarDueDate:{{}}}}}});
@@ -156,9 +162,9 @@ async def publish_faction_update(faction: str, update: str, standing: str = "",
     key = "faction-public-" if visible_to_players else "faction-gm-"
     entry_name = f"Faction Chronicle — {name}"
     js = f"""
-const key={_quoted(key+slug(campaign)+'-'+slug(name))}; const title={_quoted(entry_name+' — '+campaign)};
-let entry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.chronicleKey===key);
-if(!entry) entry=await JournalEntry.create({{name:title,ownership:{{default:{2 if visible_to_players else 0}}},flags:{{'aigm-control-panel':{{chronicleKey:key,updates:[]}}}},pages:[{{name:'Developments',type:'text',text:{{content:''}}}}]}});
+const key={_quoted(key+_key(campaign)+'-'+_key(name))}; const title={_quoted(entry_name+' — '+campaign)};
+let entry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.campaign==={_quoted(campaign)} && j.flags['aigm-control-panel'].chronicleKey===key);
+if(!entry) entry=await JournalEntry.create({{name:title,ownership:{{default:{2 if visible_to_players else 0}}},flags:{{'aigm-control-panel':{{chronicleKey:key,campaign:{_quoted(campaign)},updates:[]}}}},pages:[{{name:'Developments',type:'text',text:{{content:''}}}}]}});
 let updates=entry.flags?.['aigm-control-panel']?.updates||[]; updates.push({{text:{_quoted(body)},standing:{_quoted(clean(standing,100))},at:game.time.worldTime}});
 updates=updates.slice(-40);
 await entry.update({{'flags.aigm-control-panel.updates':updates}});
@@ -217,9 +223,12 @@ async def advance_campaign_time(days: int, reason: str, foundry=None, app_state=
 if (!game.time?.advance) return {{ok:false,error:'Foundry world clock is unavailable'}};
 try {{
   await game.time.advance({seconds});
-  const key={_quoted('campaign-quest-log-'+slug(campaign))};
-  const entry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.chronicleKey===key);
-  const quests=entry?.flags?.['aigm-control-panel']?.quests||[]; const newlyAtRisk=[];
+}} catch(e) {{ return {{ok:false,error:'world clock failed: '+(e?.message||e)}}; }}
+const advanced={{ok:true,days:{days},world_time:game.time.worldTime,reason:{_quoted(clean(reason,500))}}};
+try {{
+  const key={_quoted('campaign-quest-log-'+_key(campaign))};
+  const entry=game.journal.find(j=>j.flags?.['aigm-control-panel']?.campaign==={_quoted(campaign)} && j.flags['aigm-control-panel'].chronicleKey===key);
+  const quests=(entry?.flags?.['aigm-control-panel']?.quests||[]).map(q=>({{...q}})); const newlyAtRisk=[];
   for(const q of quests) if(q.status==='active'&&Number.isFinite(q.deadlineWorldTime)&&game.time.worldTime>=q.deadlineWorldTime) {{ q.status='at_risk'; newlyAtRisk.push(q.title); }}
   if(entry&&newlyAtRisk.length) {{
     await entry.update({{'flags.aigm-control-panel.quests':quests}});
@@ -228,9 +237,8 @@ try {{
     const content='<h1>Campaign Quests</h1>'+quests.map(q=>'<h2>'+esc(q.title)+'</h2><p><strong>'+esc(q.status.replace('_',' ').replace(/\\b\\w/g,c=>c.toUpperCase()))+'</strong></p>'+[['What you know',q.summary],['Objective',q.objective],['Deadline',q.deadline],['What is at stake',q.stakes]].filter(x=>x[1]).map(x=>'<p><strong>'+x[0]+':</strong> '+esc(x[1])+'</p>').join('')).join('');
     await p.update({{text:{{content}}}});
   }}
-  return {{ok:true,days:{days},world_time:game.time.worldTime,newly_at_risk:newlyAtRisk,reason:{_quoted(clean(reason,500))}}};
-}}
-catch(e) {{ return {{ok:false,error:'world clock failed: '+(e?.message||e)}}; }}
+  return {{...advanced,newly_at_risk:newlyAtRisk}};
+}} catch(e) {{ return {{...advanced,quest_refresh_warning:String(e?.message||e)}}; }}
 """
     result = await _run(foundry, js, "advance_campaign_time")
     if result.get("success") and days and app_state:

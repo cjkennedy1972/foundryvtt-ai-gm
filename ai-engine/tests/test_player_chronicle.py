@@ -64,6 +64,7 @@ def test_public_recap_source_excludes_private_and_language_tagged_speech():
         {"role": "assistant", "content": '{"type":"narrate","text":"The gate opens."}'},
         {"role": "assistant", "content": '{"type":"speak","text":"Private","whisper_to":"u1"}'},
         {"role": "assistant", "content": '{"type":"speak","text":"Elvish","language":"elvish"}'},
+        {"role": "assistant", "content": '{"type":"speak","text":"Auto-selected Elvish"}'},
         {"role": "user", "content": "Private player message"},
     ]
     assert public_narrations(rows) == ["The gate opens."]
@@ -129,3 +130,54 @@ def test_illustrated_recap_is_persistent_and_player_visible():
     assert result["success"]
     assert "ownership:{default:2}" in foundry.calls[0]
     assert "art/recap.png" in foundry.calls[0]
+
+
+def test_quest_patch_clock_failure_and_campaign_cleanup():
+    import json
+    import shutil
+    import subprocess
+    from foundry.scripts import teardown_by_flag
+
+    if not shutil.which("node"):
+        pytest.skip("Node required to run Foundry scripts")
+    assert chronicle._key("Dragon Keep") != chronicle._key("Dragon-Keep")
+    f = Foundry({"ok": True})
+    state = SimpleNamespace(db=ActiveDatabase())
+    run(publish_quest("Rescue", objective="Find them", xp_reward=20, deadline_world_time=12,
+                      foundry=f, app_state=state))
+    run(publish_quest("Rescue", status="completed", foundry=f, app_state=state))
+    run(publish_quest("Rescue", summary="Done", foundry=f, app_state=state))
+    run(chronicle.advance_campaign_time(1, "Travel", foundry=f, app_state=state))
+    script = """
+    const journal=[],game={journal,modules:new Map(),time:{worldTime:0,advance(n){this.worldTime+=n}}};
+    const JournalEntry={create: async d=>{
+      d.id=journal.length+1;
+      d.pages={contents:d.pages};
+      d.pages.contents[0].update=async function(p){Object.assign(this,p)};
+      d.update=async p=>{if(p['flags.aigm-control-panel.quests'])d.flags['aigm-control-panel'].quests=p['flags.aigm-control-panel.quests']};
+      journal.push(d);return d;
+    }};
+    const run=src=>new (Object.getPrototypeOf(async()=>{}).constructor)(src)();
+    (async()=>{
+      const [create,complete,edit,advance,cleanup]=SCRIPTS;
+      await run(create);await run(complete);await run(edit);
+      const row=journal[0].flags['aigm-control-panel'].quests[0];
+      const saved={...row},page=journal[1].pages.contents[0].text.content;
+      row.status='active';
+      journal[0].update=async()=>{throw Error('journal failure')};
+      const result=await run(advance);
+      journal.push({id:3,flags:{'aigm-control-panel':{campaign:'Another',questKey:'foreign'}}});
+      journal.push({id:4,flags:{'aigm-control-panel':{campaign:'Krynn',type:'public_session_recap'}}});
+      let deleted;
+      journal.documentClass={deleteDocuments:async ids=>deleted=ids};
+      game.actors=game.tables=game.playlists=game.scenes=[];
+      await run(cleanup);
+      console.log(JSON.stringify({saved,page,result,deleted}));
+    })();
+    """.replace("SCRIPTS", json.dumps([*f.calls, teardown_by_flag("Krynn")]))
+    data = json.loads(subprocess.check_output(["node", "-e", script], text=True))
+    assert data["saved"]["xpReward"] == 20 and data["saved"]["deadlineWorldTime"] == 12
+    assert "Find them" in data["page"] and "Completed" in data["page"]
+    assert data["result"]["ok"] and data["result"]["world_time"] == 86400
+    assert data["result"]["quest_refresh_warning"] == "journal failure"
+    assert data["deleted"] == [1, 2, 4]
