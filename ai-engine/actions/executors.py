@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from foundry.client import FoundryClient
+from foundry.map_brief import distance, on_map, read_map
 from config import settings
 from immersion.arrivals import arrive
 from immersion.cinema import CinemaDirector, reading_time
@@ -587,13 +588,24 @@ async def execute_start_encounter(
 ) -> dict:
     """Begin combat and optionally auto-roll initiative for turn order.
 
-    token_ids is optional — when omitted, all tokens on the active scene are used.
+    token_ids is optional — when omitted, the party, everyone in view and the
+    hidden foes near the party are used. A published map also carries spare
+    tokens parked beside it, hidden bystanders, and the foes of other rooms.
     """
     if not token_ids:
         # Fall back to all tokens currently on the scene
         try:
             scene_tokens = await foundry.get_scene_tokens()
-            token_ids = [t["id"] for t in scene_tokens if t.get("id")]
+            map_data = await read_map(foundry)
+            party = map_data.get("party") or []
+            party_ids = {p.get("id") for p in party}
+            reach = 12 * ((map_data.get("grid") or {}).get("size") or 100)
+
+            def ambusher(t):
+                return (t.get("disposition") or 0) < 0 and any(distance(t, p) <= reach for p in party)
+
+            token_ids = [t["id"] for t in scene_tokens if t.get("id") and on_map(map_data, t) and (
+                not t.get("hidden") or t["id"] in party_ids or ambusher(t))]
             if not token_ids:
                 logger.error(f"[Combat] WARNING: No tokens found on active scene. Scene has {len(scene_tokens)} entries, but none have IDs.")
                 for t in scene_tokens:
@@ -1602,9 +1614,11 @@ async def execute_set_time(
             if not (isinstance(info, dict) and (info.get("locked") or info.get("indoor"))):
                 await foundry.configure_scene({"darkness": darkness})
                 scene_darkness = darkness
+            # Going "back" an hour means it already is that time: a jump of most
+            # of a day would end every running effect.
             target = hour * 3600
             res2 = await foundry.execute_js(
-                f"try {{ const cur = game.time.worldTime % 86400; let d = {target} - cur; if (d < 0) d += 86400; await game.time.advance(d); return true; }} catch(e) {{ return false; }}"
+                f"try {{ const cur = game.time.worldTime % 86400; let d = {target} - cur; if (d < 0) d += 86400; if (d >= 64800) return false; await game.time.advance(d); return true; }} catch(e) {{ return false; }}"
             )
             world_time = bool(res2.get("result")) if isinstance(res2, dict) else False
         except Exception as e:
@@ -1857,18 +1871,6 @@ async def execute_place_token(
         actor_name, x, y, disposition=disposition, hidden=hidden, uuid=uuid, count=count
     )
     logger.info(f"[Token] Placed '{actor_name}' at ({x}, {y}) disposition={disposition}")
-
-    # ── Extract and track scene from token placement ──────────────────────
-    # When a token is placed, Foundry returns the sceneId. Track this so
-    # subsequent operations (get_scene_tokens, start_encounter, etc.) know
-    # which scene to operate on.
-    scene_id = result.get("sceneId") if isinstance(result, dict) else None
-    if scene_id and hasattr(foundry, "_track_scene"):
-        try:
-            foundry._track_scene(scene_id)
-            logger.debug(f"[Token] Tracked scene {scene_id} from token placement")
-        except Exception as e:
-            logger.debug(f"[Token] Could not track scene: {e}")
 
     if disposition < 0 and not hidden:
         _join_fight(app_state, [tid] if (tid := _extract_token_id(result)) else [])
@@ -2147,42 +2149,20 @@ async def execute_generate_map(
         "fogExploration": True,
         "tokenVision": True,
         "darkness": 0.0,
-        "flags": {"ai-gm": {"type": "generated_map", "mood": prompt[:120]}},
+        # A painted map has no walls or lights to match its picture, so it is lit
+        # evenly; `atmosphere` is what each later turn reads back as its mood.
+        "globalLight": True,
+        "flags": {"ai-gm": {"type": "generated_map", "atmosphere": prompt[:200]}},
     }
     try:
         create_result = await foundry.create_entity("Scene", scene_data)
         scene_id = create_result.get("data", {}).get("_id") or create_result.get("id")
         logger.info(f"[MapGen] Scene '{scene_name}' created (id={scene_id})")
 
-        dressed = {}
         if switch_to_scene:
             await asyncio.sleep(0.5)  # let Foundry finish creating the scene
             await foundry.set_active_scene(scene_name)
             await _notify_scene_change(app_state, scene_name)
-            # Dress the bare image: procedural walls/doors/lights + mood config,
-            # reusing the campaign generator's layout and canvas conversion.
-            try:
-                from campaign.layout_generator import generate_and_validate
-                from campaign.orchestrator_deploy import DeploymentMixin
-                gw, gh = (width * scale) // (MAP_GRID_PX * scale), (height * scale) // (MAP_GRID_PX * scale)
-                setup = generate_and_validate("dungeon", gw, gh)
-                canvas = DeploymentMixin()._scene_setup_to_canvas(setup, grid_size=MAP_GRID_PX * scale)
-                if canvas["walls"]:
-                    await foundry.canvas_create("walls", canvas["walls"])
-                    dressed["walls"] = len(canvas["walls"])
-                # Lights from room centres of a fresh layout (setup carries none).
-                from campaign.layout_generator import generate_layout
-                layout = generate_layout("dungeon", gw, gh)
-                lights = [{"x": (r.x + r.w // 2) * MAP_GRID_PX * scale, "y": (r.y + r.h // 2) * MAP_GRID_PX * scale,
-                           "config": {"bright": 20, "dim": 40, "color": "#ff6600", "alpha": 0.5}} for r in layout.rooms]
-                if lights:
-                    await foundry.canvas_create("lights", lights)
-                    dressed["lights"] = len(lights)
-                if canvas["scene_config"]:
-                    await foundry.configure_scene(canvas["scene_config"])
-            except Exception as e:
-                logger.warning(f"[MapGen] Scene dressing failed: {e}")
-                dressed["error"] = str(e)
             await play_soundscape(foundry)
 
         # Narrate the new location so players know where they are
@@ -2198,8 +2178,6 @@ async def execute_generate_map(
             "background": background_src,
             "dimensions": {"width": width * scale, "height": height * scale},
             "success": True,
-            "dressed": dressed,
-            "blocking": True,  # ComfyUI render is awaited; no simple non-blocking path returns a scene id
         }
     except Exception as e:
         logger.error(f"[MapGen] Scene creation failed: {e}", exc_info=True)

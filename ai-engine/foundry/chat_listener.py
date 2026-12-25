@@ -42,6 +42,7 @@ from state.tracker import GameStateTracker
 from persistence.db import Database
 from config import settings
 from foundry import map_brief
+from foundry.stage import list_doors
 from foundry.turn_context import Block, _same_actor, characters_in_play, fit_blocks, maps_in_reach
 from utils.tasks import spawn
 from tts import playback
@@ -2300,7 +2301,12 @@ class GameLoop:
         conversation = "\n".join([query] + recent)
         map_data = await map_brief.read_map(self.foundry)
         blocks = await self._build_location_context(conversation)
-        blocks.append(Block(1, "map", map_brief.render_map(map_data)))
+        try:
+            doors = await list_doors(self.foundry)
+        except Exception as e:
+            logger.debug(f"[Map] Could not list doors: {e}")
+            doors = []
+        blocks.append(Block(1, "map", map_brief.render_map(map_data, doors)))
         blocks.append(Block(2, "rooms", map_brief.render_rooms(map_data, conversation)))
         blocks += await self._get_npc_context(conversation, map_data)
         blocks.append(Block(2, "heroes", map_brief.render_players(map_data)))

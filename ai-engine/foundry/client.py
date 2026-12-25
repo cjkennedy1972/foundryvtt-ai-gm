@@ -1546,8 +1546,11 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             "const _rect=canvas.dimensions.sceneRect,_gs=s.grid?.size||100;"
             "let _sx=" + repr(float(x)) + ",_sy=" + repr(float(y)) + ";"
             "try{const tl=canvas.grid.getTopLeftPoint({x:_sx,y:_sy});_sx=tl.x;_sy=tl.y;}catch(e){_sx=Math.floor(_sx/_gs)*_gs;_sy=Math.floor(_sy/_gs)*_gs;}"
-            "_sx=Math.min(Math.max(_sx,_rect.x),_rect.x+_rect.width-(tok.width||1)*_gs);"
-            "_sy=Math.min(Math.max(_sy,_rect.y),_rect.y+_rect.height-(tok.height||1)*_gs);"
+            # In whole squares: the picture rarely starts on a grid line, and
+            # clamping to its edge left the token between two squares.
+            "const _fit=(v,o,len,n)=>Math.min(Math.max(v,Math.round(o/_gs)*_gs),(Math.round((o+len)/_gs)-n)*_gs);"
+            "_sx=_fit(_sx,_rect.x,_rect.width,tok.width||1);"
+            "_sy=_fit(_sy,_rect.y,_rect.height,tok.height||1);"
             "const upd={x:_sx,y:_sy};"
             # Levels module requires a valid 'level' reference on token update —
             # without it, tok.update() throws "level must exist" and the move
@@ -1595,12 +1598,14 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
 
     @staticmethod
     def _snap_clamp(x: float, y: float, geo: dict, w: int = 1, h: int = 1) -> tuple:
+        # The grid counts from the canvas corner, not the picture's.
         gs = geo.get("grid") or 100
         rect = geo["rect"]
-        sx = rect["x"] + int((x - rect["x"]) // gs) * gs
-        sy = rect["y"] + int((y - rect["y"]) // gs) * gs
-        sx = min(max(sx, rect["x"]), rect["x"] + rect["width"] - w * gs)
-        sy = min(max(sy, rect["y"]), rect["y"] + rect["height"] - h * gs)
+
+        def fit(v, start, length, n):
+            return min(max(v // gs, round(start / gs)), round((start + length) / gs) - n) * gs
+
+        sx, sy = fit(x, rect["x"], rect["width"], w), fit(y, rect["y"], rect["height"], h)
         return sx, sy
 
     async def place_token(
@@ -1650,48 +1655,17 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         geo = await self._scene_geometry()
         level_id = geo.get("level")
         x, y = self._snap_clamp(x, y, geo)
-        # Existing tokens for this actor (with hidden, which get_scene_tokens drops).
-        existing: list = []
-        occupied: list = []
         try:
-            res = await self.execute_js(
-                "const s=canvas?.scene; if(!s) return [];"
-                "return s.tokens.contents.map(t=>({id:t.id,actorId:t.actorId,hidden:!!t.hidden,x:t.x,y:t.y,width:t.width,height:t.height}));"
-            )
-            raw = res.get("result") if isinstance(res, dict) else None
-            if isinstance(raw, list):
-                occupied = raw
-                existing = [t for t in raw if t.get("actorId") == actor_short]
+            occupied = await self.get_scene_tokens()
         except Exception as e:
             logger.debug(f"place_token token scan failed (creating anyway): {e}")
-        try:
-            seen_ids = {t.get("id") for t in occupied}
-            for t in await self.get_scene_tokens():
-                if t.get("id") in seen_ids:
-                    continue
-                entry = {"id": t.get("id"), "actorId": str(t.get("actorUuid", "")).split(".")[-1],
-                         "hidden": False, "x": t.get("x", 0), "y": t.get("y", 0), "width": 1, "height": 1}
-                occupied.append(entry)
-                if entry["actorId"] == actor_short and entry["id"]:
-                    existing.append(entry)
-        except Exception:
-            pass
-        if existing and wanted == 1:
-            tid = existing[0].get("id")
-            move_result = await self.move_token(tid, x, y)
-            if not (move_result.get("ok") or move_result.get("success")):
-                err = move_result.get("error", "unknown error")
-                return {"error": f"Failed to move '{actor_name}' token: {err}", "token_id": tid, "actor": actor_name}
-            revealed = False
-            if existing[0].get("hidden") and not hidden:
-                try:
-                    await self.execute_js(
-                        f"const t=canvas.scene.tokens.get({json.dumps(tid)}); if(t) await t.update({{hidden:false}}); return true;"
-                    )
-                    revealed = True
-                except Exception as e:
-                    logger.warning(f"place_token: reveal failed for {tid}: {e}")
-            return {"moved": True, "revealed": revealed, "token_id": tid, "actor": actor_name}
+            occupied = []
+        existing = [t for t in occupied if t.get("id")
+                    and str(t.get("actorUuid", "")).split(".")[-1] == actor_short]
+        # Those already waiting unseen come out first; asking for one creature
+        # that is in view moves it rather than making a second.
+        waiting = [t for t in existing if t.get("hidden")]
+        reuse = waiting[:wanted] if waiting and not hidden else existing[:1] if wanted == 1 else []
 
         # Pull the prototype token's texture so the token shows the actor's image
         proto_img = actor.get("img") or "icons/svg/mystery-man.svg"
@@ -1705,8 +1679,8 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         # Free adjacent squares (ring search), inside the map rect.
         gs = geo.get("grid") or 100
         rect = geo["rect"]
-        taken = {(t.get("x"), t.get("y")) for t in occupied}
-        need = wanted - len(existing)
+        taken = {(t.get("x"), t.get("y")) for t in occupied if t not in reuse}
+        need = wanted
         spots: list = []
         for r in range(0, 12):
             for dx in range(-r, r + 1):
@@ -1722,8 +1696,25 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
                     spots.append((cx, cy))
             if len(spots) >= need:
                 break
-        if existing and not spots:
-            return {"moved": True, "token_id": existing[0].get("id"), "actor": actor_name, "token_ids": [t.get("id") for t in existing]}
+        moved, revealed = [], False
+        for token, (cx, cy) in zip(reuse, spots):
+            tid = token["id"]
+            move_result = await self.move_token(tid, cx, cy)
+            if not (move_result.get("ok") or move_result.get("success")):
+                err = move_result.get("error", "unknown error")
+                return {"error": f"Failed to move '{actor_name}' token: {err}", "token_id": tid, "actor": actor_name}
+            if token.get("hidden") and not hidden:
+                shown = await self.execute_js(
+                    f"const t=(canvas?.scene??game.scenes.active)?.tokens.get({json.dumps(tid)});"
+                    "if(!t)return false;await t.update({hidden:false});return true;"
+                )
+                if not (isinstance(shown, dict) and shown.get("result")):
+                    return {"error": f"Moved '{actor_name}' but could not reveal it", "token_id": tid, "actor": actor_name}
+                revealed = True
+            moved.append(tid)
+        spots = spots[len(moved):]
+        if moved and not spots:
+            return {"moved": True, "revealed": revealed, "token_id": moved[0], "token_ids": moved, "actor": actor_name}
         batch = []
         for cx, cy in spots:
             td = {
@@ -1749,9 +1740,8 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             data = created.get("data") or created.get("documents") or []
             if isinstance(data, list):
                 ids = [d.get("_id") or d.get("id") for d in data if isinstance(d, dict)]
-        return {"actor": actor_name, "token_ids": [t.get("id") for t in existing] + ids,
-                "token_id": ids[0] if ids else (existing[0].get("id") if existing else None),
-                "count": len(existing) + len(batch), "result": created}
+        return {"actor": actor_name, "token_ids": moved + ids, "token_id": (moved + ids or [None])[0],
+                "count": len(moved) + len(batch), "result": created}
 
     async def get_actor_dispositions(self, names: list) -> dict:
         """Return {actorName: prototypeToken.disposition} for the given names.

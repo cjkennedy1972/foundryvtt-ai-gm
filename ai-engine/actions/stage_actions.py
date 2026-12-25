@@ -74,7 +74,7 @@ else {{
   if (!chosen) {{
     let near = hits.slice(0,5);
     if (!near.length) {{
-      try {{ const all = DB.getPathsUnder('jb2a'); if (Array.isArray(all)) near = all.filter(p=>score(p)>0).sort((a,b)=>score(b)-score(a)).slice(0,5); }} catch(e) {{}}
+      try {{ const all = DB.getPathsUnder('jb2a'); if (Array.isArray(all)) near = all.filter(p=>score(p)>0).sort((a,b)=>score(b)-score(a)).slice(0,5).map(p=>'jb2a.'+p); }} catch(e) {{}}
     }}
     return {{ok:false, error:`no Sequencer effect matches '${{effect}}'`, suggestions: near}};
   }}

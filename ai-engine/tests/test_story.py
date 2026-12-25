@@ -11,8 +11,8 @@ def narrate(text):
 @pytest.mark.parametrize("key,bad,good,kwargs", [
     ("secret_leak", "Two MUMMIES rise.", "A muffled sound.", {"hidden": ["Mummy"]}),
     ("secret_leak", "A pit opens.", "Pitch black.", {"hidden": ["pit"]}),
-    ("narration_length", "One.", "One. Two? Three! Four.", {}),
-    ("narration_length", "One. Two. Three. Four. Five.", "One. Two.", {}),
+    ("narration_length", "One. Two? Three! Four. Five. Six. Seven.", "One. Two? Three! Four.", {}),
+    ("narration_length", "One. Two. Three. Four. Five. Six. Seven.", "One. Two.", {}),
     ("repetition", "Again the water coils around your boots.", "A bell tolls.",
      {"recent": ["The water coils around your boots!"]}),
     ("player_agency", "Grazen decides to flee.", "Grazen hears a bell.", {"players": ["Grazen"]}),

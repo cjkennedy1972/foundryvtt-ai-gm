@@ -688,15 +688,12 @@ def test_a_failed_clear_does_not_stop_the_placement_and_a_clear_happens_first(fn
     assert order == [("clear", layer), ("create", kind)] and out["count"] == 1
 
 
-def test_place_token_tracks_the_scene_the_relay_reports_and_ignores_tracking_errors():
+def test_place_token_passes_its_arguments_through():
     f = F()
-    f.place_token.return_value = {"sceneId": "S1"}
+    f.place_token.return_value = {"token_id": "t1"}
     out = run(ex.execute_place_token("Goblin", 100, 200, disposition=-1, hidden=True, foundry=f))
     f.place_token.assert_awaited_once_with("Goblin", 100, 200, disposition=-1, hidden=True, uuid=None, count=1)
-    f._track_scene.assert_called_once_with("S1")
     assert out["actor"] == "Goblin"
-    f._track_scene.side_effect = RuntimeError("x")
-    run(ex.execute_place_token("Goblin", foundry=f))      # must not raise
 
 
 def test_configure_scene_maps_arguments_to_foundry_fields_and_always_pins_token_vision():

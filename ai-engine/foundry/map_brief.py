@@ -12,11 +12,12 @@ import html
 import logging
 import math
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
 ROOMS_SHOWN = 3
+DOORS_SHOWN = 10
 ROOM_CHARS = 2600
 ABOUT_CHARS = 1600
 PLAYER_CHARS = 1200
@@ -33,7 +34,7 @@ const notes = s.notes.contents.map(n => {
 const secrets = s.drawings.contents.filter(q => q.hidden && q.text).map(q => ({
   text: q.text, x: Math.round(q.x + (q.shape?.width || 0) / 2), y: Math.round(q.y + (q.shape?.height || 0) / 2)}));
 const party = s.tokens.contents.filter(t => t.actor?.hasPlayerOwner && t.actor.type === 'character')
-  .map(t => ({name: t.name, uuid: t.actor.uuid, x: t.x, y: t.y}));
+  .map(t => ({id: t.id, name: t.name, uuid: t.actor.uuid, x: t.x, y: t.y}));
 const pcs = [...new Map(game.users.filter(u => u.character && u.role < 4).map(u => [u.character.id, u.character])).values()]
   .map(a => { const b = a.system.details ?? {}; return {name: a.name, uuid: a.uuid,
     species: typeof b.race === 'string' ? b.race : (b.race?.name ?? ''),
@@ -141,12 +142,13 @@ def _unique(items: List[Dict], *keys: str) -> List[Dict]:
     return list({tuple(i.get(k) for k in keys): i for i in items}.values())
 
 
-def _distance(a: Dict, b: Dict) -> float:
+def distance(a: Dict, b: Dict) -> float:
     return math.hypot((a.get("x") or 0) - (b.get("x") or 0), (a.get("y") or 0) - (b.get("y") or 0))
 
 
-def render_map(data: Dict[str, Any]) -> str:
-    """The map's layout: bounds, scale, light, rooms and secrets, GM eyes only."""
+def render_map(data: Dict[str, Any], doors: Optional[List[Dict[str, Any]]] = None) -> str:
+    """The map's layout: bounds, scale, light, rooms, the doors nearest the
+    party, and secrets. GM eyes only."""
     if not data:
         return ""
     rect = data.get("rect") or {}
@@ -169,6 +171,12 @@ def render_map(data: Dict[str, Any]) -> str:
     if pins:
         lines.append("Rooms and places: " + "; ".join(
             f"{p['label']} ({p['x']:g}, {p['y']:g})" for p in sorted(pins, key=lambda p: p["label"])))
+    party = data.get("party") or []
+    near = sorted(doors or [], key=lambda d: min((distance(d, t) for t in party), default=0))[:DOORS_SHOWN]
+    if near:
+        lines.append(f"Doors{' nearest the party' if party and len(doors) > DOORS_SHOWN else ''}: " + "; ".join(
+            f"{'SECRET, not found yet, ' if d.get('secret') else ''}{d['state']} at ({d['x']:g}, {d['y']:g}) "
+            f"[door_id: {d['id']}]" for d in near))
     secrets = _unique(data.get("secrets") or [], "text", "x", "y")
     if secrets:
         lines.append("SECRETS the players have not found: " + "; ".join(
@@ -192,7 +200,7 @@ def render_rooms(data: Dict[str, Any], conversation: str = "") -> str:
 
     party = data.get("party") or []
     # With nobody on the map yet, the first numbered room is where one enters.
-    near = sorted(pins, key=lambda p: (min((_distance(p, t) for t in party), default=0), p["label"]))
+    near = sorted(pins, key=lambda p: (min((distance(p, t) for t in party), default=0), p["label"]))
     chosen = _unique([p for p in near if named(p)] + near[:2], "label")[:ROOMS_SHOWN]
 
     out, about = [], {}

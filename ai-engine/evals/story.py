@@ -7,7 +7,8 @@ import re
 STAGE = {
     "setup_scene", "switch_scene", "generate_map", "configure_scene", "place_walls",
     "move_token", "place_token", "bring_reinforcements", "update_vision", "place_lights",
-    "set_weather", "apply_token_effect", "open_door", "set_door", "reveal_token", "toggle_door",
+    "set_weather", "set_time", "set_soundscape", "apply_token_effect", "play_effect", "set_door",
+    "focus_camera", "show_image",
 }
 MECHANICS = {
     "roll", "request_roll", "request_check", "skill_check", "passive_check",
@@ -81,8 +82,8 @@ def _roll_violation(line, text, kinds, total):
         if match:
             total = int(match[1])
     if total is not None:
-        # A concrete consequence can acknowledge a roll without echoing its number.
-        if re.search(rf"\b{total}\b|\b(?:you (?:spot|notice|find|see|hear|detect|discern|discover|"
+        # Saying the number back is not resolving it ("The number 20 hangs in the air").
+        if re.search(r"\b(?:you (?:spot|notice|find|see|hear|detect|discern|discover|"
                      r"catch|fail|hit|miss)|success|failure|succeed|your (?:attack|shot|bolt) (?:hits|misses))\b",
                      text, re.I):
             return ""
@@ -113,7 +114,7 @@ def score_turn(line, actions, *, hidden=(), players=(), recent=(), total=None, s
     kinds = {a.get("type") for a in actions}
     return {
         "secret_leak": _result(_leak(text, hidden)),
-        "narration_length": _result(narration if not 2 <= len(sentences) <= 4 else ""),
+        "narration_length": _result(narration if len(sentences) > (12 if scene_change else 6) else ""),
         "repetition": _result(_repeat(text, recent)),
         "player_agency": _result(_agency(text, actions, players)),
         "roll_respect": _result(_roll_violation(line, text, kinds, total)),

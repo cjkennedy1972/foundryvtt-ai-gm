@@ -114,3 +114,10 @@ def test_an_imported_map_finds_its_campaign_scenes():
     near, _ = maps_in_reach("Map 6.4: Temple of Paladine", ["Palace", "Map 6.4: Temple of Paladine"] + [f"m{i}" for i in range(20)],
                             loader.campaign_scenes, "")
     assert near == ["Palace"]
+
+
+def test_the_layout_lists_the_doors_nearest_the_party_and_marks_secret_ones():
+    doors = [{"id": f"d{i}", "x": 1800 + i * 100, "y": 2700, "state": "closed", "secret": i == 1} for i in range(15)]
+    text = mb.render_map(DATA, doors)
+    assert "[door_id: d0]" in text and "[door_id: d14]" not in text
+    assert "SECRET, not found yet, closed at (1900, 2700) [door_id: d1]" in text

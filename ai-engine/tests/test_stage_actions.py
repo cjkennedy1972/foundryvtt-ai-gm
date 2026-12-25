@@ -127,15 +127,16 @@ def test_show_image_shares_popout():
 def _place_client(actors, js_tokens):
     c = FoundryClient()
     c.get_actors = AsyncMock(return_value=actors)
-    c.get_scene_tokens = AsyncMock(return_value=[])
+    c.get_scene_tokens = AsyncMock(return_value=[
+        {**t, "actorUuid": f"Actor.{t['actorId']}"} for t in js_tokens])
     c.move_token = AsyncMock(return_value={"ok": True})
     created = []
 
     async def execute_js(code, _timeout=None):
         if "sceneRect" in code:
             return {"result": {"grid": 100, "rect": {"x": 0, "y": 0, "width": 1000, "height": 1000}, "level": None}}
-        if "tokens.contents" in code:
-            return {"result": js_tokens}
+        if "hidden:false" in code:
+            return {"result": True}
         return {"result": None}
 
     async def canvas_create(doc_type, data):
@@ -174,10 +175,20 @@ def test_place_token_reveals_hidden_existing_token():
     assert c._created == []
 
 
+def test_place_token_count_reveals_waiting_creatures_before_making_more():
+    waiting = [{"id": f"T{i}", "actorId": "g1", "hidden": True, "x": 0, "y": 0, "width": 1, "height": 1}
+               for i in range(2)]
+    c = _place_client([{"name": "Goblin", "uuid": "Actor.g1", "has_player_owner": False}], waiting)
+    out = run(c.place_token("Goblin", 500, 500, count=3))
+    assert out["token_ids"][:2] == ["T0", "T1"] and out["count"] == 3
+    created = c._created[0] if isinstance(c._created[0], list) else [c._created[0]]
+    assert len(created) == 1
+
+
 def test_snap_clamp_inside_map_rect():
     geo = {"grid": 100, "rect": {"x": 25, "y": 16, "width": 1000, "height": 800}}
-    assert FoundryClient._snap_clamp(99999, -5, geo) == (925, 16)
-    assert FoundryClient._snap_clamp(130, 130, geo) == (125, 116)
+    assert FoundryClient._snap_clamp(99999, -5, geo) == (900, 0)
+    assert FoundryClient._snap_clamp(130, 130, geo) == (100, 100)
 
 
 def test_move_token_js_snaps_and_clamps():
@@ -217,3 +228,24 @@ def test_set_time_darkness_locked_scene_keeps_darkness():
     out = run(ex.execute_set_time("night", app_state=app, foundry=f))
     assert out["scene_darkness"] is None
     f.configure_scene.assert_not_called()
+
+
+def test_set_time_never_jumps_most_of_a_day():
+    app = SimpleNamespace(ambient_manager=MagicMock())
+    f = F(None)
+    f.execute_js = AsyncMock(side_effect=[{"result": {}}, {"result": False}])
+    out = run(ex.execute_set_time("night", app_state=app, foundry=f))
+    assert "d >= 64800" in f.execute_js.await_args.args[0] and out["world_time_advanced"] is False
+
+
+def test_start_encounter_without_ids_takes_only_those_in_the_fight():
+    def tok(i, x, **kw):
+        return {"id": i, "x": x, "y": 500, "width": 1, "height": 1, "disposition": -1, "hidden": True, **kw}
+    f = F({"grid": {"size": 100}, "rect": {"x": 0, "y": 0, "width": 5000, "height": 1000},
+           "party": [{"id": "pc", "x": 500, "y": 500}]})
+    f.get_scene_tokens = AsyncMock(return_value=[
+        tok("pc", 500, disposition=1), tok("near", 900), tok("other_room", 4000), tok("parked", 6000, hidden=False),
+        tok("bystander", 600, disposition=0), tok("seen", 3000, hidden=False)])
+    f.start_encounter = AsyncMock(return_value={})
+    out = run(ex.execute_start_encounter(foundry=f))
+    assert out["token_ids"] == ["pc", "near", "seen"]
