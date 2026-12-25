@@ -37,6 +37,8 @@ def test_live_cli_uses_real_context_without_dispatch(monkeypatch, tmp_path):
         text = call.kwargs["extra_context"]
         assert all(word in text for word in ["Flooded Temple", "two hidden pits", "Grazen", "Aria", "Jamir"])
     contexts = [call.kwargs["extra_context"] for call in model.generate.await_args_list]
+    assert "Controlled by players: Grazen, Aria" in contexts[1]
+    assert "Never roll for them" in contexts[6]
     assert "Perception skill_check" in contexts[1]
     assert "door_id: west" in contexts[3] and "door_id: east" in contexts[3]
     assert "Investigation skill_check" in contexts[4]
