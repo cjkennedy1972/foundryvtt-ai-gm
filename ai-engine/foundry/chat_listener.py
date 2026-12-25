@@ -285,10 +285,7 @@ class GameLoop:
         self._running = False
         self._last_turn_token: Optional[str] = None
         self._running_lock = asyncio.Lock()  # Protects _running state for pause/resume
-        self._ai_controlled_speakers: set = {
-            settings.ai_name,
-            self.foundry._ai_name if foundry and foundry._ai_name else settings.ai_name
-        }
+        self.reset_ai_speakers()
         # Recently sent message texts — used to suppress echoes of our own output.
         # Uses a timestamped list (not deque) for TTL-based expiry of old echoes.
         self._sent_messages_with_timestamp: list = []
@@ -305,8 +302,6 @@ class GameLoop:
         # GM pacing state
         self._idle_timer_task: Optional[asyncio.Task] = None
         self._player_message_count: int = 0
-        self._seen_rolls = collections.deque(maxlen=256)
-        self._pending_checks: dict[str, str] = {}
         # Consecutive idle nudges fired with no player response since — backs
         # off the idle timeout on each one (30s, 48s, 77s, ... capped) so a
         # genuine lull gets a fast first nudge without turning into nagging if
@@ -614,8 +609,8 @@ class GameLoop:
         campaign silently muting a player in the next one who happened to
         share a name. Called when a campaign is (re)loaded.
         """
-        self._pending_checks.clear()
-        self._seen_rolls.clear()
+        self._pending_checks: dict[str, str] = {}
+        self._seen_rolls = collections.deque(maxlen=256)
         self._ai_controlled_speakers = {
             settings.ai_name,
             self.foundry._ai_name if self.foundry and self.foundry._ai_name else settings.ai_name,
