@@ -107,3 +107,12 @@ async def test_only_requested_player_consumes_the_latest_pending_check(listener)
     assert "drawer" not in damage and "Roll Insight DC 11" in bo
     assert all(x in aria for x in ("investigation", "DC 13", "the drawer", "natural 20"))
     assert "Arcana" not in aria and "DC" not in later
+
+
+@pytest.mark.asyncio
+async def test_skill_and_ability_flags_are_readable_and_ignore_unused_dice(listener):
+    await listener.handle_message(message(
+        flags={"dnd5e": {"roll": {"type": "skill", "skillId": "prc", "abilityId": "wis"}}},
+        rolls=[{"formula": "1d20+2", "total": 3, "isFumble": True}]))
+    line = listener._run_turn.await_args.args[0].lower()
+    assert "perception" in line and "wisdom" in line and "natural 1" in line

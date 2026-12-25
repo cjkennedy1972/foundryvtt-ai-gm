@@ -30,6 +30,7 @@ from npc.chat import NPCChat, parse_npc_chat
 from llm.router import ModelRouter
 from orchestrator.director import Candidate, SceneDirector
 from worldclock.agent import WorldClockAgent
+from foundry.client import FoundryClient
 from foundry.narrative import FoundryNarrativeSink, NarrativeSink
 from campaign.prologue import describe_prologue, load_prologue_entry, present_prologue
 from campaign import obsidian_sync
@@ -693,6 +694,8 @@ class GameLoop:
         flags = message.get("flags") or {}
         dnd = flags.get("dnd5e") or {}
         info = dnd.get("roll") or {}
+        if isinstance(info, str):
+            info = {"type": info}
         flavor = _plain_text(message.get("flavor"))
         if (flags.get("core", {}).get("initiativeRoll") or dnd.get("initiativeRoll")
                 or re.search(r"\binitiative\b", flavor, re.I)):
@@ -703,7 +706,11 @@ class GameLoop:
                 return value.get("name") or value.get("type") or value.get("id")
             return value
 
-        details = [label(info.get(k) or dnd.get(k)) for k in ("item", "activity", "skill", "ability")]
+        details = [label(info.get(k) or dnd.get(k)) for k in ("item", "activity")]
+        for key, codes in (("skill", FoundryClient._SKILL_ABBR), ("ability", FoundryClient._ABILITY_ABBR)):
+            code = label(info.get(key) or info.get(key + "Id") or dnd.get(key) or dnd.get(key + "Id"))
+            if code:
+                details.append(next((name for name, abbr in codes.items() if abbr == code), code))
         lines = []
         for index, roll in enumerate(message.get("rolls") or []):
             total = roll.get("total")
