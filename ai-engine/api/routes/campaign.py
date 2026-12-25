@@ -1018,12 +1018,12 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
                 logger.debug(f"[WorldMatch] Could not link world to campaign: {_le}")
 
         # Get active session
-        active_session = await state.db.get_active_session()
+        active = await state.db.get_active_session_info()
 
-        if request.continue_from_last and active_session:
+        if request.continue_from_last and active and active["campaign"] == request.campaign_name:
             # Continue from last session
-            logger.info(f"Continuing session: {active_session}")
-            session_id = active_session
+            session_id = active["session_id"]
+            logger.info(f"Continuing session: {session_id}")
         else:
             # Create new session
             session_id = str(uuid.uuid4())[:8]

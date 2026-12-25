@@ -248,5 +248,9 @@ def test_start_encounter_without_ids_takes_only_those_in_the_fight():
         tok("bystander", 600, disposition=0), tok("seen", 3000, hidden=False)])
     f.start_encounter = AsyncMock(return_value={})
     out = run(ex.execute_start_encounter(foundry=f))
-    assert out["token_ids"] == ["pc", "near", "seen"]
+    assert out["token_ids"] == ["pc", "seen"]
+    f.get_scene_tokens.return_value = [tok("pc", 500, disposition=1), tok("near", 900)]
+    out = run(ex.execute_start_encounter(foundry=f))
+    assert out["retry"] is True and "token_ids" in out["error"]
+    run(ex.execute_start_encounter(token_ids=["pc", "near"], foundry=f))
     assert "hidden:false" in f.execute_js.await_args.args[0]        # whoever joins the fight steps out of hiding

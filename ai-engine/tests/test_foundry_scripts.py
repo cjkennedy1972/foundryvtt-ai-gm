@@ -42,14 +42,6 @@ def test_set_combat_turn_coerces_non_int_input():
     assert "turn: 1" in js
 
 
-def test_end_combat_uses_delete_not_end_combat_method():
-    js = scripts.end_combat()
-    # combat.endCombat() opens a confirmation dialog that hangs headless
-    # sessions (live-verified) — must use .delete() instead.
-    assert "combat.delete()" in js
-    assert "endCombat" not in js
-
-
 def test_resolve_item_attack_embeds_actor_item_and_target():
     js = scripts.resolve_item_attack("Actor.abc123", "Rusty Cutlass", "tok456")
     assert '"Actor.abc123"' in js

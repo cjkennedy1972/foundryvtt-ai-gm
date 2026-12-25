@@ -304,7 +304,7 @@ class TestStartCampaign:
 
     def test_continue_reuses_the_active_session(self, client, state, world_ok, no_broadcast):
         state.foundry_client.execute_js.return_value = {"result": {}}
-        state.db.get_active_session.return_value = "live1"
+        state.db.get_active_session_info.return_value = {"session_id": "live1", "campaign": "C"}
         with patch("campaign.obsidian_sync.get_campaign_world", return_value=None):
             r = self._post(client, continue_from_last=True)
         assert r.json()["session_id"] == "live1"
@@ -318,7 +318,7 @@ class TestStartCampaign:
 
     def test_unexpected_failure_is_type_only(self, client, state, world_ok):
         state.foundry_client.execute_js.return_value = {"result": {}}
-        state.db.get_active_session.side_effect = RuntimeError("/secret")
+        state.db.get_active_session_info.side_effect = RuntimeError("/secret")
         with patch("campaign.obsidian_sync.get_campaign_world", return_value=None):
             r = self._post(client)
         assert r.json()["status"] == "error" and r.json()["error"] == "RuntimeError" and "secret" not in r.text

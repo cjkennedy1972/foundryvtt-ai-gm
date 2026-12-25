@@ -256,7 +256,9 @@ class FoundryClient:
         """Register a push-event handler for a channel."""
         if channel not in self._handlers:
             self._handlers[channel] = []
-        self._handlers[channel].append(handler)
+        # Starting a session again registers the same handlers; twice would play every message twice.
+        if handler not in self._handlers[channel]:
+            self._handlers[channel].append(handler)
 
     async def wait_for_hook(self, hook_name: str, timeout: float = 10.0) -> bool:
         """Wait for a specific Foundry hook to fire, replacing sleep-based waits.
@@ -915,8 +917,9 @@ class FoundryClient:
             params["name"] = name
         return await self._send("start-encounter", **params)
 
-    async def end_encounter(self) -> dict:
-        return await self._send("end-encounter")
+    async def end_encounter(self, encounter_id: str = None) -> dict:
+        """End the given encounter, or the current one when none is named."""
+        return await self._send("end-encounter", **({"encounterId": encounter_id} if encounter_id else {}))
 
     async def use_spell_slot(self, actor_uuid: str, spell_level) -> dict:
         """Consume one spell slot. Returns {ok, used, remaining}.
@@ -1562,6 +1565,7 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             # the committed position (the live x/y animates), so compare that —
             # otherwise the GM narrates a move that never happened.
             "const ox=tok._source.x,oy=tok._source.y;"
+            "if(ox===_sx&&oy===_sy)return{ok:true,id:tok.id,name:tok.name,x:ox,y:oy,fromX:ox,fromY:oy};"
             "await tok.update(upd);"
             "const moved=tok._source.x!==ox||tok._source.y!==oy;"
             "return moved?{ok:true,id:tok.id,name:tok.name,x:tok._source.x,y:tok._source.y,fromX:ox,fromY:oy}"

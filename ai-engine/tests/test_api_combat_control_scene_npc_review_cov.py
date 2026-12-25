@@ -67,6 +67,7 @@ class TestCombatStart:
         state.combat_loop = AsyncMock()
         toks = [{"id": "a"}, {"id": "b"}]
         state.foundry_client.get_scene_tokens.return_value = toks
+        state.foundry_client.execute_js.return_value = {}
         r = self._c(state).post("/api/combat/start")
         assert r.json() == {"status": "started", "tokens": 2}
         state.combat_loop.start_combat_loop.assert_awaited_once_with(toks)

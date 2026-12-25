@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from foundry.client import FoundryClient
-from foundry.map_brief import fighters, read_map
+from foundry.map_brief import fighters, on_map, read_map
 from config import settings
 from immersion.arrivals import arrive
 from immersion.cinema import CinemaDirector, reading_time
@@ -586,15 +586,22 @@ async def execute_start_encounter(
 ) -> dict:
     """Begin combat and optionally auto-roll initiative for turn order.
 
-    token_ids is optional — when omitted, the party, everyone in view and the
-    hidden foes near the party are used. A published map also carries spare
-    tokens parked beside it, hidden bystanders, and the foes of other rooms.
+    token_ids is optional — when omitted, the party and everyone in view are
+    used. Hidden creatures fight only when named: a published map also carries
+    spare tokens parked beside it, hidden bystanders and the foes of other rooms.
     """
     if not token_ids:
         # Fall back to all tokens currently on the scene
         try:
             scene_tokens = await foundry.get_scene_tokens()
-            token_ids = [t["id"] for t in fighters(await read_map(foundry), scene_tokens)]
+            map_data = await read_map(foundry)
+            token_ids = [t["id"] for t in fighters(map_data, scene_tokens)]
+            party = {p.get("id") for p in map_data.get("party") or []}
+            if token_ids and party.issuperset(token_ids) and any(
+                    t.get("hidden") and (t.get("disposition") or 0) < 0 and on_map(map_data, t) for t in scene_tokens):
+                return {"type": "start_encounter", "success": False, "retry": True, "token_ids": [],
+                        "error": "No foe is in view. Give token_ids: the party's and those of the hidden creatures "
+                                 "that attack now"}
             if not token_ids:
                 logger.error(f"[Combat] WARNING: No tokens found on active scene. Scene has {len(scene_tokens)} entries, but none have IDs.")
                 for t in scene_tokens:
@@ -938,7 +945,7 @@ async def execute_saving_throw(
         if pc_name:
             await foundry.chat_message(
                 f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw"
-                f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
+                f"{advantage_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
             logger.info(
@@ -1403,7 +1410,6 @@ async def execute_environmental_save(
     resolved_targets, auto_resolve_ids, deferred_names = await _split_targets_by_ownership(
         target_token_ids, foundry
     )
-    reason_text = f" — {reason}" if reason else ""
 
     try:
         res = await foundry.execute_js(
@@ -1424,7 +1430,7 @@ async def execute_environmental_save(
     if deferred_names:
         await foundry.chat_message(
             f"🎲 {', '.join(f'**{n}**' for n in deferred_names)}, make a "
-            f"**{ability.title()}** saving throw{reason_text}. "
+            f"**{ability.title()}** saving throw. "
             "(Roll from your sheet, or tell me your result.)",
             speaker="GM",
         )
@@ -1865,7 +1871,8 @@ async def execute_place_token(
     logger.info(f"[Token] Placed '{actor_name}' at ({x}, {y}) disposition={disposition}")
 
     if disposition < 0 and not hidden:
-        _join_fight(app_state, [tid] if (tid := _extract_token_id(result)) else [])
+        ids = result.get("token_ids") if isinstance(result, dict) else None
+        _join_fight(app_state, ids or ([tid] if (tid := _extract_token_id(result)) else []))
 
     return {"type": "place_token", "actor": actor_name, "x": x, "y": y, "result": result}
 

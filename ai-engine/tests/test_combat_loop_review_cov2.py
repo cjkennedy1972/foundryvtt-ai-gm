@@ -745,9 +745,7 @@ def test_combatant_list_is_capped_pcs_first_and_sides_labeled():
 
 
 @pytest.mark.asyncio
-async def test_end_combat_records_fight_resets_state_and_notifies(monkeypatch):
-    from foundry import scripts
-    monkeypatch.setattr(scripts, "end_combat", lambda: "ENDJS")
+async def test_end_combat_records_fight_resets_state_and_notifies():
     loop = _loop()
     loop._running, loop._round_number = True, 3
     loop._round_log.extend(["R1: Gob — attack", "R2: Gob — roll"])
@@ -771,7 +769,6 @@ async def test_end_combat_records_fight_resets_state_and_notifies(monkeypatch):
     loop.state_tracker.update_combat.assert_awaited_once_with(in_combat=False)
     loop.state_tracker.set_mode.assert_awaited_once_with("exploration")
     loop.foundry.end_encounter.assert_awaited_once()
-    assert "ENDJS" in [c.args[0] for c in loop.foundry.execute_js.await_args_list]
     assert "Combat ends" in loop.foundry.chat_message.await_args.args[0]
     loop.state_tracker.clear_combat_snapshot.assert_called_once()
     assert events == ["end", {"type": "combat_ended", "rounds": 3}]

@@ -86,6 +86,8 @@ class CombatLoop:
         self._on_turn_start_callback: Optional[Callable] = None
         self._on_turn_complete_callback: Optional[Callable] = None
         # Combat lifecycle callbacks
+        # Each result of a creature's turn, so a save it forces on a player is remembered.
+        self.on_result: Optional[Callable] = None
         self._on_combat_start_callback: Optional[Callable] = None
         self._on_combat_end_callback: Optional[Callable] = None
         # PC input handling
@@ -791,7 +793,7 @@ You may issue up to 2-3 actions for this turn. Use:
             await self._reaction_window(actor_name, actions)
 
             # Execute NPC actions
-            results = await self.dispatcher.execute_batch(stamp_model_origin(actions))
+            results = await self._dispatch(stamp_model_origin(actions))
             logger.info(f"[Combat] NPC {actor_name} took {len(actions)} actions")
 
             # Track multiattack usage: count how many attack_with_item actions were used
@@ -823,7 +825,7 @@ You may issue up to 2-3 actions for this turn. Use:
             logger.warning(f"[Combat] LLM timeout for {actor_name} after {llm_timeout}s — using generic behavior")
             fallback_actions = await self._generic_npc_behavior(token, combat_context)
             fallback_actions = _limit_multiattack_actions(fallback_actions, multiattack_count)
-            await self.dispatcher.execute_batch(stamp_model_origin(fallback_actions))
+            await self._dispatch(stamp_model_origin(fallback_actions))
             if self._on_turn_complete_callback:
                 await self._on_turn_complete_callback({
                     "type": "turn_complete",
@@ -906,7 +908,7 @@ You may issue up to 2-3 actions for this turn. Use:
         """Resolve one NPC turn without LLM narration or invented state."""
         actions = await self._deterministic_npc_actions(token)
         if actions:
-            results = await self.dispatcher.execute_batch(actions)
+            results = await self._dispatch(actions)
         else:
             # A genuine no-attack-item NPC holds position silently. Do not use
             # a narrate action: degraded mode must invent no canon or plot.
@@ -1111,6 +1113,13 @@ You may issue up to 2-3 actions for this turn. Use:
             self._current_turn_index = max(0, acted_pos - removed_before)
         self._turn_order = pruned
 
+    async def _dispatch(self, actions: list) -> list:
+        results = await self.dispatcher.execute_batch(actions)
+        if self.on_result:
+            for result in results or []:
+                self.on_result(result)
+        return results
+
     async def _live_tokens(self, tokens=None) -> List[Dict[str, Any]]:
         """The scene's tokens with their current HP. Raises when either cannot be read, rather than letting an
         unanswered question look like everyone being at 0 HP."""
@@ -1131,6 +1140,8 @@ You may issue up to 2-3 actions for this turn. Use:
                 extra = {"hp": extra}
             current = {**token, **(extra or {})}
             if current.get("hp") is None and "currentHP" not in current and "data" not in current:
+                if extra is not None:
+                    continue        # answered, and it has none: a decoration or a loot pile
                 raise RuntimeError("Foundry did not return the tokens' HP")
             live.append(current)
         return live
@@ -1396,7 +1407,7 @@ You may spend ONE legendary action right now (`attack_with_item`, `roll`, or `mo
 
             spent = taken
             if kept:
-                await self.dispatcher.execute_batch(stamp_model_origin(kept))
+                await self._dispatch(stamp_model_origin(kept))
             if spent:
                 new_value = max(0, remaining - 1)
                 try:
@@ -1446,7 +1457,7 @@ Return an action array with `narrate` action(s) describing the lair's response
 
         actions = result.get("actions", []) if isinstance(result, dict) else []
         if actions:
-            await self.dispatcher.execute_batch(stamp_model_origin(actions))
+            await self._dispatch(stamp_model_origin(actions))
             logger.info(f"[Combat] Round {self._round_number}: Lair actions executed")
 
     @staticmethod
@@ -1524,7 +1535,7 @@ Return an action array with `narrate` action(s) describing the lair's response
                 text = fallback
             if loot and any(a.get("type") == "generate_treasure" for a in actions):
                 cr = max(float(t.get("cr") or 0) for t in self._defeated.values())
-                results = await self.dispatcher.execute_batch(stamp_model_origin([{"type": "generate_treasure", "cr": cr}]))
+                results = await self._dispatch(stamp_model_origin([{"type": "generate_treasure", "cr": cr}]))
                 if results and results[0].get("success") and results[0].get("treasure"):
                     treasure = results[0]["treasure"]
                     items = [f"{treasure['gold']} gp"] if treasure.get("gold") else []
@@ -1579,15 +1590,10 @@ Return an action array with `narrate` action(s) describing the lair's response
         # after state already says exploration (the end-of-combat message and
         # callbacks below would otherwise never fire).
         try:
-            await self.foundry.end_encounter()
+            # By id: another encounter may have become the current one meanwhile.
+            await self.foundry.end_encounter(self._encounter_id or None)
         except Exception as e:
             logger.warning(f"[Combat] end_encounter failed: {e}")
-        else:
-            try:
-                from foundry import scripts
-                await self.foundry.execute_js(scripts.end_combat())
-            except Exception as e:
-                logger.warning(f"[Combat] Foundry Combat cleanup failed: {e}")
 
         await self._clear_bossbar()
         try:

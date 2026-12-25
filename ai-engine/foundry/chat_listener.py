@@ -145,6 +145,25 @@ A reported roll resolves the requested check. Do not roll again. Tell what it re
 _TYPED_ROLL = re.compile(r"(?:i\s+)?(?:got|rolled|roll)?\s*(?:an?\s+)?(?:nat(?:ural)?\s+)?\d{1,2}[.!]*", re.I)
 
 
+# What handle_message adds to a player's roll for the GM's eyes: the check asked for, with its DC.
+_PRIVATE_NOTE = re.compile(r" \((?:requested check: |a die result for ).*")
+
+
+def _answers(requested: str, kind: str, name: str) -> bool:
+    """Whether a roll of this kind (attack, save, skill, ability) answers the
+    check asked for. A roll that does not say what it is answers anything."""
+    if not kind:
+        return True
+    head = re.split(r" \(private DC| for ", requested.lower())[0]
+    save, attack = bool(re.search(r"\bsav(?:e|ing)\b", head)), "attack" in head
+    if "attack" in kind:
+        return attack
+    if attack or ("save" in kind) != save:
+        return False
+    named = [n for n in (*FoundryClient._SKILL_ABBR, *FoundryClient._ABILITY_ABBR) if re.search(rf"\b{n}\b", head)]
+    return not named or not name or name in named or any(n[:3] == name[:3] and len(n) == 3 for n in named)
+
+
 def _untrusted(text: str) -> str:
     return f"{TRANSCRIPT_START}\n{text.replace('<<<', '')}\n{TRANSCRIPT_END}"
 
@@ -281,6 +300,8 @@ class GameLoop:
         # which proposal <n> refers to.
         self._canon_review_ids: list = []
         self._combat_loop = combat_loop
+        if combat_loop:
+            combat_loop.on_result = self._remember_check
         self._scene_awareness = scene_awareness
         self._reinforcement_mgr = reinforcement_mgr
         self._memory = campaign_memory
@@ -687,6 +708,8 @@ class GameLoop:
         check = result.get("skill") or result.get("ability") or result.get("item") or result["type"]
         if result.get("ability"):
             check += " saving throw"
+        elif result["type"] in ("attack_with_item", "opportunity_attack"):
+            check += " attack"
         if result.get("dc") is not None:
             check += f" (private DC {result['dc']})"
         reason = params.get("reason") or params.get("flavor") or result.get("item")
@@ -713,11 +736,12 @@ class GameLoop:
                 return value.get("name") or value.get("type") or value.get("id")
             return value
 
-        details = [label(info.get(k) or dnd.get(k)) for k in ("item", "activity")]
+        details, checked = [label(info.get(k) or dnd.get(k)) for k in ("item", "activity")], ""
         for key, codes in (("skill", FoundryClient._SKILL_ABBR), ("ability", FoundryClient._ABILITY_ABBR)):
             code = label(info.get(key) or info.get(key + "Id") or dnd.get(key) or dnd.get(key + "Id"))
             if code:
                 details.append(next((name for name, abbr in codes.items() if abbr == code), code))
+                checked = checked or str(details[-1]).lower()
         lines = []
         for index, roll in enumerate(message.get("rolls") or []):
             total = roll.get("total")
@@ -742,8 +766,10 @@ class GameLoop:
             if "damage" not in purpose.lower() and (not roll.get("formula") or "d20" in roll["formula"]):
                 author = message.get("author") or message.get("user") or {}
                 uid = author.get("id") if isinstance(author, dict) else author
-                requested = self._pending_checks.pop(uid, None) or self._pending_checks.pop(speaker, None)
-                if requested:
+                key = next((k for k in (uid, speaker) if k in self._pending_checks), None)
+                requested = self._pending_checks.get(key)
+                if requested and _answers(requested, kind.lower(), checked):
+                    del self._pending_checks[key]
                     purpose += f" (requested check: {requested})"
             lines.append(f"{speaker} rolled {total}{natural} for {purpose}.")
         return " ".join(lines)
@@ -972,6 +998,7 @@ class GameLoop:
             # Echo the player's action back as acknowledgment
             escaped_speaker = html.escape(speaker)
             escaped_content = html.escape(content)
+            escaped_content = _PRIVATE_NOTE.sub("", escaped_content)       # the players read this
             echo = f"*{escaped_speaker}: {escaped_content}*"
             await self.narrative_sink.narration(echo, speaker="GM")
             logger.info(f"[Degraded] {speaker}: {content}")
@@ -2086,20 +2113,13 @@ class GameLoop:
         except Exception as e:
             logger.warning(f"[Session] Canon proposal generation failed for session {session_id}: {e}")
 
-    async def _fight_tokens(self) -> list:
-        """The tokens in Foundry's combat, or those a fight here would involve if it has none yet."""
-        tokens = await self.foundry.get_scene_tokens()
-        map_data = await map_brief.read_map(self.foundry)
-        combatants = map_data.get("combatants")
-        return [t for t in tokens if t.get("id") in combatants] if combatants else map_brief.fighters(map_data, tokens)
-
     async def _start_combat(self):
         """Start a combat encounter."""
         if not self._combat_loop:
             await self.narrative_sink.narration("Combat loop not available.", speaker="GM")
             return
 
-        scene_tokens = await self._fight_tokens()
+        scene_tokens = await map_brief.fight_tokens(self.foundry)
         if not scene_tokens:
             await self.narrative_sink.narration(
                 "No tokens found on current scene to start combat.",
@@ -2136,7 +2156,7 @@ class GameLoop:
 
                 # Start auto-combat loop if configured
                 if self._combat_loop:
-                    scene_tokens = await self._fight_tokens()
+                    scene_tokens = await map_brief.fight_tokens(self.foundry)
                     if scene_tokens:
                         # Launch combat loop as a background task to avoid blocking the reader
                         spawn(self._combat_loop.start_combat_loop(scene_tokens))
@@ -2511,7 +2531,8 @@ class GameLoop:
         # proceed without tokens on the scene. A retry would just repeat the
         # same broken combat narration. Let the failure surface to the player
         # and wait for the next player turn.
-        encounter_failed = any(f.get("type") == "start_encounter" for f in failed)
+        encounter_failed = any(r.get("type") == "start_encounter" and r.get("error") and not r.get("retry")
+                               for r in results)
         place_failed = any(f.get("type") == "place_token" for f in failed)
         if encounter_failed:
             logger.warning("[Actions] start_encounter failed — suppressing combat retry to prevent phantom combat")

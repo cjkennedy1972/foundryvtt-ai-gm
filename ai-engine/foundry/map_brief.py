@@ -18,7 +18,6 @@ logger = logging.getLogger(__name__)
 
 ROOMS_SHOWN = 3
 DOORS_SHOWN = 10
-AMBUSH_SQUARES = 12
 ROOM_CHARS = 2600
 ABOUT_CHARS = 1600
 PLAYER_CHARS = 1200
@@ -134,19 +133,19 @@ def on_map(data: Dict[str, Any], token: Dict[str, Any]) -> bool:
 
 
 def fighters(data: Dict[str, Any], tokens: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Who a fight on this map involves when nobody has said: the party, everyone
-    in view, and hidden foes near the party. Not the spare tokens parked beside
-    the map, hidden bystanders, or what waits in other rooms."""
-    party = (data or {}).get("party") or []
-    party_ids = {p.get("id") for p in party}
-    reach = AMBUSH_SQUARES * (((data or {}).get("grid") or {}).get("size") or 100)
+    """Who a fight on this map involves when nobody has said: the party and
+    everyone in view. Not the spare tokens parked beside the map, and nobody
+    hidden: an ambusher has to be named, or a whole dungeon would step out."""
+    party = {p.get("id") for p in (data or {}).get("party") or []}
+    return [t for t in tokens if t.get("id") and on_map(data, t) and (not t.get("hidden") or t["id"] in party)]
 
-    def joins(t):
-        if not t.get("hidden") or t["id"] in party_ids:
-            return True
-        return (t.get("disposition") or 0) < 0 and any(distance(t, p) <= reach for p in party)
 
-    return [t for t in tokens if t.get("id") and on_map(data, t) and joins(t)]
+async def fight_tokens(foundry) -> List[Dict[str, Any]]:
+    """The tokens in Foundry's combat, or those a fight here would involve if it has none yet."""
+    tokens = await foundry.get_scene_tokens()
+    data = await read_map(foundry)
+    combatants = data.get("combatants")
+    return [t for t in tokens if t.get("id") in combatants] if combatants else fighters(data, tokens)
 
 
 def grid_text(data: Dict[str, Any]) -> str:

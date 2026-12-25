@@ -225,7 +225,7 @@ for (const tokenId of {target_ids_json}) {{
 const summary = results.map(r => r.deferred
     ? `${{r.targetName}} (rolling their own save)`
     : r.error ? `${{r.tokenId}}: ${{r.error}}`
-    : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}} vs DC ${{dc}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
+    : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
 ).join('; ');
 await ChatMessage.create({{content: `<b>${{actor.name}}</b> uses <b>${{item.name}}</b>: ${{summary}}`, speaker: {{alias: actor.name}}}});
 
@@ -309,7 +309,7 @@ for (const tokenId of {target_ids_json}) {{
 const summary = results.map(r => r.deferred
     ? `${{r.targetName}} (rolling their own save)`
     : r.error ? `${{r.tokenId}}: ${{r.error}}`
-    : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}} vs DC ${{dc}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
+    : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
 ).join('; ');
 await ChatMessage.create({{content: summary, speaker: {{alias: 'GM'}}}});
 
@@ -754,21 +754,6 @@ const combat = game.combat;
 if (!combat) return {{ok: false, error: 'no active combat'}};
 await combat.update({{round: {int(round_number)}, turn: {int(turn_index)}}});
 return {{ok: true, current: combat.combatant?.name ?? null}};
-"""
-
-
-def end_combat() -> str:
-    """Delete the active scene's Combat document.
-
-    Uses combat.delete() rather than combat.endCombat() — the latter opens
-    a confirmation dialog (live-verified: it hangs a headless session
-    waiting for a click that never comes, timing out the RPC).
-    """
-    return """
-const combat = game.combat;
-if (!combat) return {ok: true, deleted: false};
-await combat.delete();
-return {ok: true, deleted: true};
 """
 
 

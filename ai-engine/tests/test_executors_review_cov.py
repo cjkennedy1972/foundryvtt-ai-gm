@@ -574,12 +574,12 @@ def test_use_save_item_reports_script_errors_without_posting_chat():
     f.chat_message.assert_not_called()
 
 
-def test_environmental_save_defers_pcs_with_the_reason_and_reports_failures():
+def test_environmental_save_defers_pcs_without_the_reason_and_reports_failures():
     f = _scene_with_pc()
     f.execute_js = js({"ok": True, "results": [{"token": "tn", "success": True}]})
     out = run(ex.execute_environmental_save("con", 13, ["tp", "tn"], damage_formula="2d6", reason="poison gas", foundry=f))
     assert out["deferred_players"] == ["Hero"] and out["success"] is True
-    assert f.chat_message.await_args.args[0] == "🎲 **Hero**, make a **Con** saving throw — poison gas. (Roll from your sheet, or tell me your result.)"
+    assert f.chat_message.await_args.args[0] == "🎲 **Hero**, make a **Con** saving throw. (Roll from your sheet, or tell me your result.)"
     f.execute_js = js({"ok": False, "error": "bad formula"})
     bad = run(ex.execute_environmental_save("con", 13, ["tn"], foundry=f))
     assert bad == {"type": "environmental_save", "ability": "con", "dc": 13, "success": False, "error": "bad formula"}

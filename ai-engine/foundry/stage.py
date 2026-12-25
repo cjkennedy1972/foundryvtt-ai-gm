@@ -55,7 +55,10 @@ if (!s) return {{ok:false, error:'no active scene'}};
 const doors = s.walls.contents.filter(w=>w.door>0);
 if (!doors.length) return {{ok:false, error:'no doors on this scene'}};
 let target = null;
-if (doorId) target = doors.find(w=>w.id===doorId) || null;
+if (doorId) {{
+  target = doors.find(w=>w.id===doorId) || null;
+  if (!target) return {{ok:false, error:'no door with id '+doorId}};
+}}
 if (!target && tokenId) {{
   const wl = tokenId.toLowerCase(), short = wl.split('.').pop();
   const tok = s.tokens.find(t=>t.id===tokenId)

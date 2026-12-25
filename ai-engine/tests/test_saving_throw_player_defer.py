@@ -102,7 +102,7 @@ def test_environmental_save_defers_pc_targets_and_resolves_npc_targets():
     assert out["deferred_players"] == ["Beringar"]
     f.chat_message.assert_awaited_once()
     prompt = f.chat_message.await_args.args[0]
-    assert "Beringar" in prompt and "Dexterity" in prompt and "15" not in prompt and "poison gas trap" in prompt
+    assert "Beringar" in prompt and "Dexterity" in prompt and "15" not in prompt and "poison gas trap" not in prompt
 
 
 def test_environmental_save_no_pc_targets_no_defer_prompt():
