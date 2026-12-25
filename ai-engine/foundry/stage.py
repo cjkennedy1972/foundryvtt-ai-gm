@@ -2,6 +2,8 @@
 
 Imported maps contain exact duplicate door walls (same coordinates), so
 callers must act on every wall sharing a coordinate set, not just one.
+
+Positions come from _source: a token's own x and y are mid-animation while it moves.
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ if (!target && tokenId) {{
     || s.tokens.find(t=>(t.name||'').toLowerCase()===wl);
   if (!tok) return {{ok:false, error:'token not found'}};
   const gs = s.grid?.size || 100;
-  const cx = tok.x + tok.width*gs/2, cy = tok.y + tok.height*gs/2;
+  const cx = tok._source.x + tok.width*gs/2, cy = tok._source.y + tok.height*gs/2;
   let best = null, bestD = Infinity;
   for (const w of doors) {{
     const mx=(w.c[0]+w.c[2])/2, my=(w.c[1]+w.c[3])/2;

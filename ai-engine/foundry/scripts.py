@@ -971,7 +971,7 @@ def tactical_scene_state() -> str:
         "if(!s)return null;"
         "return{grid:s.grid?.size??64,"
         "walls:s.walls.contents.map(w=>({c:w.c,door:w.door,ds:w.ds})),"
-        "tokens:s.tokens.contents.map(t=>({id:t.id,name:t.name,x:t.x,y:t.y,elevation:t.elevation??0,"
+        "tokens:s.tokens.contents.map(t=>({id:t.id,name:t.name,x:t._source.x,y:t._source.y,elevation:t.elevation??0,"
         "width:t.width,height:t.height,disposition:t.disposition,hidden:t.hidden}))};"
     )
 

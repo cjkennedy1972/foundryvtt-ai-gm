@@ -894,9 +894,10 @@ async def execute_skill_check(
         except _PlayerLookupFailed:
             return _lookup_failed_result("skill_check")
         if pc_name:
+            # The reason stays out of it: the GM writes it knowing what is there ("search for hidden pits").
             await foundry.chat_message(
                 f"🎲 **{pc_name}**, make a **{skill.title()}** check"
-                f"{advantage_text}{reason_text}. (Roll from your sheet, or tell me your result.)",
+                f"{advantage_text}. (Roll from your sheet, or tell me your result.)",
                 speaker="GM",
             )
             logger.info(

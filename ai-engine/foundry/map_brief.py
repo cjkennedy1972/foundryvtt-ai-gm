@@ -35,7 +35,7 @@ const notes = s.notes.contents.map(n => {
 const secrets = s.drawings.contents.filter(q => q.hidden && q.text).map(q => ({
   text: q.text, x: Math.round(q.x + (q.shape?.width || 0) / 2), y: Math.round(q.y + (q.shape?.height || 0) / 2)}));
 const party = s.tokens.contents.filter(t => t.actor?.hasPlayerOwner && t.actor.type === 'character')
-  .map(t => ({id: t.id, name: t.name, uuid: t.actor.uuid, x: t.x, y: t.y}));
+  .map(t => ({id: t.id, name: t.name, uuid: t.actor.uuid, x: t._source.x, y: t._source.y}));
 const pcs = [...new Map(game.users.filter(u => u.character && u.role < 4).map(u => [u.character.id, u.character])).values()]
   .map(a => { const b = a.system.details ?? {}; return {name: a.name, uuid: a.uuid,
     species: typeof b.race === 'string' ? b.race : (b.race?.name ?? ''),

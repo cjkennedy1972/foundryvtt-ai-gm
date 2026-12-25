@@ -132,7 +132,7 @@ if (tokenId) {{
   if (!tok) return {{ok:false, error:'token not found: '+tokenId}};
   if (tok.hidden) return {{ok:false, error:'token is hidden'}};
   const gs = canvas.scene.grid?.size || 100;
-  pos = {{x: tok.x + tok.width*gs/2, y: tok.y + tok.height*gs/2}};
+  pos = {{x: tok._source.x + tok.width*gs/2, y: tok._source.y + tok.height*gs/2}};
 }}
 if (!pos) return {{ok:false, error:'focus_camera needs a token or a point'}};
 let pulled = false;
