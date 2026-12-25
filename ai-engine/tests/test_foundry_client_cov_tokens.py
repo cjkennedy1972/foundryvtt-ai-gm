@@ -57,10 +57,16 @@ def _place_client(actors, tokens=(), *, level=None, proto=None, level_err=False,
         return c.move_reply
 
     async def execute_js(code, _timeout=None):
+        if "sceneRect" in code:
+            if level_err:
+                raise RuntimeError("no canvas")
+            return js({"grid": 100, "rect": {"x": 0, "y": 0, "width": 100000, "height": 100000}, "level": level})
         if "levels" in code:
             if level_err:
                 raise RuntimeError("no canvas")
             return js(level)
+        if "tokens.contents" in code:
+            return js([])
         if proto_err:
             raise RuntimeError("no game")
         return js(proto)
@@ -80,7 +86,8 @@ ACTOR = {"name": "Goblin", "uuid": "Actor.g1", "img": "g.png"}
 
 def test_place_token_creates_token_with_defaults():
     c = _place_client([ACTOR])
-    assert run(c.place_token(actor_name="goblin", x=100, y=200, disposition=-1, hidden=True)) == {"created": True}
+    out = run(c.place_token(actor_name="goblin", x=100, y=200, disposition=-1, hidden=True))
+    assert out["actor"] == "Goblin" and out["count"] == 1
     (doc_type, data), = c.created
     assert doc_type == "tokens"
     assert data == {"name": "Goblin", "actorId": "g1", "actorLink": False, "x": 100, "y": 200, "disposition": -1,
@@ -121,8 +128,9 @@ def test_place_token_unknown_actor_returns_error_without_creating():
 def test_place_token_moves_existing_token_instead_of_duplicating():
     c = _place_client([ACTOR], tokens=[{"id": "t0", "actorUuid": "Actor.other"},
                                        {"id": "T9", "actorUuid": "Actor.g1"}])
-    assert run(c.place_token(actor_name="Goblin", x=7, y=8)) == {"moved": True, "token_id": "T9", "actor": "Goblin"}
-    assert c.moves == [("T9", 7, 8)]
+    out = run(c.place_token(actor_name="Goblin", x=700, y=800))
+    assert out["moved"] is True and out["token_id"] == "T9"
+    assert c.moves == [("T9", 700, 800)]
     assert c.created == []
 
 

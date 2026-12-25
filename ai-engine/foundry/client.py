@@ -1531,7 +1531,14 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             "||s.tokens.find(t=>t.actor?.uuid&&t.actor.uuid.toLowerCase()===wl)"
             "||s.tokens.find(t=>t.name&&t.name.toLowerCase()===wl);"
             "if(!tok)return{ok:false,error:'token not found',tried:want};"
-            "const upd={x:" + repr(float(x)) + ",y:" + repr(float(y)) + "};"
+            # Snap to the live grid and clamp inside the map image (sceneRect),
+            # not the padded canvas.
+            "const _rect=canvas.dimensions.sceneRect,_gs=s.grid?.size||100;"
+            "let _sx=" + repr(float(x)) + ",_sy=" + repr(float(y)) + ";"
+            "try{const tl=canvas.grid.getTopLeftPoint({x:_sx,y:_sy});_sx=tl.x;_sy=tl.y;}catch(e){_sx=Math.floor(_sx/_gs)*_gs;_sy=Math.floor(_sy/_gs)*_gs;}"
+            "_sx=Math.min(Math.max(_sx,_rect.x),_rect.x+_rect.width-(tok.width||1)*_gs);"
+            "_sy=Math.min(Math.max(_sy,_rect.y),_rect.y+_rect.height-(tok.height||1)*_gs);"
+            "const upd={x:_sx,y:_sy};"
             # Levels module requires a valid 'level' reference on token update —
             # without it, tok.update() throws "level must exist" and the move
             # silently fails (caught below). Mirror the level the token is
@@ -1560,6 +1567,32 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             logger.warning(f"move_token via execute-js failed ({e}); falling back to the move-token message")
             return await self._send("move-token", tokenId=token_id, x=x, y=y)
 
+    async def _scene_geometry(self) -> dict:
+        """Live grid size + map-image rect (sceneRect) for snapping/clamping."""
+        try:
+            res = await self.execute_js(
+                "const s=canvas?.scene; if(!s) return null;"
+                "const r=canvas.dimensions.sceneRect;"
+                "return {grid: s.grid?.size||100, rect:{x:r.x,y:r.y,width:r.width,height:r.height},"
+                "level: s.levels?.length ? s.levels[0]._id : null};"
+            )
+            g = res.get("result") if isinstance(res, dict) else None
+            if isinstance(g, dict) and g.get("rect"):
+                return g
+        except Exception:
+            pass
+        return {"grid": 100, "rect": {"x": 0, "y": 0, "width": 100000, "height": 100000}, "level": None}
+
+    @staticmethod
+    def _snap_clamp(x: float, y: float, geo: dict, w: int = 1, h: int = 1) -> tuple:
+        gs = geo.get("grid") or 100
+        rect = geo["rect"]
+        sx = rect["x"] + int((x - rect["x"]) // gs) * gs
+        sy = rect["y"] + int((y - rect["y"]) // gs) * gs
+        sx = min(max(sx, rect["x"]), rect["x"] + rect["width"] - w * gs)
+        sy = min(max(sy, rect["y"]), rect["y"] + rect["height"] - h * gs)
+        return sx, sy
+
     async def place_token(
         self,
         actor_name: str = None,
@@ -1568,11 +1601,13 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         disposition: int = 0,
         hidden: bool = False,
         uuid: str = None,
+        count: int = 1,
     ) -> dict:
-        """Place an actor's token on the current scene at (x, y) pixels.
+        """Place an actor's token(s) on the current scene at (x, y) pixels.
 
-        Resolves the actor by uuid (preferred, the LLM usually has it) or by
-        name, then creates a Token canvas document.
+        A single place of a creature that already has a (possibly hidden)
+        token moves and reveals it; count>1 adds copies on free adjacent
+        squares. Player characters are never duplicated and are linked.
         disposition: -1=hostile, 0=neutral, 1=friendly
         """
         actors = await self.get_actors(world_only=True)
@@ -1598,42 +1633,55 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         # Normalize the display name from the resolved actor (uuid path has none).
         actor_name = actor.get("name", actor_name or "Token")
 
-        # Don't spawn a duplicate: if this actor already has a token on the active
-        # scene, move that token to the requested spot instead of creating another
-        # copy (the repeated "another copy of my character" seen in play).
         actor_uuid_full = actor.get("uuid", "")
         actor_short = actor_uuid_full.split(".")[-1]
+        is_pc = bool(actor.get("has_player_owner"))
+        wanted = 1 if is_pc else max(1, min(8, int(count or 1)))
+        geo = await self._scene_geometry()
+        level_id = geo.get("level")
+        x, y = self._snap_clamp(x, y, geo)
+        # Existing tokens for this actor (with hidden, which get_scene_tokens drops).
+        existing: list = []
+        occupied: list = []
         try:
-            for t in await self.get_scene_tokens():
-                au = str(t.get("actorUuid", ""))
-                tid = t.get("id")
-                if tid and au and (au == actor_uuid_full or au.split(".")[-1] == actor_short):
-                    logger.info(
-                        f"place_token: '{actor_name}' already on scene — moving "
-                        f"existing token {tid} instead of duplicating"
-                    )
-                    move_result = await self.move_token(tid, x, y)
-                    moved_ok = bool(move_result.get("ok") or move_result.get("success"))
-                    if not moved_ok:
-                        err = move_result.get("error", "unknown error")
-                        logger.warning(
-                            f"place_token: failed to move '{actor_name}' token {tid}: {err}"
-                        )
-                        return {"error": f"Failed to move '{actor_name}' token: {err}", "token_id": tid, "actor": actor_name}
-                    return {"moved": True, "token_id": tid, "actor": actor_name}
+            res = await self.execute_js(
+                "const s=canvas?.scene; if(!s) return [];"
+                "return s.tokens.contents.map(t=>({id:t.id,actorId:t.actorId,hidden:!!t.hidden,x:t.x,y:t.y,width:t.width,height:t.height}));"
+            )
+            raw = res.get("result") if isinstance(res, dict) else None
+            if isinstance(raw, list):
+                occupied = raw
+                existing = [t for t in raw if t.get("actorId") == actor_short]
         except Exception as e:
-            logger.debug(f"place_token dedup check failed (creating anyway): {e}")
-
-        # Resolve the active Levels module level so the token appears on the
-        # correct layer. Without this, Levels assigns whatever level was last
-        # active in the headless browser, which is usually wrong.
-        level_id = None
+            logger.debug(f"place_token token scan failed (creating anyway): {e}")
         try:
-            js = "const lvls=canvas?.scene?.levels; return lvls?.length ? lvls[0]._id : null"
-            lres = await self.execute_js(js)
-            level_id = lres.get("result") if isinstance(lres, dict) else None
+            seen_ids = {t.get("id") for t in occupied}
+            for t in await self.get_scene_tokens():
+                if t.get("id") in seen_ids:
+                    continue
+                entry = {"id": t.get("id"), "actorId": str(t.get("actorUuid", "")).split(".")[-1],
+                         "hidden": False, "x": t.get("x", 0), "y": t.get("y", 0), "width": 1, "height": 1}
+                occupied.append(entry)
+                if entry["actorId"] == actor_short and entry["id"]:
+                    existing.append(entry)
         except Exception:
-            logger.warning("[Scene] Level lookup failed; scene will be treated as single-level", exc_info=True)
+            pass
+        if existing and wanted == 1:
+            tid = existing[0].get("id")
+            move_result = await self.move_token(tid, x, y)
+            if not (move_result.get("ok") or move_result.get("success")):
+                err = move_result.get("error", "unknown error")
+                return {"error": f"Failed to move '{actor_name}' token: {err}", "token_id": tid, "actor": actor_name}
+            revealed = False
+            if existing[0].get("hidden") and not hidden:
+                try:
+                    await self.execute_js(
+                        f"const t=canvas.scene.tokens.get({json.dumps(tid)}); if(t) await t.update({{hidden:false}}); return true;"
+                    )
+                    revealed = True
+                except Exception as e:
+                    logger.warning(f"place_token: reveal failed for {tid}: {e}")
+            return {"moved": True, "revealed": revealed, "token_id": tid, "actor": actor_name}
 
         # Pull the prototype token's texture so the token shows the actor's image
         proto_img = actor.get("img") or "icons/svg/mystery-man.svg"
@@ -1644,32 +1692,56 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
         except Exception:
             logger.warning("[Scene] Prototype image lookup failed; falling back to the default token art", exc_info=True)
 
-        token_data = {
-            "name": actor_name,
-            "actorId": actor.get("uuid", "").split(".")[-1],
-            "actorLink": False,
-            "x": x,
-            "y": y,
-            "disposition": disposition,
-            "hidden": hidden,
-            "width": 1,
-            "height": 1,
-            "texture": {"src": proto_img},
-        }
-        if level_id:
-            token_data["level"] = level_id
-
-        # Player-owned tokens need vision enabled so the player doesn't see
-        # a black screen when tokenVision is on. Default to 60ft darkvision
-        # range which the actor's own sheet will override if configured.
-        if actor.get("has_player_owner"):
-            token_data["sight"] = {
-                "enabled": True,
-                "range": 60,
-                "visionMode": "basic",
+        # Free adjacent squares (ring search), inside the map rect.
+        gs = geo.get("grid") or 100
+        rect = geo["rect"]
+        taken = {(t.get("x"), t.get("y")) for t in occupied}
+        need = wanted - len(existing)
+        spots: list = []
+        for r in range(0, 12):
+            for dx in range(-r, r + 1):
+                for dy in range(-r, r + 1):
+                    if max(abs(dx), abs(dy)) != r or len(spots) >= need:
+                        continue
+                    cx, cy = x + dx * gs, y + dy * gs
+                    if cx < rect["x"] or cy < rect["y"] or cx + gs > rect["x"] + rect["width"] or cy + gs > rect["y"] + rect["height"]:
+                        continue
+                    if (cx, cy) in taken:
+                        continue
+                    taken.add((cx, cy))
+                    spots.append((cx, cy))
+            if len(spots) >= need:
+                break
+        if existing and not spots:
+            return {"moved": True, "token_id": existing[0].get("id"), "actor": actor_name, "token_ids": [t.get("id") for t in existing]}
+        batch = []
+        for cx, cy in spots:
+            td = {
+                "name": actor_name,
+                "actorId": actor_short,
+                "actorLink": is_pc,
+                "x": cx, "y": cy,
+                "disposition": disposition,
+                "hidden": hidden,
+                "width": 1, "height": 1,
+                "texture": {"src": proto_img},
             }
-
-        return await self.canvas_create("tokens", token_data)
+            if level_id:
+                td["level"] = level_id
+            if is_pc:
+                td["sight"] = {"enabled": True, "range": 60, "visionMode": "basic"}
+            batch.append(td)
+        if not batch:
+            return {"error": f"No free square for '{actor_name}'", "actor": actor_name}
+        created = await self.canvas_create("tokens", batch if len(batch) > 1 else batch[0])
+        ids = []
+        if isinstance(created, dict):
+            data = created.get("data") or created.get("documents") or []
+            if isinstance(data, list):
+                ids = [d.get("_id") or d.get("id") for d in data if isinstance(d, dict)]
+        return {"actor": actor_name, "token_ids": [t.get("id") for t in existing] + ids,
+                "token_id": ids[0] if ids else (existing[0].get("id") if existing else None),
+                "count": len(existing) + len(batch), "result": created}
 
     async def get_actor_dispositions(self, names: list) -> dict:
         """Return {actorName: prototypeToken.disposition} for the given names.
