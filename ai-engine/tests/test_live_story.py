@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
+from actions.dispatcher import ActionDispatcher
 from evals import live
 from foundry.chat_listener import ChatListener
 
@@ -22,8 +23,9 @@ def test_live_cli_uses_real_context_without_dispatch(monkeypatch, tmp_path):
     monkeypatch.setattr(live, "LLMManager", lambda: model)
     context = AsyncMock(side_effect=ChatListener._turn_context)
     monkeypatch.setattr(ChatListener, "_turn_context", lambda self, line: context(self, line))
-    move = AsyncMock()
-    monkeypatch.setattr(live.MockFoundryClient, "move_token", move, raising=False)
+    execute = AsyncMock()
+    monkeypatch.setattr(ActionDispatcher, "execute", execute)
+    monkeypatch.setattr(ActionDispatcher, "execute_batch", execute)
     output = tmp_path / "report.json"
     assert live.main(["--scenarios", str(scenario), "--output", str(output)]) == 1
     result, = json.loads(output.read_text())
@@ -34,5 +36,5 @@ def test_live_cli_uses_real_context_without_dispatch(monkeypatch, tmp_path):
     for call in model.generate.await_args_list:
         text = call.kwargs["extra_context"]
         assert all(word in text for word in ["Flooded Temple", "two hidden pits", "Grazen", "Aria", "Jamir"])
-    move.assert_not_awaited()
+    execute.assert_not_awaited()
     model.close.assert_awaited_once()

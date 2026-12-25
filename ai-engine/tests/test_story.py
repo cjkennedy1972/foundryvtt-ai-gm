@@ -57,3 +57,21 @@ def test_replay_report_scores_hidden_tokens():
     calls = [{"response": {"actions": [narrate("Jamir waits.")]}}]
     result = score_run(scenario, [], calls, None, "scripted")
     assert report_json([result], {})["scenarios"][0]["story"][0]["secret_leak"]["score"] == 0
+
+
+def test_whispers_and_questions_are_visible_but_inviting_a_choice_preserves_agency():
+    for action in [{"type": "whisper", "message": "Jamir is here."},
+                   {"type": "prompt_player", "question": "What do you say to Jamir?"}]:
+        scores = score_turn("", [action], hidden=["Jamir"])
+        assert not scores["secret_leak"]["score"]
+        assert scores["player_agency"]["score"]
+
+
+def test_no_target_is_not_a_resolved_attack():
+    scores = score_turn("I attack!", [narrate("There is nothing to hit.")])
+    assert scores["roll_respect"]["score"]
+
+
+def test_ignored_roll_in_player_text():
+    scores = score_turn("I rolled a 20.", [narrate("Please roll again.")])
+    assert not scores["roll_respect"]["score"]

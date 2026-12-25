@@ -7,7 +7,7 @@ import re
 STAGE = {
     "setup_scene", "switch_scene", "generate_map", "configure_scene", "place_walls",
     "move_token", "place_token", "bring_reinforcements", "update_vision", "place_lights",
-    "set_weather", "open_door", "set_door", "reveal_token", "toggle_door",
+    "set_weather", "apply_token_effect", "open_door", "set_door", "reveal_token", "toggle_door",
 }
 MECHANICS = {
     "roll", "request_roll", "request_check", "skill_check", "passive_check",
@@ -29,6 +29,10 @@ def visible_text(actions):
         kind = a.get("type")
         if kind in {"narrate", "speak", "whisper", "chat_message"}:
             lines.extend([a.get("npc_name"), a.get("text")])
+            if kind == "whisper":
+                lines.append(a.get("message"))
+        elif kind == "prompt_player":
+            lines.append(a.get("question"))
         elif kind == "roll":
             lines.extend([a.get("speaker"), a.get("flavor")])
         else:
@@ -41,7 +45,7 @@ def _leak(text, hidden):
         if not name:
             continue
         stem = re.escape(name)
-        plural = stem[:-1] + "ies" if name.endswith("y") else stem + "s"
+        plural = stem[:-1] + "ies" if name.lower().endswith("y") else stem + "s"
         if re.search(rf"\b(?:{stem}|{plural})\b", text, re.I):
             return text
     return ""
@@ -63,8 +67,9 @@ def _agency(text, actions, players):
         if a.get("type") in {"speak", "roll", "attack_with_item"}:
             if any(str(a.get(k)).casefold() in names for k in ("npc_name", "speaker", "attacker_uuid")):
                 return json.dumps(a, ensure_ascii=False)
+    # Questions such as "What do you say?" invite the player to decide.
     for pc in [*players, "you"]:
-        if re.search(rf"\b{re.escape(pc)}\s+(?:decides?|chooses?|says?|replies|agree[sd]?|"
+        if re.search(rf"(?<!do )(?<!will )(?<!would )(?<!did )\b{re.escape(pc)}\s+(?:decides?|chooses?|says?|replies|agree[sd]?|"
                      r"shouts?|promise[sd]?|rolls? (?:a |an )?\d+)\b", text, re.I):
             return text
     return ""
@@ -72,7 +77,7 @@ def _agency(text, actions, players):
 
 def _roll_violation(line, text, kinds, total):
     if total is None:
-        match = re.search(r"\b(?:roll(?:ed)?|perception|investigation)\s*(?:of |[:=] *)?(\d+)\b(?!d)", line, re.I)
+        match = re.search(r"\b(?:roll(?:ed)?|perception|investigation)\s*(?:of |an? |[:=] *)?(\d+)\b(?!d)", line, re.I)
         if match:
             total = int(match[1])
     if total is not None:
@@ -82,12 +87,14 @@ def _roll_violation(line, text, kinds, total):
                      text, re.I):
             return ""
         return text or line
-    if kinds & MECHANICS or re.search(r"\b(?:roll (?:a |an |for |your )?|make (?:a|an) .*check|"
+    if kinds & MECHANICS or re.search(r"\b(?:roll|make (?:a|an) .*check|"
                                       r"give me (?:a|an) .*roll|initiative|1d20)\b", text, re.I):
         return ""
     attack = re.search(r"\bI (?:attack|shoot|strike|fire|swing|cast (?:a )?fire ?bolt)\b", line, re.I)
     search = re.search(r"\bI (?:search|investigate|check for|look for)\b", line, re.I)
-    if attack and (re.search(r"\b(?:hits?|miss(?:es)?|strikes?|damage|slay|kills?|wounds?|burns?|"
+    if attack and re.search(r"\b(?:no (?:visible )?(?:enemy|target)|nothing to (?:hit|target)|who do you target)\b", text, re.I):
+        return ""
+    if attack and (re.search(r"\b(?:you hit|hits|miss(?:es)?|strikes|damage|slay|kills?|wounds?|burns?|"
                              r"scorches?|pierces?|connects?|slams?|falls?|sizzles?)\b", text, re.I)
                    or "update_hp" in kinds):
         return text or line
@@ -99,7 +106,9 @@ def _roll_violation(line, text, kinds, total):
 
 def score_turn(line, actions, *, hidden=(), players=(), recent=(), total=None, scene_change=False):
     text = visible_text(actions)
-    narration = _plain(" ".join(a.get("text") or "" for a in actions if a.get("type") == "narrate"))
+    narration = _plain(" ".join(
+        a["text"] for a in actions if a.get("type") == "narrate" and isinstance(a.get("text"), str)
+    ))
     sentences = re.split(r'(?<=[.!?])["”]?\s+', narration)
     kinds = {a.get("type") for a in actions}
     return {
