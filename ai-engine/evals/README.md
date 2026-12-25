@@ -145,7 +145,7 @@ before anything runs LLM calls unattended:
 - Every call is charged against a hard **per-run** token cap through the
   production `TokenUsage` preflight path (scenario LLM calls use real
   prompt/response counts; judge calls use a conservative estimate). The cap
-  defaults to 100,000 tokens — the production default session budget — and
+  defaults to 100,000 tokens per evaluation run and
   can be overridden with `EVAL_LIVE_TOKEN_BUDGET` (0 disables the cap; the
   confirmation env var is still required; negative values are rejected
   rather than clamped, so a stray minus sign fails the run instead of
