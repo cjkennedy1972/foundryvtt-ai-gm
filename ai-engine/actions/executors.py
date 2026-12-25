@@ -889,7 +889,7 @@ async def execute_skill_check(
             )
             return {
                 "type": "skill_check", "skill": skill, "dc": dc, "advantage": advantage,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     logger.info(f"[Skill Check] {skill} DC {dc}{advantage_text}{reason_text}")
@@ -930,7 +930,7 @@ async def execute_saving_throw(
             )
             return {
                 "type": "saving_throw", "ability": ability, "dc": dc, "advantage": advantage,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     logger.info(f"[Saving Throw] {ability} DC {dc}{advantage_text}{reason_text}")
@@ -1258,7 +1258,7 @@ async def execute_attack_with_item(
             logger.info(f"[Attack] Deferred {item_name} to player '{pc_name}' (players roll their own dice)")
             return {
                 "type": "attack_with_item", "item": item_name,
-                "deferred_to_player": True, "success": True,
+                "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     resolved_target = await _resolve_token_id(target_token_id, foundry)
@@ -1448,7 +1448,7 @@ async def execute_opportunity_attack(
             logger.info(f"[Opportunity Attack] Deferred to player '{pc_name}' (players roll their own dice)")
             return {
                 "type": "opportunity_attack", "attacker": attacker_uuid, "target": target_uuid,
-                "reason": reason, "deferred_to_player": True, "success": True,
+                "reason": reason, "player_name": pc_name, "deferred_to_player": True, "success": True,
             }
 
     # There is no "opportunity-attack" Foundry message type — sending one got

@@ -263,6 +263,8 @@ class GameLoop:
         # GM pacing state
         self._idle_timer_task: Optional[asyncio.Task] = None
         self._player_message_count: int = 0
+        self._seen_rolls = collections.deque(maxlen=256)
+        self._pending_checks: dict[str, str] = {}
         # Consecutive idle nudges fired with no player response since — backs
         # off the idle timeout on each one (30s, 48s, 77s, ... capped) so a
         # genuine lull gets a fast first nudge without turning into nagging if
@@ -570,6 +572,8 @@ class GameLoop:
         campaign silently muting a player in the next one who happened to
         share a name. Called when a campaign is (re)loaded.
         """
+        self._pending_checks.clear()
+        self._seen_rolls.clear()
         self._ai_controlled_speakers = {
             settings.ai_name,
             self.foundry._ai_name if self.foundry and self.foundry._ai_name else settings.ai_name,
@@ -620,11 +624,98 @@ class GameLoop:
             if action.get("type") == "speak" and action.get("npc_name"):
                 await self.register_ai_speaker(action["npc_name"])
 
+    def _remember_check(self, result: dict) -> None:
+        if not result.get("success"):
+            return
+        prompt = result.get("type") == "prompt_player"
+        if not (prompt or result.get("deferred_to_player") or result.get("deferred_players")):
+            return
+        try:
+            params = json.loads((result.get("_audit") or {}).get("params") or "{}")
+        except ValueError:
+            params = {}
+        if prompt:
+            question = params.get("question", "")
+            if re.search(r"\b(roll|check|save|saving throw|dc)\b", question, re.I):
+                self._pending_checks[result["player_id"]] = question
+            return
+        check = result.get("skill") or result.get("ability") or result.get("item") or result["type"]
+        if result.get("ability"):
+            check += " saving throw"
+        if result.get("dc") is not None:
+            check += f" (private DC {result['dc']})"
+        reason = params.get("reason") or params.get("flavor") or result.get("item")
+        if reason and reason != check:
+            check += f" for {reason}"
+        owners = self.state_tracker.state.player_actors
+        for name in result.get("deferred_players") or [result.get("player_name") or result.get("speaker")]:
+            if name:
+                self._pending_checks[owners.get(name) or name] = check
+
+    def _describe_rolls(self, message: dict, speaker: str) -> str:
+        flags = message.get("flags") or {}
+        dnd = flags.get("dnd5e") or {}
+        info = dnd.get("roll") or {}
+        flavor = _plain_text(message.get("flavor"))
+        if (flags.get("core", {}).get("initiativeRoll") or dnd.get("initiativeRoll")
+                or re.search(r"\binitiative\b", flavor, re.I)):
+            return ""
+
+        def label(value):
+            if isinstance(value, dict):
+                return value.get("name") or value.get("type") or value.get("id")
+            return value
+
+        details = [label(info.get(k) or dnd.get(k)) for k in ("item", "activity", "skill", "ability")]
+        lines = []
+        for index, roll in enumerate(message.get("rolls") or []):
+            total = roll.get("total")
+            kind = roll.get("type") or ""
+            if kind in ("Roll", "D20Roll", "Object"):
+                kind = ""
+            kind = kind or info.get("type") or ""
+            if not isinstance(total, (int, float)) or "initiative" in kind.lower():
+                continue
+            # A midi update can include the whole card again, including earlier rolls.
+            key = (message.get("id"), index, roll.get("formula"), total)
+            if key[0]:
+                if key in self._seen_rolls:
+                    continue
+                self._seen_rolls.append(key)
+            die = next((x.get("result") for d in roll.get("dice", []) if d.get("faces") == 20
+                        for x in d.get("results", []) if x.get("active", True)), None)
+            if die is None:
+                die = 20 if roll.get("isCritical") else 1 if roll.get("isFumble") else None
+            natural = f" (natural {die})" if die in (1, 20) else ""
+            purpose = " ".join(str(v) for v in [flavor, *details, kind] if v) or roll.get("formula") or "dice"
+            if "damage" not in purpose.lower() and (not roll.get("formula") or "d20" in roll["formula"]):
+                author = message.get("author") or message.get("user") or {}
+                uid = author.get("id") if isinstance(author, dict) else author
+                requested = self._pending_checks.pop(uid, None) or self._pending_checks.pop(speaker, None)
+                if requested:
+                    purpose += f" (requested check: {requested})"
+            lines.append(f"{speaker} rolled {total}{natural} for {purpose}.")
+        return " ".join(lines)
+
     async def handle_message(self, inner: dict):
         """Process a normalized chat message supplied by any transport."""
         try:
             content = _plain_text(inner.get("content", inner.get("message", "")))
             speaker = self._speaker_name(inner)
+
+            flags = inner.get("flags") or {}
+            dnd = flags.get("dnd5e") or {}
+            is_roll = bool(inner.get("isRoll") or inner.get("rolls"))
+            if is_roll:
+                # Empty roll content is valid. Check the original echo and whisper metadata first.
+                if (not self._running or self._is_gm_author(inner)
+                        or not await self._is_player_message({**inner, "content": content or "[roll]"})):
+                    return
+                content = self._describe_rolls(inner, speaker)
+                if not content:
+                    return
+            elif (dnd.get("messageType") == "usage" or dnd.get("activity") or "midi-qol" in flags):
+                return
 
             # Enforce maximum message length to prevent context exhaustion
             # and DoS via extremely long player messages.
@@ -642,7 +733,7 @@ class GameLoop:
             # _is_player_message intentionally drops) start a session or resume
             # the AI, while preventing players from impersonating the GM or
             # driving control via /gm. Only GM-tier senders are honored.
-            is_gm_command = (
+            is_gm_command = not is_roll and (
                 content.startswith("/gm ")
                 or content.startswith("/ask ")
                 or content.strip() == "/ask"
@@ -666,7 +757,7 @@ class GameLoop:
                 return
 
             # Skip non-player messages
-            if not await self._is_player_message(inner):
+            if not is_roll and not await self._is_player_message(inner):
                 return
 
             prologue_interrupt = getattr(self.foundry, "_prologue_interrupt_event", None)
@@ -679,7 +770,7 @@ class GameLoop:
             if not self._running:
                 return
 
-            if content.startswith("/npc ") or content.strip() == "/npc":
+            if not is_roll and (content.startswith("/npc ") or content.strip() == "/npc"):
                 await self._handle_npc_chat(speaker, content)
                 self._reset_idle_timer()     # the quiet starts when the NPC has finished answering
                 return
@@ -1166,6 +1257,7 @@ class GameLoop:
         session_id = session_info["session_id"]
         campaign = session_info.get("campaign") or ""
         for result in dispatch_results:
+            self._remember_check(result)
             # The dispatcher stamps every result with `_audit` (actions/audit.py):
             # the consequential flag and a bounded parameter summary. Folding it
             # in here makes ACTION_RESOLVED the durable audit trail instead of
@@ -1948,18 +2040,13 @@ class GameLoop:
         spawn(self._combat_loop.start_combat_loop(scene_tokens))
 
     async def _handle_roll_event(self, data: dict):
-        """Handle dice roll events — update state if in combat."""
+        """Create events arrive via chat. Only updated cards need a second route."""
         try:
-            roll_data = data.get("data", data)
-            roll_result = roll_data.get("roll", roll_data.get("total", 0))
-            speaker = roll_data.get("speaker", "Unknown")
-            self._note_player_activity()
-
-            # If in combat, track roll results
-            if self.state_tracker.state.mode == "combat":
-                # Could update NPC/PC HP based on roll results
-                # For now, just log
-                logger.info(f"Roll by {speaker}: {roll_result}")
+            roll = data.get("data", data)
+            if isinstance(roll.get("message"), dict):
+                await self.handle_message(roll["message"])
+            else:
+                self._note_player_activity()
         except Exception as e:
             logger.error(f"Error handling roll event: {e}", exc_info=True)
 
