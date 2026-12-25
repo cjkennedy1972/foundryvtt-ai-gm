@@ -64,6 +64,8 @@ async def test_select_world_links_first_world_and_matches_by_name_or_id():
          patch("campaign.obsidian_sync.link_world_to_campaign") as link:
         assert await cr._select_playwright_world("C", s) is None
     link.assert_called_once_with("C", "valenthal", "v1")
+    assert s.connected_world["id"] == "v1"
+    assert s.linked_campaign == s.foundry_client.linked_campaign == "C"
     with patch("campaign.obsidian_sync.get_campaign_world", return_value={"world_name": "valenthal", "world_id": ""}):
         assert await cr._select_playwright_world("C", s) is None
     with patch("campaign.obsidian_sync.get_campaign_world", return_value={"world_name": "other", "world_id": "v1"}):
@@ -169,7 +171,7 @@ def test_start_bare_engine_still_opens_a_session():
 def test_start_world_mismatch_is_409_and_creates_no_session():
     s = _state()
     s.foundry_client.execute_js = AsyncMock(return_value={"result": {"title": "valenthal", "id": "other"}})
-    # first (select) check passes by name; second (session) check compares ids
+    # A matching title must not override a mismatched world ID.
     with patch("campaign.obsidian_sync.get_campaign_world", return_value={"world_name": "valenthal", "world_id": "v1"}):
         resp = _client(s).post("/api/campaign/start", json={"campaign_name": "C"})
     assert resp.status_code == 409 and "CAMPAIGN_WORLD_MISMATCH" in resp.text

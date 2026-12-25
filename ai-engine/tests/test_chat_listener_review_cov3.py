@@ -222,7 +222,9 @@ def test_start_session_creates_resets_state_rehydrates_npcs_and_opens(monkeypatc
     ll._reset_idle_timer = MagicMock()
     loaded = SimpleNamespace(npcs={"n": 1}, relationships={"r": 2})
     monkeypatch.setattr(cl.npc_persistence, "load", AsyncMock(return_value=loaded))
+    ll.foundry.get_player_actor_mapping = AsyncMock(return_value={"actor_names": {"Hero": "u1"}})
     run(ll._cmd_start_session("Camp"))
+    ll.state_tracker.state.set_player_actors.assert_called_once_with({"Hero": "u1"})
     sid = ll.db.create_session.await_args.args[0]
     assert ll.db.create_session.await_args.args[1] == "Camp"
     ll.llm.set_usage_context.assert_called_once_with(sid, "Camp")

@@ -289,3 +289,28 @@ def test_paused_movement_does_not_trace_a_path_through_a_pit():
         assert not f.data["explored"].get("dangers")
 
     run(play())
+
+
+def test_dark_search_requires_vision_in_range():
+    f = Foundry(world([pc(500, 200)], darkness=1, globalLight=False))
+    e = explorer(f)
+    for reach in (0, 5):
+        f.data["party"][0]["darkvision"] = reach
+        assert not run(e.searched({"token": "g"}, "prc", 30))
+        assert not f.saved
+    f.data["party"][0]["darkvision"] = 60
+    assert run(e.searched({"token": "g"}, "prc", 30)) == ["Hidden Pit"]
+
+
+@pytest.mark.parametrize("destination", [600, 900])
+def test_floor_transition_checks_arrival_without_tracing_path(destination):
+    f = Foundry(world([pc(600, 200, level="lower", passive=10)], notes=[
+        {"label": name, "x": 650, "y": 250, "levels": [level]}
+        for name, level in [("K1: Hall", "lower"), ("K2: Crypt", "upper")]]))
+    f.data["secrets"][0]["levels"] = ["upper"]
+    e = explorer(f)
+    run(e.look())
+    f.data["party"][0].update(x=destination, level="upper")
+    run(e.look())
+    beats = e.take_beats()
+    assert "entered K2: Crypt" in beats and "stepped" not in beats

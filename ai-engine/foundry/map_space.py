@@ -267,17 +267,23 @@ def steps_on(data: Dict, token: Dict, danger: Dict, before: Optional[Point] = No
                for x, y in path)
 
 
+def perceived_light(data: Dict, token: Dict, danger: Dict) -> str:
+    """Light at the target after applying the observer's vision range."""
+    light = _light_at(data, danger["at"], token.get("level"))
+    reach = token.get("darkvision") or 0
+    if light == "dark" and reach > 0 and distance_to(data, token, danger) <= reach:
+        return "dim"
+    return light
+
+
 def notices(data: Dict, token: Dict, danger: Dict) -> bool:
     """Whether the character's passive Perception reveals the danger, by the light and weather they stand in."""
     score = token.get("passive")
     if not danger["passive"] or score is None:
         return False
-    light = _light_at(data, danger["at"], token.get("level"))
+    light = perceived_light(data, token, danger)
     if light == "dark":
-        sees = token.get("darkvision") or 0
-        if not sees or sees < distance_to(data, token, danger):
-            return False
-        light = "dim"                           # darkvision sees in darkness as if it were dim light
+        return False
     sheltered = any("suppressWeather" in (r.get("does") or []) for r in token.get("regions") or [])
     if light == "dim" or (data.get("weather") in OBSCURING and not sheltered):
         score -= 5                              # disadvantage on a passive score

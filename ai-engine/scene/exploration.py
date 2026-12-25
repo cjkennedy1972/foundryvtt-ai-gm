@@ -59,7 +59,7 @@ class Exploration:
         self.is_gm = lambda message: False
         self._beats: deque = deque()
         self._presented = ()
-        self._at: Dict[Tuple[str, str], Tuple[map_space.Point, float]] = {}     # (scene, token) -> centre, elevation
+        self._at: Dict[Tuple[str, str], Tuple[map_space.Point, float, Optional[str]]] = {}     # (scene, token) -> centre, elevation
         self._room: Dict[Tuple[str, str], str] = {}     # the last room each was in; a corridor does not change it
         self._unsaved: Dict[str, Dict[str, Any]] = {}   # scene -> what Foundry refused to store, tried again next time
         self._ambience = ""
@@ -159,10 +159,13 @@ class Exploration:
 
             movers = []
             for pc in party:
-                now = (map_space.centre(data, pc), pc.get("elevation") or 0)
+                now = (map_space.centre(data, pc), pc.get("elevation") or 0, pc.get("level"))
                 before = self._at.get((scene, pc["id"]))
                 self._at[(scene, pc["id"])] = now
                 if now != before:
+                    # A floor transition is an arrival, not a walk across the new floor.
+                    if before and before[2] != now[2]:
+                        before = (now[0], before[1], before[2])
                     movers.append((pc, before))
             if not movers:
                 return False
@@ -225,7 +228,8 @@ class Exploration:
             self._recall(data["id"], data)
             near = [d for d in map_space.dangers(data)
                     if not d["known"] and map_space.in_reach(data, pc, d, map_space.SEARCH_FEET)]
-            found = [d for d in near if skill in d["skills"] and total >= d["dc"]]
+            found = [d for d in near if skill in d["skills"] and total >= d["dc"]
+                     and map_space.perceived_light(data, pc, d) != "dark"]
             flags: Dict[str, Any] = {}
             met: List[Dict] = []
             for d in found:

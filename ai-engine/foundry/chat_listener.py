@@ -3395,6 +3395,7 @@ class GameLoop:
 
         if self.state_tracker:
             await self.state_tracker.set_campaign(campaign_name)
+            await self._update_player_actors()
         session_id = str(uuid.uuid4())
         await self.db.create_session(session_id, campaign_name)
         # A prior session may have paused the listener after exhausting its
