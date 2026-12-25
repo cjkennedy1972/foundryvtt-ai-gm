@@ -125,6 +125,8 @@ The engine does not connect to Foundry at this point. It connects when you start
 
 ## Step 6: Connect FoundryVTT
 
+To check the login before starting play, send `POST /api/foundry/connect`. It returns `connected` and the active world’s `world.id` and `world.title`. It leaves the world and session unchanged.
+
 1. In FoundryVTT v14, create the world you want to play in, with the D&D 5e system
 2. Create a dedicated GM user for the engine (for example `ai-gm`) with a password
 3. In `ai-engine/.env`, set `FOUNDRY_USERNAME` and `FOUNDRY_PASSWORD` to that user, and `FOUNDRY_URL` to your Foundry server (default `http://localhost:30000`)
@@ -162,6 +164,7 @@ All settings are configured via `.env` (created from `.env.example`):
 | `LLM_API_KEY` | *(empty)* | API key for remote LLM (OpenAI only) |
 | `LLM_BASE_URL` | `http://localhost:8800/v1` | LLM endpoint URL |
 | `MODEL` | *(required)* | Model name (must be set) |
+| `LLM_TOKEN_BUDGET` | `30000000` | Session limit for prompt and completion tokens combined. Set a lower cap for metered models or 0 to disable the limit. |
 
 ### Foundry Connection
 

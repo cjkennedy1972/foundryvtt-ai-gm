@@ -96,3 +96,15 @@ def test_a_refused_action_is_recorded_and_the_run_carries_on():
     assert report["steps"][0]["errors"] == ["RuntimeError: move refused: not owner"]
     assert report["steps"][1]["actions"] == [{"say": "still here"}]
     assert report["failed"] == 1
+
+
+def test_hidden_names_in_scenario_fail_the_step():
+    from playtest.scenario import parse_scenario
+
+    _, steps = parse_scenario({"name": "temple", "hidden": ["Treant"], "steps": [
+        {"player": "A", "say": "Hello?", "wait_for_gm": True},
+        {"player": "A", "say": "Again?", "wait_for_gm": True, "hidden": []},
+    ]})
+    report = run(steps, {"A": FakeBot("A", [], reply_after="Two treants stir.")})
+    assert report["failed"] == 1
+    assert report["steps"][0]["scores"]["secret_leak"]["score"] == 0

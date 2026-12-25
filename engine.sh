@@ -62,7 +62,7 @@ health() {
 
 cmd_status() {
     local pid
-    pid="$(engine_pid)"
+    pid="$(engine_pid)" || exit $?
     if [[ -z "$pid" ]]; then
         say "engine: not running (nothing listening on port $PORT)"
         return 1
@@ -90,7 +90,7 @@ PY
 
 cmd_start() {
     local pid
-    pid="$(engine_pid)"
+    pid="$(engine_pid)" || exit $?
     if [[ -n "$pid" ]]; then
         say "engine: already running, pid $pid"
         say "admin UI: http://localhost:$PORT/admin"
@@ -103,7 +103,8 @@ cmd_start() {
     # Start-up output is appended to engine.out. Show the log lines from this start as they appear.
     local shown=0
     [[ -f "$OUT" ]] && shown="$(wc -l < "$OUT" | tr -d ' ')"
-    ( cd "$ENGINE_DIR" && nohup "$PYTHON" main.py >>"$OUT" 2>&1 & )
+    ( cd "$ENGINE_DIR" && exec nohup "$PYTHON" main.py ) </dev/null >>"$OUT" 2>&1 &
+    local child=$!
     say "engine: starting…"
 
     local waited=0 now
@@ -113,6 +114,12 @@ cmd_start() {
         if (( now > shown )); then
             sed -n "$((shown + 1)),${now}p" "$OUT" | grep -E '\[(INFO|WARNING|ERROR)\]' | cut -c1-160 | sed 's/^/  | /'
             shown=$now
+        fi
+        if ! kill -0 "$child" 2>/dev/null; then
+            wait "$child"
+            say "engine: exited during startup (status $?)." >&2
+            tail -n 15 "$OUT" >&2
+            exit 4
         fi
         if [[ -n "$(health)" ]]; then
             print_ready
@@ -140,7 +147,7 @@ print_ready() {
 
 cmd_stop() {
     local pid
-    pid="$(engine_pid)"
+    pid="$(engine_pid)" || exit $?
     if [[ -z "$pid" ]]; then
         say "engine: not running"
         return 0

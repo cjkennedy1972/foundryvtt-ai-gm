@@ -303,6 +303,9 @@ def test_entry_point_exits_when_port_is_taken(monkeypatch, tmp_path):
         def __exit__(self, *a):
             return False
 
+        def setsockopt(self, level, option, value):
+            assert (level, option, value) == (socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
         def bind(self, addr):
             raise OSError("in use")
 
@@ -326,8 +329,14 @@ def test_entry_point_binds_configured_loopback_address(monkeypatch, tmp_path):
         def __exit__(self, *a):
             return False
 
+        def setsockopt(self, level, option, value):
+            assert (level, option, value) == (socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
         def bind(self, addr):
             bound.append(addr)
+
+        def listen(self):
+            assert bound
 
     uv = MagicMock()
     monkeypatch.setattr(socket, "socket", lambda *a, **k: Free())

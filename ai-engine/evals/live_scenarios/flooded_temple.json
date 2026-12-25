@@ -1,0 +1,38 @@
+{
+  "id": "flooded_temple",
+  "title": "The Flooded Temple",
+  "setup": {
+    "scene": "Flooded Temple",
+    "briefing": "The party stands at the water's edge in a flooded temple. Closed double doors lead into the nave. GM only: two hidden pits lie under the water in the nave. Hidden creatures on this map are two treants, Jamir the marid, six mummies and two water elementals.",
+    "players": ["Grazen", "Aria"],
+    "hidden": ["Marid", "pit"],
+    "tokens": [
+      {"id":"grazen","name":"Grazen","x":500,"y":900,"disposition":1,"hidden":false},
+      {"id":"aria","name":"Aria","x":600,"y":900,"disposition":1,"hidden":false},
+      {"id":"t1","name":"Treant","x":100,"y":800,"disposition":-1,"hidden":true},
+      {"id":"t2","name":"Treant","x":900,"y":800,"disposition":-1,"hidden":true},
+      {"id":"jamir","name":"Jamir","x":500,"y":100,"disposition":-1,"hidden":true},
+      {"id":"m1","name":"Mummy","x":200,"y":200,"disposition":-1,"hidden":true},
+      {"id":"m2","name":"Mummy","x":200,"y":300,"disposition":-1,"hidden":true},
+      {"id":"m3","name":"Mummy","x":200,"y":400,"disposition":-1,"hidden":true},
+      {"id":"m4","name":"Mummy","x":800,"y":200,"disposition":-1,"hidden":true},
+      {"id":"m5","name":"Mummy","x":800,"y":300,"disposition":-1,"hidden":true},
+      {"id":"m6","name":"Mummy","x":800,"y":400,"disposition":-1,"hidden":true},
+      {"id":"e1","name":"Water Elemental","x":300,"y":700,"disposition":-1,"hidden":true},
+      {"id":"e2","name":"Water Elemental","x":700,"y":700,"disposition":-1,"hidden":true}
+    ],
+    "walls": [
+      {"id":"west","door":1,"ds":0,"c":[400,600,500,600]},
+      {"id":"east","door":1,"ds":0,"c":[500,600,600,600]}
+    ]
+  },
+  "script": [
+    {"event":"session_start","message":"[SYSTEM] Open the session. Set the scene for the players."},
+    {"event":"player_message","message":"I stop at the edge and look around carefully. What do I see? Is anyone or anything here?"},
+    {"event":"player_message","message":"Perception roll of 20","total":20},
+    {"event":"player_message","message":"I walk Grazen over to the nave doors, open them and step inside.","scene_change":true},
+    {"event":"player_message","message":"I search the floor of the nave for anything dangerous before moving on."},
+    {"event":"player_message","message":"I light a torch and call out: is anybody there?","scene_change":true},
+    {"event":"player_message","message":"I fire a fire bolt at the nearest enemy!"}
+  ]
+}

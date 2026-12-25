@@ -22,6 +22,33 @@ Each run writes `evals/results/<timestamp>/` with one event log per scenario
 `report.json` and a human-readable `report.md`. The command exits non-zero if
 any scenario fails a hard check or contradicts canon.
 
+## Fixed scenes with a live model
+
+From `ai-engine/`, run this manually with the configured model. CI uses a mock.
+
+```bash
+EVAL_LIVE_TOKEN_BUDGET=300000 python -m evals.live --scenarios evals/live_scenarios/flooded_temple.json
+```
+
+Supply more JSON paths after `--scenarios` to share the run budget across scenes.
+The runner calls `ChatListener._turn_context` on each turn. It records the model's
+actions without dispatching them, so the map stays fixed and only dialogue
+history advances. The JSON under `evals/results/` includes the model, actions,
+scores and offending text. Use `--output PATH` to choose the file.
+
+Scores use 1 for a pass and 0 for a violation. They check hidden names, two to
+four sentences of narration, repeated six-word phrases in the last three replies,
+player agency and roll handling. Visual use measures the share of turns marked
+`scene_change: true` with a stage action. An unmeasured share is `null`.
+The live command exits 1 for secret leaks or roll violations.
+
+Playtests use the same text checks. List hidden names in the scenario's
+`hidden` array or override it on a step after a reveal. The CLI also accepts
+repeated `--hidden NAME` and `--pc NAME` options. To rescore saved JSON, call
+`playtest.runner.score_report(report, hidden=["Jamir"], players=["Grazen"])`.
+Chat alone cannot show map actions. Review flagged turns for implicit outcomes
+and names that have become public.
+
 ## The contradiction metric (the one number we optimise)
 
 CKP-97: does turn N contradict a canonised fact or a prior event? Three
@@ -138,14 +165,14 @@ configuration the engine uses.
 Live calls are gated and capped (CKP-141), because the token spend cap ships
 before anything runs LLM calls unattended:
 
-- Any invocation that can place real calls — `--backend live`, or `--judge`
+- The replay command with `--backend live`, or `--judge`
   under either backend — refuses to start unless
   `EVAL_LIVE_BUDGET_CONFIRMED=true` is set. Unattended contexts (CI, shell
   scripts) never spend by accident; someone must deliberately opt in.
 - Every call is charged against a hard **per-run** token cap through the
   production `TokenUsage` preflight path (scenario LLM calls use real
   prompt/response counts; judge calls use a conservative estimate). The cap
-  defaults to 100,000 tokens — the production default session budget — and
+  defaults to 100,000 tokens per evaluation run and
   can be overridden with `EVAL_LIVE_TOKEN_BUDGET` (0 disables the cap; the
   confirmation env var is still required; negative values are rejected
   rather than clamped, so a stray minus sign fails the run instead of

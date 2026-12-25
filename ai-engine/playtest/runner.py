@@ -10,6 +10,7 @@ import time
 from dataclasses import asdict
 from typing import Any, Dict, List, Mapping
 
+from evals.story import failed, score_turn, visible_text
 from playtest.bot import PlayerBot
 from playtest.scenario import Step, new_gm_messages
 
@@ -52,7 +53,7 @@ async def _await_gm(bot: PlayerBot, seen: set, gm_name: str, step: Step, started
 
 
 async def run_scenario(name: str, steps: List[Step], bots: Mapping[str, PlayerBot], gm_name: str,
-                       *, settle: float = 5.0, poll: float = 2.0) -> Dict[str, Any]:
+                       *, settle: float = 5.0, poll: float = 2.0, hidden=(), players=()) -> Dict[str, Any]:
     report: Dict[str, Any] = {"scenario": name, "steps": [], "failed": 0}
     for index, step in enumerate(steps, 1):
         bot = bots[step.player]
@@ -66,7 +67,24 @@ async def run_scenario(name: str, steps: List[Step], bots: Mapping[str, PlayerBo
                 entry.update(await _await_gm(bot, seen, gm_name, step, started, settle, poll))
         except Exception as e:
             entry["errors"].append(f"{type(e).__name__}: {e}")
-        if entry["errors"] or entry["timed_out"]:
-            report["failed"] += 1
+        entry["hidden"] = list(step.hidden) + list(hidden)
         report["steps"].append(entry)
+    return score_report(report, players=players or list(bots))
+
+
+def score_report(report, *, hidden=(), players=()):
+    """Score new or saved chat reports. Player clients cannot observe stage actions."""
+    recent = []
+    report["failed"] = 0
+    for entry in report["steps"]:
+        failed_step = bool(entry["errors"] or entry["timed_out"])
+        if entry["replies"]:
+            actions = [{"type": "narrate", "text": m["content"]} for m in entry["replies"]]
+            line = " ".join(a["say"] for a in entry["actions"] if "say" in a)
+            total = next((a["total"] for a in entry["actions"] if "total" in a), None)
+            entry["scores"] = score_turn(line, actions, total=total, recent=recent,
+                                         hidden=hidden or entry.get("hidden", ()), players=players)
+            recent.append(visible_text(actions))
+            failed_step |= failed(entry["scores"])
+        report["failed"] += int(failed_step)
     return report

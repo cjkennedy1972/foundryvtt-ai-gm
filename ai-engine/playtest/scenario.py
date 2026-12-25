@@ -35,6 +35,7 @@ class Step:
     move: Optional[Move]
     wait_for_gm: bool
     timeout: float
+    hidden: tuple[str, ...] = ()
 
 
 def _parse_move(raw: Any, where: str) -> Move:
@@ -83,7 +84,10 @@ def parse_scenario(data: Dict[str, Any]) -> Tuple[str, List[Step]]:
         timeout = raw.get("timeout", DEFAULT_TIMEOUT)
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not 1 <= timeout <= MAX_TIMEOUT:
             raise ScenarioError(f"{where}: 'timeout' must be between 1 and {int(MAX_TIMEOUT)} seconds")
-        steps.append(Step(player, say, roll, parsed_move, wait, float(timeout)))
+        hidden = raw.get("hidden", data.get("hidden", []))
+        if not isinstance(hidden, list) or not all(isinstance(h, str) and h.strip() for h in hidden):
+            raise ScenarioError(f"{where}: hidden must list names")
+        steps.append(Step(player, say, roll, parsed_move, wait, float(timeout), tuple(hidden)))
 
     return name.strip(), steps
 

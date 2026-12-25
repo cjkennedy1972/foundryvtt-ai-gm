@@ -85,8 +85,7 @@ LIVE_CONFIRM_ENV = "EVAL_LIVE_BUDGET_CONFIRMED"
 #: Env var overriding the per-run token cap for live calls.
 LIVE_BUDGET_ENV = "EVAL_LIVE_TOKEN_BUDGET"
 
-#: Hard per-run token cap for live calls — matches the production default
-#: session budget (config.settings.llm_token_budget).
+#: The evaluation cap is independent of the longer production session budget.
 DEFAULT_LIVE_TOKEN_BUDGET = 100_000
 
 
@@ -259,7 +258,7 @@ async def run_scenario(scenario: Scenario, backend: str,
     npc_registry = MockNPCRegistry(setup.get("npcs"))
 
     if backend == "scripted":
-        llm = _scripted_llm(scenario)
+        llm = RecordingLLM(_scripted_llm(scenario))
     else:
         llm = _live_llm(scenario)
         if usage_tracker is not None:
