@@ -262,7 +262,7 @@ class UpdateVisionAction(BaseModel):
     """update vision and fog of war."""
 
     token_id: str = Field(..., min_length=1)
-    vision_range: float = Field(..., ge=0, le=1000, description="Vision range in feet")
+    vision_range: Optional[float] = Field(None, ge=0, le=1000, description="Vision range in feet; omit to leave it alone")
     has_light: bool = Field(False, description="Token has a light source")
     light_radius: Optional[float] = Field(None, ge=0, le=500, description="Light radius in feet")
 

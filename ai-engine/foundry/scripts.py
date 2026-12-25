@@ -430,9 +430,9 @@ return {{ok: true, used: true, remaining: newValue, pact: key === 'pact'}};
 
 
 def set_token_vision(
-    token_id: str, vision_range: float, light_radius: Optional[float] = None
+    token_id: str, vision_range: Optional[float] = None, light_radius: Optional[float] = None
 ) -> str:
-    """Set a token's sight range, and optionally its light source.
+    """Set a token's sight range, its light source, or both.
 
     Writes the Token document directly, the way move_token does, rather than
     going through the Foundry's update-canvas-document: FoundryClient.canvas_update
@@ -442,13 +442,15 @@ def set_token_vision(
     Resolves the token inside Foundry by id, actor id, actor uuid or name,
     because the model passes all four. A light_radius sets bright light to half
     the radius, per the 5e rules for a light source; omitting it leaves whatever
-    the token already carries alone, so setting vision does not put out a torch.
+    the token already carries alone, so setting vision does not put out a torch,
+    and omitting vision_range leaves a character's darkvision alone. A
+    light_radius of 0 puts the light out.
 
     Returns {ok, id, name} or {ok: false, error}.
     """
     want_json = json.dumps(str(token_id))
     # repr(float('inf')) is the bare identifier `inf`, which is a ReferenceError in JS.
-    if not math.isfinite(float(vision_range)) or (light_radius is not None and not math.isfinite(float(light_radius))):
+    if any(v is not None and not math.isfinite(float(v)) for v in (vision_range, light_radius)):
         raise ValueError("vision_range and light_radius must be finite numbers")
     parts = [
         f"const want={want_json};const wl=want.toLowerCase();const short=wl.split('.').pop();",
@@ -458,13 +460,18 @@ def set_token_vision(
         "||s.tokens.find(t=>t.actor?.uuid&&t.actor.uuid.toLowerCase()===wl)",
         "||s.tokens.find(t=>(t.name||'').toLowerCase()===wl);",
         "if(!tok)return{ok:false,error:'token not found',tried:want};",
-        f"const upd={{'sight.enabled':true,'sight.range':{float(vision_range)!r}}};",
+        "const upd={};",
     ]
+    if vision_range is not None:
+        parts.append(f"upd['sight.enabled']=true;upd['sight.range']={float(vision_range)!r};")
     if light_radius is not None:
         parts.append(
             f"upd['light.dim']={float(light_radius)!r};"
             f"upd['light.bright']={float(light_radius) / 2!r};"
         )
+        if light_radius:
+            parts.append("if(!tok.light?.color)Object.assign(upd,{'light.color':'#ff9a3c','light.alpha':0.35,"
+                         "'light.animation':{type:'torch',speed:2,intensity:2}});")
     parts.extend([
         "await tok.update(upd);",
         "return{ok:true,id:tok.id,name:tok.name};",

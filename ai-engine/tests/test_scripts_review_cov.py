@@ -97,4 +97,4 @@ def test_set_token_vision_rejects_non_finite_numbers():
             scripts.set_token_vision("t", bad)
         with pytest.raises(ValueError):
             scripts.set_token_vision("t", 60, light_radius=bad)
-    assert "'sight.range':60.0" in scripts.set_token_vision("t", 60)
+    assert "upd['sight.range']=60.0" in scripts.set_token_vision("t", 60)

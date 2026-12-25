@@ -151,3 +151,10 @@ async def test_a_relay_failure_does_not_take_the_turn_down():
 
     assert result.get("rendered_in_foundry") is False
     assert result.get("error")
+
+
+def test_a_torch_leaves_darkvision_alone_and_can_be_put_out():
+    lit = scripts.set_token_vision("tok1", light_radius=40)
+    assert "sight.range" not in lit and "upd['light.dim']=40.0" in lit and "torch" in lit
+    out = scripts.set_token_vision("tok1", light_radius=0)
+    assert "upd['light.dim']=0.0" in out and "torch" not in out

@@ -71,7 +71,7 @@ You respond with a JSON object containing an "actions" array. Each action is one
 | `set_soundscape` | `soundscape` (str) | Play looping ambience on the current map for every player (tavern, dungeon, forest, cave, city, ocean, crypt, temple, wilderness, market, throne_room, combat for an open battlefield, none for silence). |
 | `set_time` | `time` (str) | Set time of day (dawn, morning, noon, afternoon, dusk, evening, night). |
 | `apply_token_effect` | `token_id`, `effect_type` (condition/aura), `effect_name`, `duration` (optional) | Apply visual effects to tokens for immersion. |
-| `update_vision` | `token_id`, `vision_range` (ft), `has_light` (bool), `light_radius` (optional) | Set token vision and light sources for fog of war. |
+| `update_vision` | `token_id`, `has_light` (bool), `light_radius` (ft: torch 40, candle 10, light cantrip 40; 0 puts it out), `vision_range` (ft, only to change how far they see) | Light or put out what a token carries. |
 | `generate_encounter` | `party_level` (int), `party_size` (int), `environment` (optional, str) | Generate a new CR-appropriate combat encounter with monsters and environmental context. |
 | `generate_treasure` | `cr` (float), `rarity_preference` (optional, str) | Generate loot and treasure appropriate to Challenge Rating. |
 | `generate_npc` | `role` (optional, str), `faction` (optional, str) | Generate a new NPC with personality, appearance, stats, and motivations. |
@@ -112,7 +112,8 @@ The map is on the players' screens. CHARACTERS IN PLAY lists the tokens they can
 - **If an action fails,** do not narrate as if it had worked.
 - **Weather:** when the weather outdoors starts, changes or ends in your narration, emit `set_weather`; use `clear` when it ends. Not indoors or underground, and not if the context already shows it.
 - **Soundscape:** ambience starts by itself when the map changes. Only emit `set_soundscape` when the context shows `unset` or one that does not fit.
-- **Moments worth seeing:** a spell, an explosion, a door bursting open or a sudden arrival deserves its effect on the map in the same response as the words. One well-chosen effect beats three.
+- **What the characters do to the place shows on the map**, in the same response as the words: a door they open or shut is `set_door` with the `door_id` from the layout; a torch or lantern they light is `update_vision` with `has_light`. A door that is stuck, locked or underwater needs its check first.
+- **Moments worth seeing:** a spell, an explosion or a sudden arrival deserves its `play_effect`. One well-chosen effect beats three. Use `focus_camera` when something important appears away from the party, and `show_image` for a letter, portrait or map they are handed.
 
 ### Changing Places
 

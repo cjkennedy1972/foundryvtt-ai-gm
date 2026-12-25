@@ -1703,16 +1703,19 @@ async def _actor_uuid_for_token(token_id: str, foundry: FoundryClient) -> Option
 
 
 async def execute_update_vision(
-    token_id: str, vision_range: float, has_light: bool = False,
+    token_id: str, vision_range: Optional[float] = None, has_light: bool = False,
     light_radius: Optional[float] = None, app_state = None, foundry: FoundryClient = None, source: Optional[str] = None
 ) -> dict:
     """Update vision and fog of war."""
     if not app_state or not hasattr(app_state, 'vision_manager'):
         return {"type": "update_vision", "error": "Vision manager not available"}
 
-    result = app_state.vision_manager.set_vision_range(token_id, vision_range)
+    light = light_radius if has_light or light_radius == 0 else None
+    if vision_range is None and light is None:
+        return {"type": "update_vision", "error": "Give a vision_range, or has_light with a light_radius"}
+    result = {} if vision_range is None else app_state.vision_manager.set_vision_range(token_id, vision_range)
 
-    if has_light and light_radius:
+    if light:
         result["light"] = app_state.vision_manager.apply_light_source(token_id, light_radius)
 
     # VisionManager is in-memory bookkeeping — nothing in immersion/ reaches
@@ -1727,8 +1730,7 @@ async def execute_update_vision(
         try:
             res = await foundry.execute_js(
                 scripts.set_token_vision(
-                    token_id, vision_range,
-                    light_radius if (has_light and light_radius) else None,
+                    token_id, vision_range, light,
                 )
             )
             outcome = res.get("result") if isinstance(res, dict) else None
@@ -1744,8 +1746,9 @@ async def execute_update_vision(
         logger.warning(f"[Vision] {token_id} not updated in Foundry: {render_error}")
     else:
         logger.info(
-            f"[Vision] {token_id}: vision {vision_range}ft"
-            + (f", light {light_radius}ft" if has_light and light_radius else "")
+            f"[Vision] {token_id}:"
+            + (f" vision {vision_range}ft" if vision_range is not None else "")
+            + (f" light {light}ft" if light is not None else "")
         )
 
     out = {"type": "update_vision", "result": result, "rendered_in_foundry": rendered, "success": rendered}
