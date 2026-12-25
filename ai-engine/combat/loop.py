@@ -17,6 +17,7 @@ from events.types import SOLO_DEATH_SETBACK
 from state.tracker import GameStateTracker
 from context.loader import CampaignLoader
 from context.campaign_memory import TRANSCRIPT_START, TRANSCRIPT_END
+from combat.choreography import CombatChoreographer
 from combat.foundry_state import TOKEN_STATE, award_xp
 from llm.usage import TokenBudgetExceeded
 
@@ -118,6 +119,9 @@ class CombatLoop:
         self._has_autoanimations = "autoanimations" in self._active_modules
         logger.info(f"[Combat] Initialized with modules: midi-qol={self._has_midi_qol}, "
                     f"dae={self._has_dae}, autoanimations={self._has_autoanimations}")
+        # Presentation synced to confirmed outcomes (telegraphs, wounds,
+        # boss phases, exits, arrivals). Best-effort; never blocks the fight.
+        self._choreo = CombatChoreographer(foundry, self._active_modules)
 
     async def start_combat_loop(self, token_data: List[Dict[str, Any]]):
         """Start the combat loop with the given token data."""
@@ -151,6 +155,8 @@ class CombatLoop:
         except Exception as e:
             logger.debug(f"[Combat] Could not detect modules at start: {e}")
 
+        self._choreographer().set_modules(self._active_modules)
+        self._choreographer().reset()
         self._round_number = 1
         self._current_turn_index = 0
         self._degraded_mode = False
@@ -206,6 +212,7 @@ class CombatLoop:
                 logger.debug(f"[Combat] Could not post error to chat: {chat_err}")
             raise ValueError(error_msg)
 
+        await self._choreographer().observe_hp(self._pc_tokens + self._npc_tokens)
         # Build turn order: PC tokens first, then NPCs
         self._turn_order = [t["id"] for t in self._pc_tokens] + [t["id"] for t in self._npc_tokens]
 
@@ -308,7 +315,7 @@ class CombatLoop:
             "const s=game.scenes.active; if(!s||!game.combat) return false;"
             "const seen=new Set(), list=[];"
             "for(const c of game.combat.combatants){const a=c.actor;"
-            "if(a&&a.flags?.aigm?.boss&&!seen.has(a.uuid)){seen.add(a.uuid);"
+            "if(!c.hidden&&!c.token?.hidden&&a&&a.flags?.aigm?.boss&&!seen.has(a.uuid)){seen.add(a.uuid);"
             "list.push({uuid:a.uuid, style:'default'});}}"
             "await s.setFlag('bossbar','actors',list); return list.length;"
         )
@@ -778,7 +785,8 @@ You may issue up to 2-3 actions for this turn. Use:
                 token["_exit"] = result["exit"]
                 verb = "surrenders" if token["_exit"] == "surrender" else "flees"
                 self._round_log.append(f"R{self._round_number}: {actor_name} ({token['id']}) {verb}.")
-                await self.foundry.chat_message(f"**{actor_name}** {verb}.", speaker="GM")
+                if not token.get("hidden"):
+                    await self._choreographer().exit_cue(actor_name, token["_exit"])
                 return
             actions = result.get("actions", [])
             actions = _limit_multiattack_actions(actions, multiattack_count)
@@ -790,10 +798,17 @@ You may issue up to 2-3 actions for this turn. Use:
                 )
                 return
 
+            # Telegraph the wind-up (spoiler-free) before anything resolves,
+            # so the reaction window reads as a response to a visible threat.
+            await self._choreographer().telegraph(token, actions, self._name_by_id())
+
             await self._reaction_window(actor_name, actions)
 
             # Execute NPC actions
             results = await self._dispatch(stamp_model_origin(actions))
+            # Impact cues only now: visuals sync to confirmed outcomes.
+            if not token.get("hidden"):
+                await self._choreographer().outcomes(actor_name, actions, results, self._name_by_id(), self._max_hp_by_id())
             logger.info(f"[Combat] NPC {actor_name} took {len(actions)} actions")
 
             # Track multiattack usage: count how many attack_with_item actions were used
@@ -908,6 +923,8 @@ You may issue up to 2-3 actions for this turn. Use:
         """Resolve one NPC turn without LLM narration or invented state."""
         actions = await self._deterministic_npc_actions(token)
         if actions:
+            # No choreography here: degraded mode's contract is mechanical
+            # silence apart from the budget notice (tests pin the count).
             results = await self._dispatch(actions)
         else:
             # A genuine no-attack-item NPC holds position silently. Do not use
@@ -1084,6 +1101,7 @@ You may issue up to 2-3 actions for this turn. Use:
             (self._npc_tokens if token["disposition"] < 0 else self._pc_tokens).append(token)
             self._turn_order.append(token["id"])
         logger.info(f"[Combat] Joined the fight: {', '.join(t.get('name', 'Unknown') for t in joined)}")
+        await self._choreographer().arrival_cue(joined)
         await self._sync_foundry_combat()
 
     def _reanchor_turn_index(self, acted_token_id: str, acted_pos: int) -> None:
@@ -1159,6 +1177,12 @@ You may issue up to 2-3 actions for this turn. Use:
             # Refresh token data from Foundry for live HP
             fresh_tokens = await self._live_tokens()
             token_map = {t["id"]: t for t in fresh_tokens}
+            # Visible wounds and boss phases follow the same live HP read.
+            try:
+                engaged = {t["id"] for t in self._pc_tokens + self._npc_tokens}
+                await self._choreographer().observe_hp([t for t in fresh_tokens if t["id"] in engaged])
+            except Exception as choreo_err:
+                logger.debug(f"[Combat] Choreography HP pass failed: {choreo_err}")
 
             # Filter to tokens still in the encounter
             alive_npc = []
@@ -1459,6 +1483,32 @@ Return an action array with `narrate` action(s) describing the lair's response
         if actions:
             await self._dispatch(stamp_model_origin(actions))
             logger.info(f"[Combat] Round {self._round_number}: Lair actions executed")
+
+    def _choreographer(self) -> CombatChoreographer:
+        """The choreographer, created lazily so partially-built loops (tests
+        that wire CombatLoop by hand) still work."""
+        choreo = getattr(self, "_choreo", None)
+        if choreo is None:
+            choreo = self._choreo = CombatChoreographer(
+                getattr(self, "foundry", None), getattr(self, "_active_modules", {}))
+        return choreo
+
+    def _name_by_id(self) -> Dict[str, str]:
+        """Token id -> display name, for spoiler-free telegraph/outcome lines."""
+        return {t["id"]: t.get("name", "Unknown")
+                for t in self._pc_tokens + self._npc_tokens if t.get("id") and not t.get("hidden")}
+
+    def _max_hp_by_id(self) -> Dict[str, float]:
+        """Token id -> max HP where known, so impact weight can scale to the target."""
+        out: Dict[str, float] = {}
+        for t in self._pc_tokens + self._npc_tokens:
+            data = t.get("data") if isinstance(t.get("data"), dict) else {}
+            attrs = data.get("attributes") if isinstance(data.get("attributes"), dict) else {}
+            nested = attrs.get("hp") if isinstance(attrs.get("hp"), dict) else {}
+            max_hp = nested.get("max", t.get("maxHp", t.get("max_hp")))
+            if t.get("id") and isinstance(max_hp, (int, float)) and max_hp:
+                out[t["id"]] = float(max_hp)
+        return out
 
     @staticmethod
     def _get_hp_from_token(token: Dict[str, Any]) -> int:

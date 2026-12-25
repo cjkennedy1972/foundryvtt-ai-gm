@@ -205,6 +205,7 @@ def test_start_session_creates_resets_state_rehydrates_npcs_and_opens(monkeypatc
     ll = make(npc_registry=registry)
     ll.db.get_active_session = AsyncMock(return_value=None)
     ll.db.create_session = AsyncMock()
+    ll.state_tracker.set_campaign = AsyncMock()
     ll._npc_llm = MagicMock()
     ll._running = False
     ll._player_message_count = 4

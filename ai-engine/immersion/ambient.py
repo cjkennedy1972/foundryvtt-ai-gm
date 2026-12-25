@@ -21,6 +21,11 @@ class WeatherType(Enum):
     TORNADO = "tornado"
 
 
+# Weather a character must look through to notice anything: Perception by sight is at a disadvantage in it.
+OBSCURING = {w.value for w in (WeatherType.RAIN, WeatherType.THUNDERSTORM, WeatherType.SNOW, WeatherType.BLIZZARD,
+                               WeatherType.FOG, WeatherType.MIST, WeatherType.TORNADO)}
+
+
 class TimeOfDay(Enum):
     """Time of day for atmosphere."""
     DAWN = "dawn"           # 06:00-06:59
@@ -53,6 +58,28 @@ class AmbientManager:
             "temperature": "cold",
             "sound": "thunderstorm",
             "light_effects": "lightning_flashes",
+        },
+        WeatherType.CLOUDY: {
+            "description": "Low grey cloud, flat light and a wind that promises a change",
+            "visibility_bonus": 0,
+            "temperature": "cool",
+        },
+        WeatherType.BLIZZARD: {
+            "description": "Driving snow and howling wind, the world gone white a few paces away",
+            "visibility_bonus": -3,
+            "temperature": "freezing",
+            "sound": "blizzard_wind",
+        },
+        WeatherType.MIST: {
+            "description": "Thin mist softening every edge and muffling footsteps",
+            "visibility_bonus": -1,
+            "temperature": "damp",
+        },
+        WeatherType.TORNADO: {
+            "description": "A roaring funnel of wind tearing loose whatever is not tied down",
+            "visibility_bonus": -3,
+            "temperature": "cold",
+            "sound": "tornado_wind",
         },
         WeatherType.SNOW: {
             "description": "Snow falling lightly, ground covered",

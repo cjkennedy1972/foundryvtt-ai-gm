@@ -147,36 +147,56 @@ return {{ok:true, x: pos.x, y: pos.y}};
 
 async def execute_show_image(
     src: Optional[str] = None, journal: Optional[str] = None, page: Optional[str] = None,
-    title: Optional[str] = None,
-    foundry=None, source: Optional[str] = None,
+    title: Optional[str] = None, foundry=None, source: Optional[str] = None, image_index: int = 0,
 ) -> dict:
-    """Show an image / journal page image to players as a shared handout."""
-    if src and src.strip().lower().startswith(("http://", "https://", "//")):
-        return {"type": "show_image", "success": False, "error": "external URLs are not allowed; use a Foundry data path"}
-    payload = json.dumps({"src": src, "journal": journal, "page": page, "title": title})
-    js = f"""
-const {{src, journal, page, title}} = {payload};
-let image = src, heading = title;
-if (journal) {{
-  const entry = game.journal.get(journal) || game.journal.find(j=>j.name.toLowerCase()===journal.toLowerCase());
-  if (!entry) return {{ok:false, error:'journal not found: '+journal}};
-  const pages = [...(entry.pages?.contents ?? entry.pages ?? [])];
-  let pg = page ? pages.find(p=>p.name.toLowerCase()===page.toLowerCase()) : pages.find(p=>p.type==='image');
-  if (page && !pg) return {{ok:false, error:'page not found: '+page}};
-  if (!pg) return {{ok:false, error:'journal has no image page'}};
-  image = pg.src ?? pg.image?.src;
-  heading = heading || pg.name || entry.name;
-  if (!image) return {{ok:false, error:'journal page has no image'}};
-}}
-if (!image) return {{ok:false, error:'show_image needs src or journal'}};
-if (/^https?:\\/\\//i.test(image) || image.startsWith('//')) return {{ok:false, error:'external URLs are not allowed'}};
-try {{ const r = await fetch(image, {{method:'HEAD'}}); if (!r.ok) return {{ok:false, error:'image not found in Foundry data: '+image}}; }} catch(e) {{ return {{ok:false, error:'image not found in Foundry data: '+image}}; }}
-const pop = new ImagePopout(image, {{title: heading || 'Handout', shareable: true}});
-await pop.render(true);
-if (typeof pop.shareImage === 'function') await pop.shareImage();
-return {{ok:true, src: image, title: heading || 'Handout'}};
+    """Share one image, never the surrounding text or the journal's hidden title."""
+    from foundry.handouts import catalog
+    import re
+
+    def error(reason):
+        return {"type": "show_image", "success": False, "error": reason}
+
+    if src and (re.search(r"[:\\?#]", src) or src.strip().startswith("/") or ".." in src.split("/")):
+        return error("external URLs are not allowed; use a Foundry data path")
+    approved = None
+    if source in ("model_turn", "player_turn"):
+        info = await _run(foundry, "return {world:game.world.id};")
+        approved = next((r for r in catalog(info.get("world"))
+                         if r["group"] == "Ready" and not r.get("private") and
+                         (r["j"], r["p"], r["i"]) == (journal, page, image_index)), None)
+        if not approved:
+            return error("No reviewed handout for this page. Keep narrating without an image.")
+        title = approved["title"]
+    payload = json.dumps(dict(src=src, journal=journal, page=page, title=title, index=image_index,
+                              expected=approved and approved["src"]))
+    js = "const data=" + payload + r""";
+const {journal, page, index, expected} = data;
+let image = data.src;
+if (journal) {
+  const entry = game.journal.get(journal) || game.journal.getName(journal);
+  const pages = entry?.pages.contents ?? [];
+  const pg = page ? pages.find(p=>p.id===page || p.name===page) : pages.find(p=>p.type==='image');
+  if (!pg) return {ok:false,error:'No matching journal image page'};
+  if (pg.type==='image') image=pg.src;
+  else {
+    const root=document.createElement('template');
+    root.innerHTML=pg.text?.content || '';
+    const img=root.content.querySelectorAll('img')[index];
+    if (!img || img.closest('.secret')) return {ok:false,error:'Private or missing illustration'};
+    image=img.getAttribute('src');
+  }
+}
+if (!image || (expected && expected!==image)) return {ok:false,error:'Image missing or changed since review'};
+const url=new URL(image,document.baseURI);
+if (url.origin!==location.origin || !/\.(webp|jpe?g|png|avif|gif)$/i.test(url.pathname))
+  return {ok:false,error:'Expected a local Foundry image'};
+const check=await fetch(url,{method:'HEAD',redirect:'error'});
+if (!check.ok) return {ok:false,error:'Image not found'};
+const pop = new foundry.applications.apps.ImagePopout({src:image,window:{title:data.title || 'Handout'},showTitle:false});
+await pop.shareImage({showTitle:false});
+return {ok:true,src:image,title:data.title || 'Handout'};
 """
     out = await _run(foundry, js)
     if not out.get("ok"):
-        return {"type": "show_image", "success": False, "error": out.get("error", "could not show image")}
+        return error(out.get("error", "could not show image"))
     return {"type": "show_image", "success": True, **out}

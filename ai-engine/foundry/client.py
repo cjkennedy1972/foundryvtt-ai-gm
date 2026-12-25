@@ -327,7 +327,7 @@ class FoundryClient:
     # --- FoundryVTT API methods ---
 
     async def chat_message(self, text: str, speaker: str = "", whisper: List[str] = None,
-                           language: Optional[str] = None) -> dict:
+                           language: Optional[str] = None, cinematic: Optional[str] = None) -> dict:
         # The speaker is not sent: Foundry never set an alias either, and the engine's echo guard treats
         # an empty alias as "posted by the AI".
         # No retry: a timeout does not cancel the page-side ChatMessage.create, so replaying would post it again.
@@ -335,6 +335,8 @@ class FoundryClient:
         from utils.chat_html import sanitize_chat_html
         # `language` is a Polyglot language key: players who do not know it see runes.
         extra = {"language": language} if language else {}
+        if cinematic and not whisper and not language:
+            extra["cinematic"] = cinematic
         return await self._send("chat-send", content=sanitize_chat_html(text), speaker=speaker, whisper=whisper or [],
                                 **extra)
 

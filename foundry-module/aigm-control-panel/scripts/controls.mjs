@@ -23,7 +23,8 @@ export function createControls({ client, state, link, notify, t, dialogs, refres
 
   async function camera(call) {
     const turn = await client.isPlayerTurn();
-    if (turn.ok && turn.data?.player_turn) return notify.warn(t("AIGM.notify.playerTurn"));
+    if (!turn.ok) return fail("camera", turn);
+    if (turn.data?.ok !== true || turn.data.data?.player_turn !== false) return notify.warn(t("AIGM.notify.playerTurn"));
     const res = await call();
     if (!res.ok) fail("camera", res);
   }

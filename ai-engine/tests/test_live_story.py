@@ -36,5 +36,13 @@ def test_live_cli_uses_real_context_without_dispatch(monkeypatch, tmp_path):
     for call in model.generate.await_args_list:
         text = call.kwargs["extra_context"]
         assert all(word in text for word in ["Flooded Temple", "two hidden pits", "Grazen", "Aria", "Jamir"])
+    contexts = [call.kwargs["extra_context"] for call in model.generate.await_args_list]
+    assert "Perception skill_check" in contexts[1]
+    assert "door_id: west" in contexts[3] and "door_id: east" in contexts[3]
+    assert "Investigation skill_check" in contexts[4]
+    assert "Active search this turn" not in contexts[2]
+    assert "Resolve this roll now" in contexts[2]
+    assert "both adjacent leaves" in contexts[3]
+    assert "Stop before casting" in contexts[6]
     execute.assert_not_awaited()
     model.close.assert_awaited_once()

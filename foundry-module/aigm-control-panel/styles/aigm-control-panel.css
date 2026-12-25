@@ -406,3 +406,35 @@
   width: 14px;
   height: 14px;
 }
+
+.aigm-shot {
+  position: fixed; inset: 0; z-index: 9999; pointer-events: none;
+  display: grid; place-items: center; background: linear-gradient(#08080796, transparent 40%, #070603e6);
+}
+.aigm-shot video { position: absolute; width: 100%; height: 100%; object-fit: contain; background: #090805; }
+.aigm-shot[data-kind="vision"] video { filter: contrast(1.2) saturate(.7); }
+.aigm-shot[data-kind="memory"] video { filter: sepia(.48); }
+.aigm-shot[data-kind="dream"] video { filter: hue-rotate(25deg) brightness(1.13); }
+.aigm-shot p { position: absolute; bottom: 8%; width: min(76vw, 52rem); text-align: center;
+  background: #090a0bd9; color: #fff8e8; padding: 1rem 2rem; font: 1.35rem/1.45 Georgia,serif;
+  border-block: 1px solid #c0a365; }
+.aigm-shot p::before { content: attr(data-kind); }
+.aigm-shot[data-kind="memory"] p::before { content: "Memory"; }
+.aigm-shot[data-kind="dream"] p::before { content: "Dream"; }
+.aigm-shot[data-kind="vision"] p::before { content: "Vision"; }
+.aigm-shot p::before { display: block; color: #edcd8b; font: 600 .78rem sans-serif; text-transform: uppercase; letter-spacing: .25em; }
+.aigm-shot button { position: absolute; right: 2rem; top: 2rem; pointer-events: auto; width: auto; color: white; background: #111c; padding: .6rem 1rem; }
+
+.aigm-gallery { color: #f6eddc; background: #1d2023; width: min(92vw, 960px); max-height: 90vh; overflow: auto;
+  border: 1px solid #af9860; padding: 1.4rem; border-radius: 8px; }
+.aigm-gallery::backdrop { background: #080806b5; }
+.aigm-gallery header, .aigm-gallery .filters { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+.aigm-gallery strong { font: 1.65rem Georgia,serif; color: #f1d498; }
+.aigm-gallery :is(button, select, input) { background: #363838; color: #fff5df; width: auto; padding-inline: .75rem; }
+.aigm-gallery input { flex: 1; }
+.aigm-gallery small { display: block; margin: 1rem 0; }
+.aigm-gallery .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 1rem; }
+.aigm-gallery article { display: grid; grid-template-rows: 155px 1fr auto; gap: .6rem; padding: .7rem; background: #111416; }
+.aigm-gallery img { width: 100%; height: 100%; object-fit: contain; border: 0; }
+.aigm-preview img { max-height: 72vh; display: block; margin-bottom: 1rem; }
+.aigm-preview button:last-child { float: right; }

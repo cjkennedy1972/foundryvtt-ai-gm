@@ -143,7 +143,7 @@ const game = {scenes:{active:{tokens:[{id:"g", actor}]}}};
 console.log(JSON.stringify((() => { __BODY__ })()));
 """
     output = subprocess.check_output(["node", "-e", driver.replace("__BODY__", TOKEN_STATE)], timeout=10)
-    assert json.loads(output)["g"] == {"actorUuid": "Scene.s.Token.g.Actor.a", "hp": 3, "maxHp": 9,
+    assert json.loads(output)["g"] == {"actorUuid": "Scene.s.Token.g.Actor.a", "boss": False, "hp": 3, "maxHp": 9,
                                        "conditions": ["blinded"], "xp": 50, "cr": 0.25}
 
 

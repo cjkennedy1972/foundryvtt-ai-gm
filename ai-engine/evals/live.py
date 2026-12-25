@@ -26,6 +26,16 @@ async def run_scene(scenario, model):
     async def details(scene_name=None):
         return {"data": {"name": scene, "tokens": tokens, "walls": setup.get("walls", [])}}
 
+    execute_js = foundry.execute_js
+
+    async def scene_query(code, **kwargs):
+        if "s.walls.contents.filter(w=>w.door>0)" in code:
+            return {"result": [w for w in setup.get("walls", []) if w.get("door")]}
+        if "game.scenes.active" in code and "s.notes.contents" in code:
+            return {"result": {"name": scene, "party": [t for t in tokens if t["name"] in players]}}
+        return await execute_js(code, **kwargs)
+
+    foundry.execute_js = scene_query
     foundry.get_scene_details = details
     state = MockStateTracker(scene=scene)
     state.state.current_scene = scene

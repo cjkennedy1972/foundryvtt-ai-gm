@@ -57,6 +57,7 @@ def _check_dice_caps(formula: Optional[str]) -> Optional[str]:
 class NarrateAction(BaseModel):
     source: Optional[str] = Field(None)
     """send narration as GM in Foundry chat."""
+    cinematic: Optional[Literal["arrival", "memory", "vision", "dream"]] = None
 
     text: str = Field(..., min_length=1, max_length=4000)
 
@@ -427,6 +428,7 @@ class FocusCameraAction(BaseModel):
 class ShowImageAction(BaseModel):
     source: Optional[str] = Field(None)
     """show an image or journal page image to players as a handout."""
+    image_index: int = Field(0, ge=0, le=999)
 
     src: Optional[str] = Field(None, max_length=1000, description="Foundry data path (no external URLs)")
     journal: Optional[str] = Field(None, max_length=200, description="Journal entry name or id")
@@ -840,6 +842,11 @@ ACTION_SCHEMAS: dict[str, type[BaseModel]] = {
     "attack_with_item": AttackWithItemAction,
 }
 
+# Campaign-persistent tools are registered in their own module because they
+# write player journals and advance Foundry's world clock.
+from actions.campaign_chronicle import ACTION_SCHEMAS as CHRONICLE_SCHEMAS
+ACTION_SCHEMAS.update(CHRONICLE_SCHEMAS)
+
 
 # ---------------------------------------------------------------------------
 # Player-allowed actions
@@ -876,6 +883,11 @@ PLAYER_BLOCKED_ACTIONS = {
     "execute_macro",    # also gated by its own provenance check
     "pause_game",       # pausing the table is the human GM's call
     "resume_game",
+    "publish_quest",
+    "publish_faction_update",
+    "advance_campaign_time",
+    "publish_clue",
+    "publish_recap",
 }
 
 PLAYER_ALLOWED_ACTIONS = set(ACTION_SCHEMAS) - PLAYER_BLOCKED_ACTIONS

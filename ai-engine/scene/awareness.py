@@ -9,6 +9,7 @@ from foundry.client import FoundryClient
 from state.tracker import GameStateTracker
 from context.loader import CampaignLoader
 from immersion.soundscape import play_soundscape
+from scene.exploration import Exploration
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,8 @@ class SceneAwareness:
         self._scene_gen = 0
         self._scene_familiarity: Dict[str, int] = {}  # scene_name -> familiarity level
         self._on_scene_change_callback: Optional[any] = None
+        # Follows the characters from room to room (see scene/exploration.py)
+        self.exploration = Exploration(foundry, lambda: state_tracker.db.get_active_session())
 
     def _cache_scene(self, scene_name: str, scene_context: Dict[str, Any]):
         """Cache a scene with timestamp, evicting oldest if cache is full (LRU)."""
@@ -179,6 +182,7 @@ class SceneAwareness:
         await play_soundscape(self.foundry)
         if gen != self._scene_gen:
             return  # or while the ambience was set up
+        await self.exploration.arrive()  # where everyone stands to begin with
 
         # Notify chat listener to update NPC context and encounter briefs
         if self.campaign_loader:

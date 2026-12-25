@@ -1,3 +1,5 @@
+import { openHandouts } from "./handouts.mjs";
+import { registerCinematics } from "./cinematic.mjs";
 /** Module entry: settings, the scene-controls launcher, keybinding, and wiring. */
 import { EngineClient } from "./engine-client.mjs";
 import { EngineLink } from "./engine-link.mjs";
@@ -38,7 +40,7 @@ function getControls() {
 }
 
 function open() {
-  if (!panel) panel = new AIGMControlPanel({ state, controls: getControls(), isOperator, t });
+  if (!panel) panel = new AIGMControlPanel({ handouts: () => openHandouts(client), state, controls: getControls(), isOperator, t });
   return panel.render({ force: true });
 }
 
@@ -50,6 +52,8 @@ function configureClient() {
 }
 
 Hooks.once("init", () => {
+  game.settings.register(MODULE_ID, "cinematics", {name: "Show cinematic interludes", scope: "client", config: true, type: Boolean, default: true});
+  registerCinematics();
   const onChange = () => {
     configureClient();
     link?.restart();

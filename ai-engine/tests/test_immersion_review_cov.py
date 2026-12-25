@@ -34,12 +34,13 @@ def test_atmosphere_description_joins_time_weather_and_noticed_effects():
     assert a.get_atmosphere_description().endswith(" You notice a distant bell, the smell of smoke.")
 
 
-def test_environmental_modifiers_reflect_current_state_and_default_for_unlisted_values():
+def test_environmental_modifiers_reflect_current_state_and_default_for_unlisted_values(monkeypatch):
     a = AmbientManager()
     a.set_time(TimeOfDay.EVENING)
     a.add_atmospheric_effect("mist")
     m = a.get_environmental_modifiers()
     assert m["weather"] == "clear" and m["time"] == "evening" and m["darkness_enabled"] is True and m["active_effects"] == ["mist"]
+    monkeypatch.delitem(AmbientManager.WEATHER_EFFECTS, WeatherType.TORNADO)
     a.current_weather = WeatherType.TORNADO           # no WEATHER_EFFECTS entry: must not raise
     assert a.get_environmental_modifiers()["visibility_modifier"] == 0
     assert a.set_weather(WeatherType.TORNADO)["description"] == ""

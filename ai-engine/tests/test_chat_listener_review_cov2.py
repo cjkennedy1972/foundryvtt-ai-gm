@@ -253,6 +253,7 @@ def test_end_session_without_session_and_full_close(monkeypatch):
     ll._npc_llm = MagicMock()
     ll.db.close_session = AsyncMock()
     ll._export_session_recap = AsyncMock()
+    ll._export_public_session_recap = AsyncMock()
     ll._generate_and_store_canon_proposals = AsyncMock()
     ll._maybe_trigger_npc_agents = AsyncMock()
     ll._npc_registry = MagicMock()
@@ -262,6 +263,7 @@ def test_end_session_without_session_and_full_close(monkeypatch):
     monkeypatch.setattr(cl.obsidian_sync, "get_campaign_folder", lambda v, c: v / c)
     run(ll._cmd_end_session())
     ll._export_session_recap.assert_awaited_once_with("sess-1", Path("/vault/Camp"), "Recap text")
+    ll._export_public_session_recap.assert_awaited_once_with("sess-1", "Camp")
     ll._generate_and_store_canon_proposals.assert_awaited_once_with("sess-1", "Camp", Path("/vault/Camp"), "Recap text")
     clock.advance.assert_awaited_once_with("sess-1", "Camp", settings.world_clock_session_end_advance_seconds)
     saved.assert_awaited_once()
@@ -280,10 +282,12 @@ def test_end_session_survives_memory_clock_and_recap_failures(monkeypatch):
     ll._world_clock = clock
     ll.db.close_session = AsyncMock()
     ll._export_session_recap = AsyncMock(side_effect=RuntimeError("recap"))
+    ll._export_public_session_recap = AsyncMock()
     ll._generate_and_store_canon_proposals = AsyncMock(side_effect=RuntimeError("canon"))
     ll.db.get_active_session_info = AsyncMock(return_value={"session_id": "sess-1", "campaign": ""})
     run(ll._cmd_end_session())
     ll._export_session_recap.assert_awaited_once_with("sess-1", None, "No session highlights recorded.")
+    ll._export_public_session_recap.assert_awaited_once_with("sess-1", "")
     ll.db.close_session.assert_awaited_once_with("sess-1")          # ending is never blocked
     assert said(ll)[-1] == "🛑 Session ended."
 
@@ -305,6 +309,27 @@ def test_export_session_recap_writes_journal_and_vault(monkeypatch):
     ll.foundry.create_entity = AsyncMock(side_effect=RuntimeError("relay"))
     run(ll._export_session_recap("sess-1", None, "x"))
     assert "recap export failed: relay" in said(ll)[-1]
+
+
+def test_public_recap_uses_only_public_narration_and_is_player_visible():
+    ll = make()
+    ll.foundry.create_entity = AsyncMock()
+    ll.db.get_conversation_history = AsyncMock(return_value=[
+        {"role": "user", "content": "player private thoughts"},
+        {"role": "assistant", "content": '{"type":"narrate","text":"The gate opens."}'},
+        {"role": "assistant", "content": '{"type":"speak","text":"secret whisper","whisper_to":"user1"}'},
+        {"role": "assistant", "content": '{"type":"speak","text":"coded message","language":"Elvish"}'},
+    ])
+    ll.llm.generate_text = AsyncMock(return_value="The gate opens.")
+    run(ll._export_public_session_recap("sess-1", "Camp"))
+    kind, doc = ll.foundry.create_entity.await_args.args
+    assert kind == "JournalEntry" and doc["ownership"]["default"] == 2
+    content = doc["pages"][0]["text"]["content"]
+    assert "The gate opens." in content
+    assert "private thoughts" not in content and "secret whisper" not in content and "coded message" not in content
+    prompt = ll.llm.generate_text.await_args.args[0]
+    assert "The gate opens." in prompt
+    assert "secret whisper" not in prompt and "private thoughts" not in prompt
 
 
 def test_generate_canon_proposals_stores_each_and_never_auto_approves(monkeypatch, tmp_path):

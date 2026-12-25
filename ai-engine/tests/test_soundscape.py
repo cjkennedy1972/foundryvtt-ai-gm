@@ -55,10 +55,10 @@ def test_the_action_accepts_only_known_places():
     assert "tavern" in run(execute_set_soundscape("spaceship", foundry=f))["error"] and not f.execute_js.await_count
 
 
-def _play(scene, place=None, playing=None, installed=True):
+def _play(scene, place=None, playing=None, installed=True, room=""):
     """Run the real script under node; returns [result, the module calls, the place recorded on the scene]."""
     f = _foundry("x")
-    run(play_soundscape(f, place))
+    run(play_soundscape(f, place, room))
     stub = """
       const calls = [], scene = Object.assign({flags: {}}, %s, {
         update: async d => { scene.flags['ai-gm'] = {soundscape: d['flags.ai-gm.soundscape']}; }});
@@ -91,6 +91,9 @@ AUTHORED = {"name": "Level 2", "flags": {"dynamic-soundscapes": {"soundscape": "
     ({"name": "Vogler"}, {"playing": "cave"}, ["unset", ["stop"], "unset"]),
     ({"name": "Temple"}, {"place": "none", "playing": "temple"}, ["none", ["stop"], "none"]),
     ({"name": "Temple"}, {"installed": False}, [None, [], None]),
+    ({"name": "Temple"}, {"room": "K2: The Crypt", "playing": "temple"}, ["crypt", ["mood crypt"], "temple"]),   # only while there
+    ({"name": "Temple"}, {"room": "K1: Hall", "playing": "crypt"}, ["temple", ["mood temple"], "temple"]),
+    ({"name": "Temple", "flags": {"ai-gm": {"soundscape": "none"}}}, {"room": "The Crypt"}, ["none", [], "none"]),
 ])
 def test_script_follows_the_active_scene(scene, kw, expected):
     assert _play(scene, **kw) == expected

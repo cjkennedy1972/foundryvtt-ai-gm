@@ -1,5 +1,6 @@
 <section class="aigm-section">
   <h4><i class="fa-solid fa-book-open"></i> {{localize "AIGM.section.narration"}}</h4>
+  {{#if gm}}<button class="aigm-btn aigm-btn-full" type="button" data-action="handouts"><i class="fa-solid fa-images"></i> Journal handouts</button>{{/if}}
   <div class="aigm-narrate-form">
     <textarea name="narration" rows="3" placeholder="{{localize 'AIGM.narrate.placeholder'}}"></textarea>
     <div class="aigm-spatial-options"><label><input type="checkbox" name="includeSpatial" checked> {{localize "AIGM.narrate.spatial"}}</label></div>

@@ -26,14 +26,21 @@ async def admin_redirect(state: AppState = Depends(get_app_state)):
 async def get_status(state: AppState = Depends(get_app_state)):
 
     """Get current engine status."""
+    tracker = state.state_tracker
+    active = await state.db.get_active_session_info() if state.db else None
+    connected = bool(state.foundry_client and state.foundry_client.is_connected)
+    if state.db and not active:
+        tracker = None
     return {
         "connected": state.foundry_client.is_connected if state.foundry_client else False,
         "ai_running": state.chat_listener._running if state.chat_listener else False,
         "model": state.llm_manager.model if state.llm_manager else settings.model,
-        "campaign": state.state_tracker.state.campaign if state.state_tracker else "",
-        "session": state.state_tracker.state.session_number if state.state_tracker else 0,
-        "scene": state.state_tracker.state.current_scene if state.state_tracker else "",
-        "mode": state.state_tracker.state.mode.value if state.state_tracker else "exploration",
+        "world": state.connected_world if connected else {},
+        "campaign": (active or {}).get("campaign") or (tracker.state.campaign if tracker else
+                                                     state.linked_campaign if connected else ""),
+        "session": tracker.state.session_number if tracker else 0,
+        "scene": tracker.state.current_scene if tracker else "",
+        "mode": tracker.state.mode.value if tracker else "exploration",
         "conversation_length": len(state.llm_manager.conversation_history) if state.llm_manager else 0,
         "reinforcement_turns": state.reinforcement_mgr._turn_count if state.reinforcement_mgr else 0,
         "reinforcement_active": state.reinforcement_mgr._running if state.reinforcement_mgr else False,
@@ -260,4 +267,16 @@ async def connect_foundry(state: AppState = Depends(get_app_state)):
         raise HTTPException(502, "Foundry connection failed") from exc
     if not world.get("id") and not world.get("title"):
         raise HTTPException(502, "Foundry reported no active world")
+    state.connected_world = world
+    state.linked_campaign = ""
+    try:
+        from campaign.obsidian_sync import list_campaigns
+        matches = [c["name"] for c in list_campaigns()
+                   if (c.get("world_id") == world.get("id") if c.get("world_id")
+                       else c.get("world_name") and c["world_name"] == world.get("title"))]
+        if len(matches) == 1:
+            state.linked_campaign = matches[0]
+    except Exception:
+        logger.warning("Could not identify the linked campaign", exc_info=True)
+    client.linked_campaign = state.linked_campaign
     return {"connected": client.is_connected, "world": world}

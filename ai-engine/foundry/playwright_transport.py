@@ -38,14 +38,16 @@ _FIND_JOIN_OPTION = """(name) => {
   return opt ? opt.value : null;
 }"""
 
-_CHAT_SEND = """async ({content, whisper, language}) => {
+_CHAT_SEND = """async ({content, whisper, language, cinematic}) => {
   // Targets are Foundry user ids (what the engine validates and sends); a display name still works.
   const ids = whisper.map(target => {
     const user = game.users.get(target) ?? game.users.find(u => u.name === target);
     if (!user) throw new Error('unknown whisper target: ' + target);
     return user.id;
   });
+  const scene = cinematic && !ids.length && !language && !game.combat?.started && game.scenes.active;
   const message = await ChatMessage.create({
+    ...(scene && {flags: {"aigm-control-panel": {cinematic: {kind: cinematic, scene: scene.id}}}}),
     // In character, so Polyglot reads it again when a player selects another of their tokens.
     content, whisper: ids, ...(language && {style: CONST.CHAT_MESSAGE_STYLES.IC, flags: {polyglot: {language}}}),
   });
@@ -64,7 +66,7 @@ _INSTALL_CHANNEL = """(channel) => {
 
   const serializeMessage = (m) => ({
     id: m.id, uuid: m.uuid, content: m.content, speaker: m.speaker, timestamp: m.timestamp,
-    whisper: m.whisper || [], type: m.type,
+    whisper: m.whisper || [], blind: !!m.blind, type: m.type,
     author: m.author ? {id: m.author.id, name: m.author.name} : null,
     flavor: m.flavor || "", isRoll: m.isRoll || false,
     rolls: (m.rolls || []).map(r => ({
@@ -354,6 +356,7 @@ class PlaywrightTransport:
             return await self._page.evaluate(
                 _CHAT_SEND,
                 {"content": params.get("content", ""), "whisper": params.get("whisper") or [],
+                 **({"cinematic": params["cinematic"]} if params.get("cinematic") else {}),
                  **({"language": params["language"]} if params.get("language") else {})},
             )
         except Exception as e:

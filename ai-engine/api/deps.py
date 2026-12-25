@@ -61,6 +61,8 @@ class AppState:
     """Encapsulates all application state and component instances."""
 
     def __init__(self):
+        self.connected_world = {}
+        self.linked_campaign = ""
         self.db: Optional[Database] = None
         self.foundry_client: Optional[FoundryClient] = None
         self.llm_manager: Optional[LLMManager] = None

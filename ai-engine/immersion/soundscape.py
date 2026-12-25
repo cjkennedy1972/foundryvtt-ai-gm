@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -98,25 +99,27 @@ def playlist_data() -> dict:
 
 
 # Plays the active map's place: the one asked for, else the one recorded on the map, else the one the campaign gave it,
-# else a guess from its name. Returns null when the module is not active and "missing" when there is no playlist yet.
+# else a guess from its name. A room whose own name says what it is ("The Crypt") plays as that while the party is in it;
+# only the map's place is recorded, so leaving the room brings the map's ambience back. Returns null when the module is not active and "missing" when there is no playlist yet.
 _PLAY_JS = """
 const api = game.modules.get('dynamic-soundscapes')?.active && game.modules.get('dynamic-soundscapes').api;
 const scene = game.scenes.active;
 if (!api?.engine || !scene) return null;
 const playlist = game.playlists.find(p => p.flags['ai-gm']?.soundscape);
 if (!playlist) return 'missing';
-const asked = %s, places = %s, hints = %s;
+const asked = %s, places = %s, hints = %s, room = %s;
 const known = p => p === 'none' || places.includes(p) ? p : null;
 const guess = s => hints.find(([, re]) => new RegExp(re, 'i').test(s ?? ''))?.[0];
 const authored = scene.flags['dynamic-soundscapes'] ?? {}, wanted = authored.soundscape ?? authored.preset;
 const place = asked ?? known(scene.flags['ai-gm']?.soundscape) ?? known(wanted) ?? guess(wanted) ?? guess(scene.name)
   ?? 'unset';
-if (places.includes(place)) {
-  if (api.data.getMood(playlist) !== place) await api.data.setMood(playlist, place);
+const playing = (!asked && place !== 'none' && guess(room)) || place;
+if (places.includes(playing)) {
+  if (api.data.getMood(playlist) !== playing) await api.data.setMood(playlist, playing);
   if (!api.data.isActive(playlist)) await api.engine.play(playlist);
 } else if (api.data.isActive(playlist)) await api.engine.stop(playlist);
 if (scene.flags['ai-gm']?.soundscape !== place) await scene.update({'flags.ai-gm.soundscape': place});
-return place;
+return playing;
 """
 
 _CREATE_JS = """
@@ -130,14 +133,20 @@ async def _run(foundry: Any, code: str) -> Any:
     return res.get("result") if isinstance(res, dict) else None
 
 
-async def play_soundscape(foundry: Any, place: Optional[str] = None) -> Optional[str]:
-    """Play the active map's ambience, or `place` if given (it is then remembered for that map).
+def place_named(name: str) -> str:
+    """The kind of place a map's or room's name says it is, or ""."""
+    return next((place for place, hint in _NAME_HINTS if re.search(hint, name or "", re.I)), "")
+
+
+async def play_soundscape(foundry: Any, place: Optional[str] = None, room: str = "") -> Optional[str]:
+    """Play the active map's ambience, or `place` if given (it is then remembered for that map). `room` is the name of
+    the room the party is in, for ambience that lasts only while they are there.
 
     Returns the place now playing, "none" or "unset" for silence, or None when nothing could be done; never raises.
     """
     if foundry is None:
         return None
-    play = _PLAY_JS % (json.dumps(place), json.dumps(PLACES), json.dumps(_NAME_HINTS))
+    play = _PLAY_JS % (json.dumps(place), json.dumps(PLACES), json.dumps(_NAME_HINTS), json.dumps(room))
     try:
         playing = await _run(foundry, play)
         if playing == "missing":

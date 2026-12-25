@@ -87,10 +87,12 @@ async def _notify_scene_change(app_state, scene_name: str) -> None:
         logger.debug(f"[Scene] on_scene_change notify failed: {e}")
 
 
-async def execute_narrate(text: str, foundry: FoundryClient, source: Optional[str] = None) -> dict:
+async def execute_narrate(text: str, foundry: FoundryClient, source: Optional[str] = None,
+                          cinematic: Optional[str] = None) -> dict:
     """Send narration as GM in Foundry chat, then play TTS audio."""
     result = await foundry.chat_message(
-        text, speaker=foundry._get_speaker_name(), whisper=[]
+        text, speaker=foundry._get_speaker_name(), whisper=[],
+        **({"cinematic": cinematic} if cinematic and settings.cinema_enabled else {})
     )
     logger.info(f"[Narrate] {text[:80]}...")
 
@@ -137,7 +139,7 @@ async def execute_speak(
     if not whisper_to:
         spawn(_ensure_npc_presence(npc_name, foundry))
 
-    if tts_playback.is_active():
+    if not whisper_to and tts_playback.is_active():
         npc_record = tts_playback.get_npc_record(npc_name)
         spawn(tts_playback.speak(text, npc_name, npc_record, foundry, **only))
 
@@ -2262,3 +2264,6 @@ ACTION_HANDLERS = {
     "pause_game": execute_pause_game,
     "resume_game": execute_resume_game,
 }
+
+from actions.campaign_chronicle import ACTION_HANDLERS as CHRONICLE_HANDLERS
+ACTION_HANDLERS.update(CHRONICLE_HANDLERS)
