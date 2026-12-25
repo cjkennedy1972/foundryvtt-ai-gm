@@ -78,6 +78,10 @@ class Exploration:
         inner = inner.get("data") if isinstance(inner.get("data"), dict) else inner
         if inner.get("eventType") not in ("token-update", "token-create"):
             return
+        if not await self._is_playing():
+            self._at.clear()
+            self._room.clear()
+            return
         self._moved = True
         if self._watcher is None or self._watcher.done():
             self._watcher = asyncio.create_task(self._watch())
@@ -89,7 +93,11 @@ class Exploration:
             if self._moved:
                 continue
             try:
-                if await self._is_playing() and await self.look() and self.on_beat:
+                if not await self._is_playing():
+                    self._at.clear()
+                    self._room.clear()
+                    continue
+                if await self.look() and self.on_beat:
                     if self._telling is None or self._telling.done():
                         self._telling = asyncio.create_task(self._tell())
             except Exception as e:

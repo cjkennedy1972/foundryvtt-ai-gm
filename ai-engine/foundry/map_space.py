@@ -146,12 +146,16 @@ def room_of(data: Dict[str, Any], token: Dict[str, Any]) -> str:
 
 def light_on(data: Dict[str, Any], token: Dict[str, Any]) -> str:
     """"bright", "dim" or "dark" where `token` stands; "" when the map was never lit, so nothing can be said."""
+    return _light_at(data, centre(data, token), token.get("level"))
+
+
+def _light_at(data: Dict, at: Point, level: Optional[str]) -> str:
     darkness, lights = data.get("darkness") or 0, data.get("lights") or []
     if data.get("tokenVision") is False or data.get("globalLight"):
         return "bright" if darkness < 0.25 else "dim" if darkness < 0.75 else "dark"
     if not lights and not darkness:
         return ""
-    at, level, found = centre(data, token), token.get("level"), "dark"
+    found = "dark"
     walls = _walls(data, "light", level)
     for light in lights:
         spot = (light["x"], light["y"])
@@ -195,6 +199,12 @@ def dangers(data: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     def add(kind: str, label: str, thing: Dict, x: float, y: float, w: float, h: float, **more):
         name = f"{slug(label)}-{round(x)}-{round(y)}"
+        levels = sorted(thing.get("levels") or [])
+        elevation = thing.get("elevation") or 0
+        if levels or elevation:
+            # Keep unlayered ground keys stable. Dots delimit Foundry update paths.
+            height = str(elevation).replace(".", "_")
+            name += f"-z{height}-" + "-".join(levels)
         if name in out:                         # importers leave exact copies: one danger, several documents
             out[name]["ids"].append(thing.get("id"))
             return
@@ -262,7 +272,7 @@ def notices(data: Dict, token: Dict, danger: Dict) -> bool:
     score = token.get("passive")
     if not danger["passive"] or score is None:
         return False
-    light = light_on(data, token)
+    light = _light_at(data, danger["at"], token.get("level"))
     if light == "dark":
         sees = token.get("darkvision") or 0
         if not sees or sees < distance_to(data, token, danger):

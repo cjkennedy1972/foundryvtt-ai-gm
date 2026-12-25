@@ -272,3 +272,20 @@ def test_failed_reveals_retry_the_complete_payload():
     assert f.saved[-1]["drawings"] == ["pit"]
     assert f.saved[-1]["doors"] == ["wall"]
     assert not e._unsaved
+
+
+def test_paused_movement_does_not_trace_a_path_through_a_pit():
+    async def play():
+        f = Foundry(world([pc(600, 200, passive=10)]))
+        e = explorer(f)
+        await e.look()
+        e._is_playing.return_value = False
+        f.walk(900, 200)
+        await e._on_scene_event({"data": {"eventType": "token-update"}})
+        e._is_playing.return_value = True
+        f.walk(910, 200)
+        await e.look()
+        assert "stepped" not in e.take_beats()
+        assert not f.data["explored"].get("dangers")
+
+    run(play())

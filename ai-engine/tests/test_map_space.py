@@ -127,3 +127,22 @@ def test_the_gm_reads_where_everyone_stands_and_what_is_known():
 def test_the_adventure_text_is_for_the_room_they_are_in_not_the_one_behind_the_wall():
     text = mb.render_rooms(world([pc(400, 200)]))
     assert text.index("### K1: Hall") < text.index("### K2: The Crypt")
+
+
+def test_light_on_pit_instead_of_observer():
+    token = pc(600, 200)
+    for x, visible in [(650, False), (850, True)]:
+        data = world(globalLight=False, lights=[{"x": x, "y": 250, "bright": 5}])
+        pit = ms.dangers(data)[0]
+        assert ms.in_reach(data, token, pit, 5)
+        assert ms.notices(data, token, pit) is visible
+
+
+def test_stacked_hazards_keep_separate_discoveries():
+    pit = world()["secrets"][0]
+    data = world(secrets=[dict(pit, id=i, levels=[floor], elevation=z)
+                          for i, floor, z in [("a", "up", 0), ("b", "down", 0), ("c", "up", 2.5)]])
+    first, second, third = ms.dangers(data)
+    assert first["ids"] == ["a"] and "." not in third["key"]
+    data["explored"] = {"dangers": {first["key"]: "found"}}
+    assert [d["known"] for d in ms.dangers(data)] == ["found", "", ""]
