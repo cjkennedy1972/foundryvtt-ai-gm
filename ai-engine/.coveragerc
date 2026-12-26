@@ -44,4 +44,6 @@ skip_covered = False
 # that if it is the only gate, so treat a drop as a signal to look, and never
 # treat the number itself as evidence the behaviour is tested. When touching
 # something load-bearing, break it on purpose and confirm a test goes red.
-fail_under = 98
+# Keep the threshold precise. At zero decimal places, 97.62 passes a 98 gate.
+precision = 4
+fail_under = 99

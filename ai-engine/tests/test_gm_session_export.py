@@ -153,31 +153,26 @@ def test_end_session_runs_recap_export_and_canon_generation_concurrently():
     to every /gm end session instead of the max."""
     async def scenario():
         listener = _make_listener()
-        timeline = []
+        recap_started = asyncio.Event()
+        canon_started = asyncio.Event()
+        completed = set()
 
         async def slow_recap(session_id, campaign_folder, summary_text):
-            timeline.append(("recap_start", asyncio.get_event_loop().time()))
-            await asyncio.sleep(0.1)
-            timeline.append(("recap_end", asyncio.get_event_loop().time()))
+            recap_started.set()
+            await canon_started.wait()
+            completed.add("recap")
 
         async def slow_canon(session_id, campaign_name, campaign_folder, recap):
-            timeline.append(("canon_start", asyncio.get_event_loop().time()))
-            await asyncio.sleep(0.1)
-            timeline.append(("canon_end", asyncio.get_event_loop().time()))
+            canon_started.set()
+            await recap_started.wait()
+            completed.add("canon")
 
         listener._export_session_recap = slow_recap
         listener._generate_and_store_canon_proposals = slow_canon
 
-        start = asyncio.get_event_loop().time()
-        await listener._handle_gm_command("GM", "/gm end session")
-        elapsed = asyncio.get_event_loop().time() - start
-
-        # Sequential would take ~0.2s; concurrent takes ~0.1s. Generous
-        # margin for CI scheduling jitter while still proving overlap.
-        assert elapsed < 0.18, f"expected concurrent execution (~0.1s), took {elapsed:.3f}s"
-
-        times = dict(timeline)
-        assert times["recap_start"] < times["canon_end"]
-        assert times["canon_start"] < times["recap_end"]
+        # Each export waits for the other to start. A sequential implementation
+        # deadlocks, while a busy runner can still demonstrate actual overlap.
+        await asyncio.wait_for(listener._handle_gm_command("GM", "/gm end session"), timeout=5)
+        assert completed == {"recap", "canon"}
 
     asyncio.run(scenario())

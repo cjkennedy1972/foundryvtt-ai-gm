@@ -42,13 +42,18 @@ jobs:
       - run: ruff check .
         working-directory: ai-engine
 
-      - run: pytest -q --cov
+      - name: Test engine and measure application lines and branches
+        run: python -m pytest -q --cov=. --cov-config=.coveragerc --cov-report=term-missing:skip-covered
         working-directory: ai-engine
         env:
           # config.Settings validates model is non-empty at import time (fails
           # fast against real misconfiguration); tests never call a real LLM,
           # so any placeholder satisfies it. No .env file exists in CI.
           MODEL: test-model
+
+      - name: Enforce 99% combined engine coverage
+        working-directory: ai-engine
+        run: python -m coverage report --rcfile=.coveragerc --fail-under=99 --skip-covered
 
   admin-panel-build:
     runs-on: ubuntu-latest
