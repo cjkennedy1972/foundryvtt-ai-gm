@@ -840,7 +840,7 @@ class CombatLoop:
         except Exception as _te:
             logger.debug(f"[Combat] Tactical snapshot failed: {_te}")
 
-        # Real weapon/spell items this NPC can attack_with_item — without this
+        # Items with attack activities this NPC can use — without this
         # the LLM has no way to know a valid item_name to pass.
         attack_items_block = ""
         available_attack_items = await self._fetch_validated_attack_items(actor_uuid, actor_name)

@@ -65,7 +65,6 @@ def test_resolve_item_attack_does_not_use_midi_auto_chain():
 def test_get_attack_items_filters_to_items_with_a_real_attack_activity():
     js = scripts.get_attack_items("Actor.abc123")
     assert '"Actor.abc123"' in js
-    assert "'weapon','spell'" in js.replace(" ", "")
     assert "a.type === 'attack'" in js
 
 
@@ -210,3 +209,22 @@ def test_contested_check_uses_the_systems_rolls():
     js = scripts.contested_check("Actor.a", "Actor.b")
     assert "Math.random" not in js
     assert "rollSkill({skill: 'ath'}" in js and "rollAbilityCheck({ability}" in js
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+def test_discovery_and_missing_item_hint_include_every_attack_activity():
+    js = """
+    const assert = require("node:assert/strict");
+    const item = (type, name, activity) => ({type, name, system: {activities: {contents: [{type: activity}]}}});
+    const actor = {items: [item("feat", "Bite", "attack"), item("consumable", "Acid", "attack"),
+                           item("spell", "Shield", "utility"), {type:"equipment", name:"Boots", system:{}}]};
+    const fromUuid = async () => actor;
+    const discover = async () => {""" + scripts.get_attack_items("Actor.x") + """};
+    const missing = async () => {""" + scripts.resolve_item_attack("Actor.x", "Absent", "t") + """};
+    (async () => {
+      assert.deepEqual(await discover(), ["Bite", "Acid"]);
+      assert.deepEqual((await missing()).available, ["Bite", "Acid"]);
+      actor.items.push(item("weapon", "Spear", "attack"), item("spell", "Bolt", "attack"));
+      assert.deepEqual(await discover(), ["Spear", "Bolt", "Bite", "Acid"]);
+    })();
+    """
+    subprocess.run(["node", "-e", js], check=True, timeout=10)

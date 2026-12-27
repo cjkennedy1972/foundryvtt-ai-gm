@@ -54,6 +54,14 @@ return {{count: multiattackCount, description: multiattackDescription}};
 """
 
 
+# Preserve the original first choice for callers that automatically select
+# an attack, while including feats, consumables and other attack activities.
+_ATTACK_ITEM_NAMES = """actor.items
+    .filter(i => i.system.activities?.contents?.some(a => a.type === 'attack'))
+    .sort((a, b) => Number(['weapon','spell'].includes(b.type)) - Number(['weapon','spell'].includes(a.type)))
+    .map(i => i.name)"""
+
+
 def resolve_item_attack(
     actor_uuid: str, item_name: str, target_token_id: str,
     advantage: bool = False, disadvantage: bool = False
@@ -90,7 +98,7 @@ const wantName = {item_name_json};
 const item = actor.items.find(i => i.name.toLowerCase() === wantName)
     ?? actor.items.find(i => i.name.toLowerCase().includes(wantName));
 if (!item) {{
-    return {{ok: false, error: 'item not found', available: actor.items.filter(i => ['weapon','spell'].includes(i.type)).map(i => i.name)}};
+    return {{ok: false, error: 'item not found', available: {_ATTACK_ITEM_NAMES}}};
 }}
 const activity = item.system.activities?.contents?.find(a => a.type === 'attack');
 if (!activity) return {{ok: false, error: 'item has no usable attack', itemName: item.name}};
@@ -673,17 +681,11 @@ return out;
 
 
 def get_attack_items(actor_uuid: str) -> str:
-    """Names of an actor's weapon/spell items that have a real dnd5e attack
-    Activity — i.e. items attack_with_item can actually resolve. Used to
-    tell the combat LLM what it can name, instead of it guessing.
-    """
-    actor_uuid_json = json.dumps(actor_uuid)
+    """List every item the attack resolver can use. A missing actor is an unknown inventory."""
     return f"""
-const actor = await fromUuid({actor_uuid_json});
-if (!actor) return [];
-return actor.items
-    .filter(i => ['weapon','spell'].includes(i.type) && i.system.activities?.contents?.some(a => a.type === 'attack'))
-    .map(i => i.name);
+const actor = await fromUuid({json.dumps(actor_uuid)});
+if (!actor) return null;
+return {_ATTACK_ITEM_NAMES};
 """
 
 
