@@ -21,6 +21,7 @@ from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
 from actions.executors import _extract_token_id, _is_player_character
 from combat.loop import CombatLoop, _dodge_fallback_action
+from combat.session import settle_combat
 from llm.usage import TokenBudgetExceeded
 from referee.agent import RefereeAgent
 from events.store import EventStore
@@ -2307,8 +2308,7 @@ class GameLoop:
         # Prevent queued/debounced input and prologue playback from crossing
         # the session boundary. Cancel timers before the recap is collected.
         await self.pause()
-        if self._combat_loop and getattr(self._combat_loop, "is_running", False) is True:
-            await self._combat_loop.stop()
+        await settle_combat(self._combat_loop)
         batch_task = self._input_batch_task
         if batch_task and batch_task is not asyncio.current_task() and not batch_task.done():
             batch_task.cancel()
@@ -4155,10 +4155,17 @@ class GameLoop:
             )
             return
 
-        if self._combat_loop and getattr(self._combat_loop, "is_running", False) is True:
-            await self._combat_loop.stop()
+        await settle_combat(self._combat_loop)
         if self._campaign_loader:
             await load_session_campaign(self._campaign_loader, campaign_name)
+            self.reset_ai_speakers()
+            if self._npc_registry is not None:
+                self._npc_registry.clear()
+                self._campaign_loader.register_vault_npcs(self._npc_registry)
+        if hasattr(self.llm, "reset_campaign_state"):
+            self.llm.reset_campaign_state()
+        if hasattr(self.llm, "invalidate_system_prompt"):
+            self.llm.invalidate_system_prompt()
         if self.state_tracker:
             await self.state_tracker.set_campaign(campaign_name)
             cur = getattr(self.state_tracker, "state", None)

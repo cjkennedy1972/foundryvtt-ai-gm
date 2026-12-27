@@ -322,6 +322,12 @@ def test_continue_active_without_any_play_does_not_seal_prologue_and_keeps_first
             assert r_cont.status_code == 200
             assert r_cont.json()["session_id"] == s1
             assert spawn.call_count == 2
+            listener._combat_loop = SimpleNamespace(is_running=True)
+            during_fight = client.post("/api/campaign/start", json={
+                "campaign_name": CAMPAIGN, "continue_from_last": True})
+            assert during_fight.json()["session_id"] == s1
+            assert spawn.call_count == 2
+            listener._combat_loop = None
             assert foundry.prologue_shown is False
             assert not any("flags.ai-gm.shown" in js for js in foundry.js_calls)
 
@@ -491,12 +497,18 @@ def test_gm_end_session_then_gm_start_session_skips_opening_after_play_but_keeps
             listener._process_proactive_action = AsyncMock()
 
             loader = listener._campaign_loader = SimpleNamespace(
-                current_campaign_name=OTHER_CAMPAIGN, load=AsyncMock(), reload=AsyncMock())
+                current_campaign_name=OTHER_CAMPAIGN, load=AsyncMock(), reload=AsyncMock(),
+                register_vault_npcs=MagicMock())
+            listener._npc_registry = MagicMock()
             loop = listener._combat_loop = SimpleNamespace(is_running=True, stop=AsyncMock())
             # 1. Brand-new unplayed campaign: /gm start session opens with session_start.
             await listener._cmd_start_session(CAMPAIGN)
             loop.stop.assert_awaited_once()
             loader.load.assert_awaited_once_with(CAMPAIGN)
+            listener.llm.reset_campaign_state.assert_called_once()
+            listener.llm.invalidate_system_prompt.assert_called_once()
+            listener._npc_registry.clear.assert_called_once()
+            loader.register_vault_npcs.assert_called_once_with(listener._npc_registry)
             loader.current_campaign_name = CAMPAIGN
             s1 = await db.get_active_session()
             assert s1 is not None
@@ -735,6 +747,7 @@ def test_prior_play_edge_cases_and_error_resilience():
 
 
 def test_undeployed_prologue_never_scans_shared_world():
+    assert prologue.resolve_campaign_prologue_target(SimpleNamespace(_campaign_data={})) == (False, None)
     loader = SimpleNamespace(_campaign_data={"prologue": {"title": "Only Beta"}})
     assert prologue.resolve_campaign_prologue_target(loader) == (False, None)
     assert "Beats:" not in prologue.describe_prologue({"pages": [
@@ -778,3 +791,27 @@ async def test_stale_combat_legacy_tracker():
     tracker = SimpleNamespace(set_mode=AsyncMock())
     await campaign_routes._clear_stale_combat_state(tracker)
     tracker.set_mode.assert_awaited_once_with(GameMode.EXPLORATION)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", [True, False])
+async def test_switch_waits_for_combat_setup_or_aftermath(ending):
+    from combat.session import settle_combat
+
+    gate = asyncio.Event()
+    task = asyncio.create_task(gate.wait())
+
+    async def stop():
+        if not ending:
+            task.cancel()
+
+    loop = SimpleNamespace(is_running=False, _task=task, stop=AsyncMock(side_effect=stop))
+    switch = asyncio.create_task(settle_combat(loop))
+    await asyncio.sleep(0)
+    loop.stop.assert_awaited_once()
+    if ending:
+        assert not switch.done()
+        gate.set()
+    await asyncio.wait_for(switch, timeout=1)
+    assert task.done()
+    assert task.cancelled() is not ending

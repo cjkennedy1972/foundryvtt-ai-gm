@@ -110,12 +110,12 @@ def resolve_campaign_prologue_target(campaign_loader=None) -> tuple[bool, Option
     When a campaign manifest is loaded and has no ``prologue`` section, returns
     ``(False, None)`` so a shared Foundry world cannot accidentally play another
     campaign's unshown prologue. When a deployed UUID is recorded, returns
-    ``(True, uuid)`` to target that exact journal. Otherwise falls back to
-    ``(True, None)`` for legacy/manual Foundry prologues.
+    ``(True, uuid)`` to target that exact journal. Only installations without a campaign loader
+    may scan for a legacy manual prologue.
     """
     campaign_data = getattr(campaign_loader, "_campaign_data", None)
     if not isinstance(campaign_data, dict) or not campaign_data:
-        return True, None
+        return campaign_loader is None, None
     prologue_data = campaign_data.get("prologue")
     if not isinstance(prologue_data, dict) or not prologue_data:
         return False, None

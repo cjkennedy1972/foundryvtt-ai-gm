@@ -23,6 +23,7 @@ from api.deps import (
     require_foundry,
 )
 from campaign.prologue import campaign_has_prior_play, load_session_campaign
+from combat.session import combat_busy, settle_combat
 from campaign.vault import CampaignStore
 from config import settings
 from state.models import GameMode
@@ -1089,7 +1090,7 @@ _has_prior_play = campaign_has_prior_play
 
 def _has_running_combat_loop(listener) -> bool:
     loop = getattr(listener, "_combat_loop", None) if listener else None
-    return bool(loop and getattr(loop, "is_running", False) is True)
+    return combat_busy(loop)
 
 
 def _is_stale_combat_state(tracker, listener) -> bool:
@@ -1117,8 +1118,7 @@ async def _clear_campaign_db_state(state: AppState, campaign_name: str) -> None:
         if isinstance(active, dict) and active.get("campaign") == campaign_name:
             if state.chat_listener and state.chat_listener._running:
                 await state.chat_listener.pause()
-            if _has_running_combat_loop(state.chat_listener):
-                await state.chat_listener._combat_loop.stop()
+            await settle_combat(getattr(state.chat_listener, "_combat_loop", None))
         await state.db.delete_campaign_history(campaign_name)
     tracker = state.state_tracker
     if tracker and tracker.state.campaign == campaign_name:
@@ -1183,8 +1183,8 @@ async def _start_campaign(request, state):
         )
         prior_play = await _has_prior_play(state.db, request.campaign_name)
         resuming = bool(request.continue_from_last and prior_play)
-        if not continuing_active and _has_running_combat_loop(state.chat_listener):
-            await state.chat_listener._combat_loop.stop()
+        if not continuing_active:
+            await settle_combat(getattr(state.chat_listener, "_combat_loop", None))
 
         if continuing_active:
             # Continue from last active session
@@ -1248,7 +1248,7 @@ async def _start_campaign(request, state):
             await state.chat_listener.prepare_session(session_id, request.campaign_name)
             await state.chat_listener.sync_active_scene()
             state.chat_listener._reset_idle_timer()
-            if not resuming:
+            if not resuming and not _has_running_combat_loop(state.chat_listener):
                 spawn(state.chat_listener._process_proactive_action(reason="session_start"))
 
         # Broadcast session start so dashboard updates
