@@ -171,9 +171,12 @@ def outcome_text(
             weight = "devastating" if frac >= 0.25 else "heavy" if frac >= 0.10 else "solid"
         else:
             weight = "devastating" if damage >= 13 else "heavy" if damage >= 5 else "solid"
+        # Survival only, never the number. observe_hp announces a target going down.
+        hp_after = result.get("targetHpAfter")
+        survived = f" {who[0].upper()}{who[1:]} is still up." if isinstance(hp_after, (int, float)) and hp_after > 0 else ""
         return Cue(
             "outcome",
-            f"💥 **{actor_name}** connects — a {weight} blow lands on {who} for {int(damage)} damage.",
+            f"💥 **{actor_name}** connects — a {weight} blow lands on {who} for {int(damage)} damage.{survived}",
             target_id=action.get("target_token_id") or "",
             effect="impact.001",
         )
