@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org)
-[![Node 24+](https://img.shields.io/badge/Node-24%2B-green.svg)](https://nodejs.org)
+[![Node 26+](https://img.shields.io/badge/Node-26%2B-green.svg)](https://nodejs.org)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-cyan.svg)](https://golang.org)
 
 An AI-powered **autonomous Game Master** for D&D 5e in FoundryVTT. Players chat normally inside Foundry; the AI listens, makes narrative and mechanical decisions, and executes them — managing NPCs, running combat, controlling scene atmosphere, and narrating with character voices — all unattended.
@@ -43,7 +43,7 @@ The **admin panel** (`http://localhost:18080`) is a web dashboard where the huma
 
 ### Prerequisites
 - **FoundryVTT v14** + D&D 5e system
-- **Python 3.11–3.14**, **Node.js 24+**
+- **Python 3.11–3.14**, **Node.js 26+**
 - **Chromium for Playwright** — installed with `playwright install chromium` (the engine drives its own headless GM browser)
 - **LLM service** — local inference (Qwen, LLaMA, etc.) or remote API (OpenRouter, Anthropic, etc.)
 - **ComfyUI** (optional, for AI-generated maps and portraits)
