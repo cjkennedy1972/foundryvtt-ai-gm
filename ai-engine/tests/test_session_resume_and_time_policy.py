@@ -496,7 +496,6 @@ def test_gm_end_session_then_gm_start_session_skips_opening_after_play_but_keeps
             # 1. Brand-new unplayed campaign: /gm start session opens with session_start.
             await listener._cmd_start_session(CAMPAIGN)
             loop.stop.assert_awaited_once()
-            loop.is_running = False
             loader.load.assert_awaited_once_with(CAMPAIGN)
             loader.current_campaign_name = CAMPAIGN
             s1 = await db.get_active_session()
@@ -505,8 +504,12 @@ def test_gm_end_session_then_gm_start_session_skips_opening_after_play_but_keeps
 
             # 2. Record play, end via /gm end session, then start again via /gm start session.
             await db.save_conversation(s1, CAMPAIGN, "user", "We cross the bridge into Vogler.")
+            pending = listener._input_batch_task = asyncio.create_task(asyncio.sleep(60))
             await listener._handle_gm_command("GM", "/gm end session")
+            assert pending.cancelled()
             assert await db.get_active_session() is None
+            assert loop.stop.await_count == 2
+            loop.is_running = False
 
             listener._process_proactive_action.reset_mock()
             await listener._cmd_start_session(CAMPAIGN)
@@ -560,6 +563,19 @@ def test_resume_avoids_restoring_combat_without_running_combat_loop():
             assert r_live.status_code == 200
             assert state.state_tracker.state.mode == GameMode.COMBAT
             assert state.state_tracker.state.combat.in_combat is True
+
+            # A different campaign cannot inherit this loop or its initiative.
+            loop = listener._combat_loop
+            async def stop():
+                loop.is_running = False
+
+            loop.stop = AsyncMock(side_effect=stop)
+            switched = client.post("/api/campaign/start", json={
+                "campaign_name": OTHER_CAMPAIGN, "continue_from_last": True})
+            assert switched.status_code == 200
+            loop.stop.assert_awaited_once()
+            assert state.state_tracker.state.campaign == OTHER_CAMPAIGN
+            assert not state.state_tracker.state.combat.in_combat
     finally:
         asyncio.run(db.close())
 
