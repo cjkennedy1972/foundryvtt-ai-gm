@@ -239,9 +239,18 @@ def _is_dodge(action: dict) -> bool:
 
 
 _ROLL_REQUEST = re.compile(
-    r"(?:^|[.!?;,:—]\s*|\b(?:please|go ahead and|can you|could you|you need to)\s+)"
-    r"(?:roll(?:\s+|[.!?]?$)|(?:give me|make)\s+(?:an?|your)\s+[^.!?\n]{0,48}"
-    r"\b(?:check|save|saving throw|attack|damage roll)\b)", re.I)
+    r"(?:^|[.!?;,:—(\n]\s*|\b(?:please|now|then|go ahead and|can you|could you|you must|you(?:'ll)? need to)\s+)"
+    r"(?:roll(?:\s+(?!down\b|to your feet\b)|[.!?]?$)|(?:give me|make)\s+(?:an?|your)\s+"
+    r"(?:melee attack\b|[^.!?\n]{0,48}\b(?:check|save|saving throw|attack roll|damage roll)\b))", re.I)
+_ROLL_ANSWER = re.compile(
+    r"(?:dirty\s+)?\d+(?:\s+(?:to hit|total|(?:\w+\s+)?damage))?(?:,\s*\d+\s+(?:\w+\s+)?damage)?[.!]?", re.I)
+
+
+def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
+    # A request can follow a greeting, a list of names, or a polite lead-in.
+    address = re.split(r"[.!?;,\n]", prefix.rstrip(" ,:—"))[-1].strip().casefold()
+    names = {part for name in players if name and name != character for part in name.casefold().split()}
+    return bool(address) and all(part in names for part in address.replace(" and ", " ").split())
 
 
 def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str, players=()) -> bool:
@@ -267,9 +276,7 @@ def _awaiting_player_roll(actions: list, results: list, character: str, user_id:
             continue
         line = str(text or "").strip().replace("*", "")
         for match in _ROLL_REQUEST.finditer(line):
-            prefix = re.split(r"[.!?;]", line[:match.start()])[-1].strip().casefold()
-            if any(name != character and name and prefix in (name.casefold(), name.split()[0].casefold())
-                   for name in players):
+            if _addressed_elsewhere(line[:match.start()], character, players):
                 continue
             return True
     return False
@@ -1907,8 +1914,8 @@ class GameLoop:
         if owner:
             self._cancel_turn_end()
             answer = content.partition(" (")[0].strip()
-            if finishing or _TYPED_ROLL.fullmatch(answer) or re.fullmatch(
-                    r"\d+ (?:to hit|damage)[.!]?", answer, re.I) or re.search(r"\brolled -?\d+", content, re.I):
+            if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
+                    or re.search(r"\brolled -?\d+", content, re.I)):
                 self._pending_roll_turn = None
         try:
             actions, results = await self._process_player_input(

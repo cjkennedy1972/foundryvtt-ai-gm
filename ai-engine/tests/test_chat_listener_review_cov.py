@@ -1032,7 +1032,7 @@ async def test_unanswered_request_does_not_hold_next_turn(monkeypatch):
 
 
 @pytest.mark.parametrize("answer", ["20 (requested check: dexterity)", "nat 20 (a die result for the attack)",
-                                    "I got a 14 (requested check: perception)", "21 to hit"])
+                                    "I got a 14 (requested check: perception)", "21 to hit", "8 slashing damage", "14 for damage", "17 total", "dirty 20", "22 to hit, 8 damage"])
 @pytest.mark.asyncio
 async def test_typed_roll_result_releases_hold(answer, monkeypatch):
     monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
@@ -1043,6 +1043,12 @@ async def test_typed_roll_result_releases_hold(answer, monkeypatch):
 
 
 @pytest.mark.parametrize("text,expected", [
+    ("Now roll damage.", True), ("Then make an attack roll.", True), ("Hit! Now roll your damage.", True),
+    ("You'll need to roll a Dexterity save.", True), ("You must make a Wisdom save.", True),
+    ("The beast lunges\nRoll a Dexterity save.", True), ("(Roll a d20)", True),
+    ("You dive, roll to your feet, and come up swinging.", False), ("The barrels break free, roll down the deck.", False),
+    ("You duck, make a quick attack and retreat.", False), ("Grazen, please roll a Dexterity save.", False),
+    ("Okay, Grazen, roll a save.", False), ("Aldric, roll a save.", False), ("Grazen and Aldric, roll saves.", False),
     ("Grazen, roll a Dexterity save.", False), ("Grazen, make a Wisdom saving throw.", False),
     ("The goblins must make a Wisdom save", False), ("The barrels roll the length of the deck.", False),
     ("You make your save and stand firm.", False), ("You don't need to roll for that.", False),
@@ -1050,4 +1056,4 @@ async def test_typed_roll_result_releases_hold(answer, monkeypatch):
 def test_addressed_roll_requests(text, expected):
     assert cl._awaiting_player_roll([{"type": "narrate", "text": text}],
                                     [{"deferred_to_player": True, "speaker": "Grazen"}],
-                                    "Biti", "s", ["Biti", "Grazen"]) is expected
+                                    "Biti", "s", ["Biti", "Grazen", "Sir Aldric"]) is expected
