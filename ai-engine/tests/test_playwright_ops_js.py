@@ -1,10 +1,13 @@
 """Runs playwright_ops.js under node with a stubbed Foundry, for behaviour the Python fakes cannot see."""
+import asyncio
 import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from foundry.client import FoundryClient
 
 node = shutil.which("node")
 pytestmark = pytest.mark.skipif(not node, reason="node not available")
@@ -57,3 +60,35 @@ def test_add_effect_toggles_the_status_once_and_applies_a_readable_duration(text
       return [toggles, duration];""")
     assert toggles == [["poisoned", {"active": True}]]
     assert duration == expected
+
+
+def _move_token_script():
+    client, sent = FoundryClient(), []
+
+    async def execute_js(code):
+        sent.append(code)
+        return {"result": {"ok": True}}
+
+    client.execute_js = execute_js
+    asyncio.run(client.move_token("t1", 300, 400))
+    return f"await (async () => {{ {sent[0]} }})();"
+
+
+@pytest.mark.parametrize("path", ["script", "op"])
+@pytest.mark.parametrize("level,expected", [("gone", "ground"), ("upper", "upper")])
+def test_a_token_on_a_level_the_scene_lacks_can_still_move(path, level, expected):
+    move = _move_token_script() if path == "script" else (
+        "await window.__aigmOps.moveToken({tokenId: 't1', x: 300, y: 400, animate: false});")
+    moved = _run(f"""
+      const levels = new Map([['ground', {{}}], ['upper', {{}}]]);
+      const tok = {{id: 't1', name: 'Hero', _source: {{x: 0, y: 0, level: {json.dumps(level)}}}, update: async d => {{
+        if (!levels.has(d.level ?? tok._source.level)) throw new Error('level must exist');
+        Object.assign(tok._source, d);
+      }}}};
+      const tokens = [tok]; tokens.get = id => tokens.find(t => t.id === id);
+      const scene = {{id: 's', grid: {{size: 100}}, levels, initialLevel: {{id: 'ground'}}, tokens}};
+      globalThis.game = {{scenes: {{active: scene}}}};
+      globalThis.canvas = {{scene, grid: {{}}, dimensions: {{sceneRect: {{x: 0, y: 0, width: 1000, height: 1000}}}}}};
+      {move}
+      return tok._source;""")
+    assert moved == {"x": 300, "y": 400, "level": expected}

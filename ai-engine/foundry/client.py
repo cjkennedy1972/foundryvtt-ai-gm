@@ -1557,11 +1557,10 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             "_sx=_fit(_sx,_rect.x,_rect.width,tok.width||1);"
             "_sy=_fit(_sy,_rect.y,_rect.height,tok.height||1);"
             "const upd={x:_sx,y:_sy};"
-            # Levels module requires a valid 'level' reference on token update —
-            # without it, tok.update() throws "level must exist" and the move
-            # silently fails (caught below). Mirror the level the token is
-            # already on if the scene has any, same as token creation does.
-            "const lvls=s.levels;if(lvls?.length)upd.level=tok.level??lvls[0]._id;"
+            # v14 refuses ("level must exist") to move a token whose level is not
+            # one of the scene's, as an import can leave it: put it on the
+            # level the scene opens at.
+            "if(s.levels&&!s.levels.has(tok._source.level))upd.level=s.initialLevel.id;"
             # v14 vetoes a move it will not allow (scene bounds, walls) by leaving
             # the token where it was, and tok.update() still resolves. _source is
             # the committed position (the live x/y animates), so compare that —

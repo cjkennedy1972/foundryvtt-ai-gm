@@ -344,12 +344,14 @@
       }
       if (!token) throw new Error(`Token not found: ${uuid || name || d.tokenId}`);
       const animate = d.animate !== false;
+      // v14 refuses to move a token whose level is not one of the scene's.
+      const level = scene.levels && !scene.levels.has(token._source.level) ? {level: scene.initialLevel.id} : {};
       for (const wp of waypoints ?? []) {
         if (typeof wp.x !== "number" || typeof wp.y !== "number") throw new Error("Each waypoint must have x and y coordinates");
-        await token.update({x: wp.x, y: wp.y}, {animate});
+        await token.update({x: wp.x, y: wp.y, ...level}, {animate});
         if (animate) await new Promise(r => setTimeout(r, 300));
       }
-      await token.update({x, y}, {animate});
+      await token.update({x, y, ...level}, {animate});
       return {tokenUuid: token.uuid, name: token.name, x, y, sceneId: scene.id};
     },
     removeEffect: async (d) => {

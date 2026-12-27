@@ -426,6 +426,7 @@ def test_player_message_interrupts_prologue_and_npc_chat_is_routed(monkeypatch):
 
     assert asyncio.run(run()) is True
     ll._handle_npc_chat.assert_awaited_once_with("A", "/npc Bob: hello")
+    cl.playback.stop_playback.assert_awaited_once()  # the NPC answers now, not after the narration
     ll._run_turn.assert_not_awaited()
 
 

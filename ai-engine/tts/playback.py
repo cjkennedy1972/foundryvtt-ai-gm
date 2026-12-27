@@ -24,8 +24,10 @@ _tts_volume: float = 0.8
 _tts_engine: str = "server"              # "server" | "browser"
 _voice_assigner: Optional[Any] = None    # VoiceAssigner (browser mode)
 
-# Active playback task — can be cancelled on player input or stop control.
-_active_playback_task: Optional[asyncio.Task] = None
+# The GM's lines play one after another: each waits for the one queued before it.
+# Player input or the stop control cancels them all.
+_active_playback_task: Optional[asyncio.Task] = None  # the newest line, playing or waiting
+_queued_tasks: set[asyncio.Task] = set()              # every line playing or waiting
 _playback_lock = asyncio.Lock()          # Protects _active_playback_task
 
 # Reference to the active ChatListener — set by configure() so TTS can bump
@@ -63,28 +65,14 @@ def set_chat_listener(listener) -> None:
 
 
 async def stop_playback(foundry: Optional[FoundryClient] = None) -> None:
-    """Cancel any in-progress TTS playback and broadcast stop to all clients."""
+    """Cancel the playing TTS line and any waiting behind it, and broadcast stop to all clients."""
     global _active_playback_task
-    task_to_cancel: Optional[asyncio.Task] = None
     async with _playback_lock:
-        task_to_cancel = _active_playback_task
+        tasks = {_active_playback_task, *_queued_tasks} - {None, asyncio.current_task()}
         _active_playback_task = None
-        if (
-            task_to_cancel
-            and task_to_cancel is not asyncio.current_task()
-            and not task_to_cancel.done()
-        ):
-            task_to_cancel.cancel()
-
-    if (
-        task_to_cancel
-        and task_to_cancel is not asyncio.current_task()
-        and not task_to_cancel.done()
-    ):
-        try:
-            await task_to_cancel
-        except asyncio.CancelledError:
-            pass
+        for task in tasks:
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
     # Broadcast stop to all clients via the browser TTS module
     try:
@@ -206,6 +194,17 @@ async def _play_tts(audio_url: str, foundry: FoundryClient, only: Optional[list]
         logger.warning(f"[TTS] playback failed: {e}")
 
 
+async def _wait_turn() -> None:
+    """Join the queue, and return once the line queued before this one has finished."""
+    global _active_playback_task
+    current_task = asyncio.current_task()
+    async with _playback_lock:
+        previous, _active_playback_task = _active_playback_task, current_task
+        _queued_tasks.add(current_task)
+    if previous and previous is not current_task and not previous.done():
+        await asyncio.wait({previous})  # not `await previous`: cancelling this line must not be swallowed by that one
+
+
 async def narrate(text: str, foundry: FoundryClient):
     """Play narrator TTS for a `narrate` action. Fire-and-forget (spawn this).
 
@@ -213,23 +212,8 @@ async def narrate(text: str, foundry: FoundryClient):
     sentence two is still being generated. Cancellable via stop_playback().
     """
     global _active_playback_task
-    task_to_cancel: Optional[asyncio.Task] = None
     try:
-        async with _playback_lock:
-            if (
-                _active_playback_task
-                and _active_playback_task is not asyncio.current_task()
-                and not _active_playback_task.done()
-            ):
-                task_to_cancel = _active_playback_task
-                task_to_cancel.cancel()
-            _active_playback_task = asyncio.current_task()
-
-        if task_to_cancel:
-            try:
-                await task_to_cancel
-            except asyncio.CancelledError:
-                pass
+        await _wait_turn()
 
         if _tts_engine == "browser":
             await _narrate_browser(text, foundry)
@@ -242,6 +226,7 @@ async def narrate(text: str, foundry: FoundryClient):
         logger.warning(f"[TTS] Narration failed: {e}")
     finally:
         current_task = asyncio.current_task()
+        _queued_tasks.discard(current_task)
         async with _playback_lock:
             if _active_playback_task is current_task:
                 _active_playback_task = None
@@ -320,23 +305,8 @@ async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient, on
     Synthesizes sentence-by-sentence. Cancellable via stop_playback().
     """
     global _active_playback_task
-    task_to_cancel: Optional[asyncio.Task] = None
     try:
-        async with _playback_lock:
-            if (
-                _active_playback_task
-                and _active_playback_task is not asyncio.current_task()
-                and not _active_playback_task.done()
-            ):
-                task_to_cancel = _active_playback_task
-                task_to_cancel.cancel()
-            _active_playback_task = asyncio.current_task()
-
-        if task_to_cancel:
-            try:
-                await task_to_cancel
-            except asyncio.CancelledError:
-                pass
+        await _wait_turn()
 
         if _tts_engine == "browser":
             await _speak_browser(text, npc_name, npc_record, foundry, only)
@@ -349,6 +319,7 @@ async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient, on
         logger.warning(f"[TTS] NPC speech failed for {npc_name}: {e}")
     finally:
         current_task = asyncio.current_task()
+        _queued_tasks.discard(current_task)
         async with _playback_lock:
             if _active_playback_task is current_task:
                 _active_playback_task = None

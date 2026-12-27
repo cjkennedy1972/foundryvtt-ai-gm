@@ -363,38 +363,51 @@ async def test_narrate_resets_idle_timer_after_playback_completes(instant_sleep)
     listener._reset_idle_timer.assert_called_once_with(_escalate=True)
 
 
-@pytest.mark.asyncio
-async def test_narrate_cancels_previous_in_flight_narration():
+def _recording_service(played):
+    """A service whose lines take a moment, noting when each starts and ends."""
+    async def line(text, *_):
+        played.append(f"start {text}")
+        await asyncio.sleep(0.01)
+        played.append(f"end {text}")
+
     service = MagicMock()
-    release_first = asyncio.Event()
-    first_cancelled = asyncio.Event()
+    service.narrate = AsyncMock(side_effect=line)
+    service.speak = AsyncMock(side_effect=line)
+    return service
 
-    async def slow_narrate(_sentence):
-        release_first.set()
-        try:
-            await asyncio.sleep(100)
-        except asyncio.CancelledError:
-            first_cancelled.set()
-            raise
-        return None
 
-    service.narrate = AsyncMock(side_effect=slow_narrate)
-    playback.configure(service, None, engine="server")
-    foundry = MagicMock()
-    foundry.execute_js = AsyncMock()
+@pytest.mark.asyncio
+async def test_lines_from_one_gm_turn_play_in_order_without_cutting_each_other_off():
+    """An opening of two narrations and an NPC line played only the NPC line."""
+    played = []
+    playback.configure(_recording_service(played), None, engine="server")
 
-    first_task = asyncio.create_task(playback.narrate("First one.", foundry))
-    await release_first.wait()
+    tasks = [
+        asyncio.create_task(playback.narrate("One. Two.", MagicMock())),
+        asyncio.create_task(playback.narrate("Three.", MagicMock())),
+        asyncio.create_task(playback.speak("Four.", "NPC", None, MagicMock())),
+    ]
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert playback.is_speaking()
+    await asyncio.gather(*tasks)
 
-    second_service = MagicMock()
-    second_service.narrate = AsyncMock(return_value=None)
-    playback.configure(second_service, None, engine="server")
+    assert played == [f"{edge} {n}." for n in ("One", "Two", "Three", "Four") for edge in ("start", "end")]
+    assert not playback.is_speaking() and not playback._queued_tasks
 
-    await playback.narrate("Second one.", foundry)
-    await first_task
 
-    assert first_cancelled.is_set()
-    second_service.narrate.assert_awaited_once()
+@pytest.mark.asyncio
+async def test_player_input_drops_the_waiting_lines_too():
+    played = []
+    playback.configure(_recording_service(played), None, engine="server")
+
+    tasks = [asyncio.create_task(playback.narrate(t, MagicMock())) for t in ("One.", "Two.", "Three.")]
+    await asyncio.sleep(0.005)
+    await playback.stop_playback(None)
+    assert all(t.done() for t in tasks) and played == ["start One."]
+
+    await playback.narrate("After.", MagicMock())  # the next line is not held up by the dropped ones
+    assert played[1:] == ["start After.", "end After."]
 
 
 # ---------------------------------------------------------------------------
@@ -516,39 +529,6 @@ async def test_speak_resets_idle_timer_after_completion(instant_sleep):
     await playback.speak("Hello.", "NPC", None, foundry)
 
     listener._reset_idle_timer.assert_called_once_with(_escalate=True)
-
-
-@pytest.mark.asyncio
-async def test_speak_cancels_previous_in_flight_speech():
-    release_first = asyncio.Event()
-    first_cancelled = asyncio.Event()
-
-    async def slow_speak(_sentence, _name, _record):
-        release_first.set()
-        try:
-            await asyncio.sleep(100)
-        except asyncio.CancelledError:
-            first_cancelled.set()
-            raise
-        return None
-
-    service = MagicMock()
-    service.speak = AsyncMock(side_effect=slow_speak)
-    playback.configure(service, None, engine="server")
-    foundry = MagicMock()
-
-    first_task = asyncio.create_task(playback.speak("First one.", "NPC", None, foundry))
-    await release_first.wait()
-
-    second_service = MagicMock()
-    second_service.speak = AsyncMock(return_value=None)
-    playback.configure(second_service, None, engine="server")
-
-    await playback.speak("Second one.", "NPC", None, foundry)
-    await first_task
-
-    assert first_cancelled.is_set()
-    second_service.speak.assert_awaited_once()
 
 
 # ---------------------------------------------------------------------------

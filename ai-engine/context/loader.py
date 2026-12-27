@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Any, Tuple
 from config import settings
 from utils.token_counter import CHARS_PER_TOKEN
 from utils.path_safety import sanitize_filename, validate_contained_path
+from utils.tasks import spawn
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +135,7 @@ class CampaignLoader:
         # dedicated search_srd() path for rules lookups.
         self._vault_chunks: List[Tuple[str, str]] = []
         self._semantic_indexer = semantic_indexer
+        self._index_task: Optional[asyncio.Task] = None
 
     @property
     def campaign_scenes(self) -> List[Dict[str, Any]]:
@@ -172,7 +174,7 @@ class CampaignLoader:
         await fresh.load(self._loaded_campaign)
         (self._data, self._campaign_data, self._srd_chunks, self._vault_chunks, self._loaded_campaign) = (
             fresh._data, fresh._campaign_data, fresh._srd_chunks, fresh._vault_chunks, fresh._loaded_campaign)
-        await self._index_semantic()
+        await self._index_in_background()
         return self._data
 
     async def load(self, campaign_name: str = "") -> Dict[str, str]:
@@ -254,8 +256,21 @@ class CampaignLoader:
             f"({campaign_files} campaign-specific) from {vault_path}"
         )
         self._build_vault_index()
-        await self._index_semantic()
+        await self._index_in_background(clear=True)
         return self._data
+
+    async def _index_in_background(self, clear: bool = False) -> None:
+        """Embed the lore without making the caller wait: a big vault on a slow
+        embedding host takes many minutes, and a campaign start that waited for
+        it left the game paused with no opening. `clear` drops the previous
+        campaign's lore first; lookups find nothing until indexing is done."""
+        if not self._semantic_indexer:
+            return
+        if self._index_task:
+            self._index_task.cancel()
+        if clear and self._semantic_indexer.chunks:
+            await self._semantic_indexer.replace_chunks([], [])
+        self._index_task = spawn(self._index_semantic())
 
     async def _index_semantic(self) -> None:
         """Make the semantic index SemanticRAG queries each turn hold exactly
@@ -747,7 +762,9 @@ class CampaignLoader:
     async def get_session_plan(self) -> str:
         """Extract session plan."""
         for key, content in self._data.items():
-            if key.split("/")[-1].startswith(("Session", "Next Session")):
+            title = key.split("/")[-1]
+            # The engine's own "Session Recap - <date>" is what happened, not what is planned.
+            if title.startswith(("Session", "Next Session")) and not title.startswith("Session Recap"):
                 return f"## Session Plan ##\n{content}"
         return ""
 

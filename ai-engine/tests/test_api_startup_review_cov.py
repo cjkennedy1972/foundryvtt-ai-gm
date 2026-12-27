@@ -197,7 +197,11 @@ class TestBuildTts:
         assert calls[0][0] == (None, reg) and calls[0][1]["engine"] == "browser"
 
     def test_server_engine_builds_service_with_default_or_custom_host(self, monkeypatch):
+        import foundry.module_deploy as md
         calls = self._patch(monkeypatch)
+        deployed = []
+        monkeypatch.setattr(md, "deploy_aigm_tts", lambda path: deployed.append(path) or True)
+        monkeypatch.setattr(settings, "foundry_modules_path", "/mods")
         made = []
         monkeypatch.setattr(startup, "TTSService", lambda **kw: made.append(kw) or SimpleNamespace(**kw))
         monkeypatch.setattr(settings, "tts_enabled", True)
@@ -208,6 +212,7 @@ class TestBuildTts:
         startup.build_tts(state)
         assert made[0]["engine_base_url"] == "http://localhost:18080"
         assert state.tts_service is not None and calls[0][1]["engine"] == "server"
+        assert deployed == ["/mods"]  # an interrupt stops clips through this module
         monkeypatch.setattr(settings, "tts_engine_host", "http://pub:9")
         startup.build_tts(SimpleNamespace(npc_registry=None))
         assert made[1]["engine_base_url"] == "http://pub:9"

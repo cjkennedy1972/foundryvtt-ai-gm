@@ -1,5 +1,6 @@
 """Behavioral coverage for context/loader.py (review pass)."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -130,6 +131,7 @@ async def test_semantic_index_titles_chunks_and_skips_when_unchanged(vault):
     idx = _Indexer()
     loader = CampaignLoader(vault_path=str(vault), semantic_indexer=idx)
     await loader.load("C")
+    await loader._index_task
     assert idx.calls[-1] == (["# Tavern\n## Description\nDim and smoky."], ["Tavern"])
     n = len(idx.calls)
     await loader._index_semantic()  # identical chunks: no re-embed
@@ -145,6 +147,7 @@ async def test_semantic_index_failure_empties_index_not_stale(vault):
     idx.chunks = ["OLD CAMPAIGN LORE"]
     loader = CampaignLoader(vault_path=str(vault), semantic_indexer=idx)
     await loader.load("C")
+    await loader._index_task
     assert idx.chunks == []
 
 
@@ -232,7 +235,8 @@ async def test_search_srd_ranks_by_keyword_hits_and_empty():
 async def test_section_getters():
     loader = CampaignLoader(vault_path="/x")
     loader._data = {"NPCs/Index": "sub", "NPCs": "root npcs", "Campaign State": "st",
-                    "Character Hooks": "h", "DM_Reference": "dm", "Session 1": "plan",
+                    "Character Hooks": "h", "DM_Reference": "dm",
+                    "Journal/Session Recap - 2026-12-27": "past", "Session 1": "plan",
                     "Canon": "c1", "Encounters": "x"}
     assert await loader.get_npc_context() == "## NPCs ##\nroot npcs"  # subfolder note skipped
     assert await loader.get_campaign_state() == "## Campaign State ##\nst"
@@ -373,3 +377,30 @@ async def test_legacy_campaign_fallback_cannot_escape_the_vault(tmp_path):
     loader = CampaignLoader(vault_path=str(vault))
     data = await loader.load("../outside")
     assert "secret" not in data
+
+
+@pytest.mark.asyncio
+async def test_load_does_not_wait_for_a_slow_embedding_host(vault):
+    """A campaign start awaits load(); embedding a big vault took 20+ minutes."""
+    for name in "AB":
+        camp = vault / "Campaigns" / name
+        camp.mkdir(parents=True)
+        (camp / "Tavern.md").write_text(f"## Tavern\nsmoky {name}")
+    gate = asyncio.Event()
+
+    class Slow(_Indexer):
+        async def replace_chunks(self, texts, sources):
+            if texts:
+                await gate.wait()
+            await super().replace_chunks(texts, sources)
+
+    idx = Slow()
+    idx.chunks = ["OLD CAMPAIGN LORE"]
+    loader = CampaignLoader(vault_path=str(vault), semantic_indexer=idx)
+    await asyncio.wait_for(loader.load("A"), 5)
+    assert idx.chunks == []  # never the previous campaign's lore meanwhile
+    first = loader._index_task
+    await asyncio.wait_for(loader.load("B"), 5)
+    gate.set()
+    await loader._index_task
+    assert first.cancelled() and idx.chunks == ["## Tavern\nsmoky B"]
