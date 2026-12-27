@@ -87,6 +87,52 @@ def build_prologue_pages(prologue: Dict[str, Any]) -> List[Dict[str, Any]]:
     return pages
 
 
+async def campaign_has_prior_play(db, campaign_name: str) -> bool:
+    """True when a campaign has recorded play or saved memory from an earlier session."""
+    if not db or not campaign_name:
+        return False
+    for method_name in ("get_campaign_sessions_in_order", "get_memory_nodes"):
+        method = getattr(db, method_name, None)
+        if not callable(method):
+            continue
+        try:
+            rows = await method(campaign_name)
+        except Exception:
+            continue
+        if isinstance(rows, (list, tuple)) and len(rows) > 0:
+            return True
+    return False
+
+
+def resolve_campaign_prologue_target(campaign_loader=None) -> tuple[bool, Optional[str]]:
+    """Return ``(should_load, journal_uuid)`` for the loaded campaign's prologue.
+
+    When a campaign manifest is loaded and has no ``prologue`` section, returns
+    ``(False, None)`` so a shared Foundry world cannot accidentally play another
+    campaign's unshown prologue. When a deployed UUID is recorded, returns
+    ``(True, uuid)`` to target that exact journal. Only installations without a campaign loader
+    may scan for a legacy manual prologue.
+    """
+    campaign_data = getattr(campaign_loader, "_campaign_data", None)
+    if not isinstance(campaign_data, dict) or not campaign_data:
+        return campaign_loader is None, None
+    prologue_data = campaign_data.get("prologue")
+    if not isinstance(prologue_data, dict) or not prologue_data:
+        return False, None
+    journal_uuid = prologue_data.get("_deployed_uuid")
+    if isinstance(journal_uuid, str) and journal_uuid:
+        return True, journal_uuid
+    return False, None
+
+
+async def load_session_campaign(loader, name: str):
+    """Refresh a same-name manifest after redeploy or delete and recreation."""
+    if getattr(loader, "current_campaign_name", None) == name:
+        await loader.reload()
+    else:
+        await loader.load(name)
+
+
 async def load_prologue_entry(
     foundry,
     journal_uuid: Optional[str] = None,
@@ -95,11 +141,14 @@ async def load_prologue_entry(
     """Fetch the deployed prologue journal and its flag/page payload."""
     target = json.dumps(journal_uuid) if journal_uuid else "null"
     shown_filter = "" if include_shown else " && !j.flags?.[\"ai-gm\"]?.shown"
+    target_shown_guard = (
+        "" if include_shown else f'\n  if (entry?.flags?.["{_FLAG_NAMESPACE}"]?.shown) return null;'
+    )
     js = f"""
 const target = {target};
 let entry = null;
 if (target) {{
-  entry = await fromUuid(target);
+  entry = await fromUuid(target);{target_shown_guard}
 }} else {{
   entry = game.journal.find(j => j.flags?.["{_FLAG_NAMESPACE}"]?.prologue{shown_filter});
 }}
@@ -123,7 +172,11 @@ return {{
 """
     result = await foundry.execute_js(js)
     data = result.get("result") if isinstance(result, dict) else None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    if not include_shown and data.get("shown"):
+        return None
+    return data
 
 
 def describe_prologue(entry: Dict[str, Any]) -> str:
@@ -162,6 +215,20 @@ return true;
 """
     result = await foundry.execute_js(js)
     return bool(result.get("result")) if isinstance(result, dict) else False
+
+
+async def mark_prologue_shown(foundry, journal_uuid: Optional[str] = None) -> bool:
+    """Mark a specific unshown campaign prologue journal as already played.
+
+    Requires an explicit *journal_uuid* so a shared Foundry world can never
+    accidentally seal another campaign's unshown prologue.
+    """
+    if not foundry or not journal_uuid:
+        return False
+    entry = await load_prologue_entry(foundry, journal_uuid, include_shown=False)
+    if not entry or not entry.get("uuid") or entry.get("shown"):
+        return False
+    return await _set_prologue_shown(foundry, entry["uuid"], True)
 
 
 async def reset_prologue_shown(foundry, journal_uuid: Optional[str] = None) -> bool:

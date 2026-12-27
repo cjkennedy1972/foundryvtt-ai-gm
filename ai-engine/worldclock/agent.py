@@ -61,6 +61,9 @@ class WorldClockAgent:
         best-effort in-world narration. Delivery failures do not affect the
         time advancement or its state changes.
         """
+        if duration_seconds <= 0:
+            return []
+
         # Log time advancement
         await self.event_store.append(
             session_id, campaign, TIME_ADVANCED, {"duration_seconds": duration_seconds}

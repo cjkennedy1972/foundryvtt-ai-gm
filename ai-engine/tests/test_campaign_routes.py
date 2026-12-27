@@ -415,6 +415,8 @@ class TestStartCampaignSuccessPath:
         connected.state_tracker.set_campaign = AsyncMock()
         connected.state_tracker.set_mode = AsyncMock()
         connected.state_tracker.save = AsyncMock()
+        connected.campaign_loader.current_campaign_name = ""
+        connected.campaign_loader.reload = AsyncMock()
         connected.campaign_loader.load = AsyncMock()
         connected.campaign_loader.register_vault_npcs = MagicMock()
         connected.npc_registry = MagicMock()
@@ -461,6 +463,12 @@ class TestStartCampaignSuccessPath:
 
         assert resp.json()["status"] == "started"
         ready.db.create_session.assert_awaited_once()
+
+    def test_same_name_start_refreshes_deployed_manifest(self, client, ready):
+        ready.campaign_loader.current_campaign_name = "Valenthal"
+        assert self._start(client).json()["status"] == "started"
+        ready.campaign_loader.reload.assert_awaited_once()
+        ready.campaign_loader.load.assert_not_awaited()
 
     def test_the_campaign_context_is_loaded_into_the_ai(self, client, ready):
         """Without this the GM narrates with no knowledge of the campaign."""

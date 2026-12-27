@@ -21,6 +21,7 @@ from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
 from actions.executors import _extract_token_id, _is_player_character
 from combat.loop import CombatLoop, _dodge_fallback_action
+from combat.session import settle_combat
 from llm.usage import TokenBudgetExceeded
 from referee.agent import RefereeAgent
 from events.store import EventStore
@@ -35,14 +36,22 @@ from orchestrator.director import Candidate, SceneDirector
 from worldclock.agent import WorldClockAgent
 from foundry.client import FoundryClient
 from foundry.narrative import FoundryNarrativeSink, NarrativeSink
-from campaign.prologue import describe_prologue, load_prologue_entry, present_prologue
+from campaign.prologue import (
+    campaign_has_prior_play,
+    load_session_campaign,
+    describe_prologue,
+    load_prologue_entry,
+    present_prologue,
+    resolve_campaign_prologue_target,
+)
 from campaign import obsidian_sync
-from context.campaign_memory import TRANSCRIPT_START, TRANSCRIPT_END
+from context.campaign_memory import COMBAT_CONTINUITY, TRANSCRIPT_START, TRANSCRIPT_END
 from context.canon import (
     approve_canon_proposal_with_vault_write,
     generate_canon_proposals,
     reject_canon_proposal_safely,
 )
+from state.models import GameMode
 from state.tracker import GameStateTracker
 from persistence.db import Database
 from config import settings
@@ -236,6 +245,59 @@ def _declares_dodge(text: str) -> bool:
 def _is_dodge(action: dict) -> bool:
     return (action.get("type") == "apply_condition"
             and str(action.get("condition") or "").strip().lower() in ("dodging", "dodge"))
+
+
+_ROLL_REQUEST = re.compile(
+    r"(?:^|[.!?;,:—(\n]\s*|\b(?:please|now|then|go ahead and|can you|could you|you must|you(?:'ll)? need to)\s+)"
+    r"(?:roll(?:\s+(?!down\b|to your feet\b)|[.!?]?$)|(?:give me|make)\s+(?:an?|your)\s+"
+    r"(?:melee attack\b|[^.!?\n]{0,48}\b(?:check|save|saving throw|attack roll|damage roll)\b))", re.I)
+_ROLL_ANSWER = re.compile(
+    r"(?:dirty\s+)?\d+(?:\s+(?:to hit|total|(?:\w+\s+)?damage))?(?:,\s*\d+\s+(?:\w+\s+)?damage)?[.!]?", re.I)
+
+
+def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
+    # A request can follow a greeting, a list of names, or a polite lead-in.
+    address = re.split(r"[.!?;,\n]", prefix.rstrip(" ,:—"))[-1].strip().casefold()
+    names = {part for name in players if name and name != character for part in name.casefold().split()}
+    return bool(address) and all(part in names for part in address.replace(" and ", " ").split())
+
+
+def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str, players=()) -> bool:
+    """Only requests to the acting player should hold their initiative."""
+    for result in results:
+        if not isinstance(result, dict) or result.get("success") is False:
+            continue
+        recipient = result.get("player_name") or result.get("speaker")
+        if result.get("deferred_to_player") and (not recipient or recipient == character):
+            return True
+        if character in (result.get("deferred_players") or []):
+            return True
+    # Corrective retries return their results without the original action list.
+    # Use each delivered whisper's own recipient and question, falling back to
+    # the initial action only for dispatchers without audit metadata.
+    prompts = iter(a for a in actions if isinstance(a, dict) and a.get("type") == "prompt_player")
+    messages = [a.get("text") for a in actions if isinstance(a, dict) and a.get("type") in ("narrate", "speak")]
+    for result in results:
+        if not isinstance(result, dict) or result.get("type") != "prompt_player":
+            continue
+        original = next(prompts, {})
+        if not result.get("success"):
+            continue
+        try:
+            params = json.loads((result.get("_audit") or {}).get("params") or "{}")
+        except (ValueError, TypeError):
+            params = {}
+        prompt = params if isinstance(params, dict) and "question" in params else original
+        recipient = result.get("player_id") or prompt.get("player_id")
+        if not user_id or recipient in (None, user_id):
+            messages.append(prompt.get("question"))
+    for text in messages:
+        line = str(text or "").strip().replace("*", "")
+        for match in _ROLL_REQUEST.finditer(line):
+            if _addressed_elsewhere(line[:match.start()], character, players):
+                continue
+            return True
+    return False
 
 
 def _is_rebuke(action: dict, kind: str) -> bool:
@@ -487,6 +549,7 @@ class GameLoop:
         self._pacing_due: bool = False
         # Combat: the quiet-window task that ends the current PC's turn after their last message.
         self._turn_end_task: Optional[asyncio.Task] = None
+        self._pending_roll_turn = None
         # Monotonic time of the last proactive beat (idle OR pacing-interval),
         # so the two triggers can't fire back-to-back and double-nudge.
         self._last_proactive_beat_at: float = 0.0
@@ -1775,7 +1838,7 @@ class GameLoop:
         try:
             info = await self.db.get_active_session_info()
             campaign = (info or {}).get("campaign") or ""
-            return bool(campaign and await self.db.get_campaign_sessions_in_order(campaign))
+            return await campaign_has_prior_play(self.db, campaign)
         except Exception as e:
             logger.warning(f"[Session] Could not look up past sessions: {e}")
             return False
@@ -1861,8 +1924,17 @@ class GameLoop:
             logger.info("Ignoring out-of-turn completion from %s", speaker)
             return
         finishing = owner and (quiet <= 0 or bool(self._END_TURN.search(content.strip())))
+        key = self._turn_identity()
+        active = getattr(loop, "awaiting_pc", None)
+        character = active.get("name") if isinstance(active, dict) else speaker
+        owners = getattr(self.state_tracker.state, "player_actors", None)
+        user_id = owners.get(character) if isinstance(owners, dict) else None
         if owner:
             self._cancel_turn_end()
+            answer = content.partition(" (")[0].strip()
+            if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
+                    or re.search(r"\brolled -?\d+", content, re.I)):
+                self._pending_roll_turn = None
         try:
             actions, results = await self._process_player_input(
                 content, speaker, game_state, extra_context, advance_turn=finishing
@@ -1875,9 +1947,11 @@ class GameLoop:
             if self._on_results_callback:
                 await self._on_results_callback(results)
 
-            # A question is the player thinking out loud, not a finished turn: leave it open.
-            if owner and not finishing and not content.rstrip().endswith("?"):
-                self._schedule_turn_end(quiet)
+            if owner and not finishing and self._turn_identity() == key:
+                if _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
+                    self._pending_roll_turn = key
+                elif self._pending_roll_turn != key and not content.rstrip().endswith("?"):
+                    self._schedule_turn_end(quiet)
 
         except Exception as e:
             logger.error(f"Error processing combat input: {e}", exc_info=True)
@@ -2234,6 +2308,7 @@ class GameLoop:
         # Prevent queued/debounced input and prologue playback from crossing
         # the session boundary. Cancel timers before the recap is collected.
         await self.pause()
+        await settle_combat(self._combat_loop)
         batch_task = self._input_batch_task
         if batch_task and batch_task is not asyncio.current_task() and not batch_task.done():
             batch_task.cancel()
@@ -2274,11 +2349,12 @@ class GameLoop:
         if self._world_clock:
             try:
                 duration = settings.world_clock_session_end_advance_seconds
-                await self._world_clock.advance(session_id, campaign_name, duration)
-                await self._maybe_trigger_npc_agents(
-                    session_id, campaign_name,
-                    {"type": TIME_ADVANCED, "payload": {"duration_seconds": duration}}
-                )
+                if duration > 0:
+                    await self._world_clock.advance(session_id, campaign_name, duration)
+                    await self._maybe_trigger_npc_agents(
+                        session_id, campaign_name,
+                        {"type": TIME_ADVANCED, "payload": {"duration_seconds": duration}}
+                    )
                 await npc_persistence.save(self.db, campaign_name, self._npc_registry)
             except Exception as e:
                 logger.warning(f"[Session] World clock advance failed: {e}")
@@ -2398,7 +2474,7 @@ class GameLoop:
             recap = "\n".join(public_lines[-12:])
             try:
                 prompt = (
-                    "Summarize these already-public GM narrations as a short player-facing campaign recap. "
+                    COMBAT_CONTINUITY + "Summarize these already-public GM narrations as a short player-facing campaign recap. "
                     "Use only facts explicitly present in the text. Do not invent, infer hidden motives, "
                     "or add private player actions. Preserve names and unresolved events. Return plain text only.\n"
                     "<<<PUBLIC_NARRATION>>>\n" + transcript + "\n<<<END_PUBLIC_NARRATION>>>"
@@ -3731,12 +3807,20 @@ class GameLoop:
             prologue_summary = ""
             play_arrival = False
             if reason == "session_start":
+                _returning = await self._played_before()
                 prologue_entry = None
-                try:
-                    prologue_entry = await load_prologue_entry(self.foundry)
-                except Exception as e:
-                    logger.warning(f"[Pacing] Could not load prologue journal: {e}")
-                if prologue_entry:
+                if not _returning:
+                    should_load, prologue_uuid = resolve_campaign_prologue_target(self._campaign_loader)
+                    if should_load:
+                        try:
+                            prologue_entry = (
+                                await load_prologue_entry(self.foundry, prologue_uuid)
+                                if prologue_uuid
+                                else await load_prologue_entry(self.foundry)
+                            )
+                        except Exception as e:
+                            logger.warning(f"[Pacing] Could not load prologue journal: {e}")
+                if prologue_entry and not prologue_entry.get("shown"):
                     prologue_summary = describe_prologue(prologue_entry)
                     interrupt_event = asyncio.Event()
                     setattr(self.foundry, "_prologue_interrupt_event", interrupt_event)
@@ -3818,7 +3902,6 @@ class GameLoop:
                                  for s in (self._campaign_loader.campaign_scenes if self._campaign_loader else [])]
                     _first = next((n for n in _authored if n in _names), _names[0])
                     _start = f'No map is showing. Switch to "{_first}" and open there.\n'
-                _returning = await self._played_before()
                 if _returning:
                     _story = (
                         "This is a RETURNING table: the campaign is under way. Begin with a recap of two or three "
@@ -4072,9 +4155,30 @@ class GameLoop:
             )
             return
 
+        await settle_combat(self._combat_loop)
+        if self._campaign_loader:
+            await load_session_campaign(self._campaign_loader, campaign_name)
+            self.reset_ai_speakers()
+            if self._npc_registry is not None:
+                self._npc_registry.clear()
+                self._campaign_loader.register_vault_npcs(self._npc_registry)
+        if hasattr(self.llm, "reset_campaign_state"):
+            self.llm.reset_campaign_state()
+        if hasattr(self.llm, "invalidate_system_prompt"):
+            self.llm.invalidate_system_prompt()
         if self.state_tracker:
             await self.state_tracker.set_campaign(campaign_name)
+            cur = getattr(self.state_tracker, "state", None)
+            if cur is not None:
+                mode = getattr(cur, "mode", None)
+                in_combat = getattr(getattr(cur, "combat", None), "in_combat", False) is True
+                if mode in (GameMode.COMBAT, GameMode.COMBAT.value) or in_combat:
+                    if callable(getattr(self.state_tracker, "set_combat_mode", None)):
+                        await self.state_tracker.set_combat_mode(in_combat=False)
+                    elif callable(getattr(self.state_tracker, "set_mode", None)):
+                        await self.state_tracker.set_mode(GameMode.EXPLORATION)
             await self._update_player_actors()
+        prior_play = await campaign_has_prior_play(self.db, campaign_name)
         session_id = str(uuid.uuid4())
         await self.db.create_session(session_id, campaign_name)
         # A prior session may have paused the listener after exhausting its
@@ -4101,8 +4205,10 @@ class GameLoop:
         # What the party did apart, before the scene they are about to open.
         await self._narrate_pending_downtime(session_id, campaign_name)
 
-        # Opening narration
-        await self._process_proactive_action(reason="session_start")
+        # Opening narration — only on a campaign's first unplayed session;
+        # resuming after recorded play must not replay the opening.
+        if not prior_play:
+            await self._process_proactive_action(reason="session_start")
 
     # --- Callbacks ---
     _on_results_callback: Optional[Callable] = None

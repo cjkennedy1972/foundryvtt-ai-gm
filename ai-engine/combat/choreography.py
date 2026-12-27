@@ -158,6 +158,8 @@ def outcome_text(
     kind = action.get("type", "")
     if kind in _SILENT_TYPES or not isinstance(result, dict):
         return None
+    if result.get("target_token_id"):
+        action = {**action, "target_token_id": result["target_token_id"]}
     target = _target_name(action, names)
     who = f"**{target}**" if target else "the target"
     if result.get("success") is False or result.get("error"):
@@ -171,9 +173,12 @@ def outcome_text(
             weight = "devastating" if frac >= 0.25 else "heavy" if frac >= 0.10 else "solid"
         else:
             weight = "devastating" if damage >= 13 else "heavy" if damage >= 5 else "solid"
+        # Survival only, never the number. observe_hp announces a target going down.
+        hp_after = result.get("targetHpAfter")
+        survived = f" {who[0].upper()}{who[1:]} is still up." if type(hp_after) in (int, float) and hp_after > 0 else ""
         return Cue(
             "outcome",
-            f"💥 **{actor_name}** connects — a {weight} blow lands on {who} for {int(damage)} damage.",
+            f"💥 **{actor_name}** connects — a {weight} blow lands on {who} for {int(damage)} damage.{survived}",
             target_id=action.get("target_token_id") or "",
             effect="impact.001",
         )
@@ -322,7 +327,8 @@ class CombatChoreographer:
         for action, result in zip(actions or [], results or []):
             if not isinstance(action, dict):
                 continue
-            tid = action.get("target_token_id") or ""
+            resolved = result.get("target_token_id") if isinstance(result, dict) else None
+            tid = resolved or action.get("target_token_id") or ""
             cue = outcome_text(actor_name, action, result, names,
                                (max_hp_by_id or {}).get(tid))
             cue = await self.emit(cue)

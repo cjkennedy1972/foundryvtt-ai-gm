@@ -238,12 +238,17 @@ def test_start_session_creates_resets_state_rehydrates_npcs_and_opens(monkeypatc
     ll.llm.set_active_modules.assert_called_once_with(["midi-qol"])             # by id, which the prompt is keyed on
     ll.sync_active_scene.assert_awaited_once()
     ll._narrate_pending_downtime.assert_awaited_once_with(sid, "Camp")
-    ll._process_proactive_action.assert_awaited_once_with(reason="session_start")
+    # Returning campaign (prior sessions on record) must not replay the opening.
+    ll._process_proactive_action.assert_not_awaited()
     assert "Session started" in said(ll)[0]
 
+    # A brand-new unplayed campaign still fires the first-session opening, and
+    # NPC rehydration failure is non-fatal.
+    ll.db.get_campaign_sessions_in_order = AsyncMock(return_value=[])
+    ll.db.get_memory_nodes = AsyncMock(return_value=[])
     monkeypatch.setattr(cl.npc_persistence, "load", AsyncMock(side_effect=RuntimeError("db")))
     run(ll._cmd_start_session("Camp"))                                          # rehydration failure is non-fatal
-    assert ll._process_proactive_action.await_count == 2
+    ll._process_proactive_action.assert_awaited_once_with(reason="session_start")
 
 
 # ------------------------------------------------------- proactive beats

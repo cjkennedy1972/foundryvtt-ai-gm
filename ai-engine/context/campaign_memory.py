@@ -45,7 +45,14 @@ BACKOFF_MAX_S = 600
 TRANSCRIPT_START = "<<<UNTRUSTED_TRANSCRIPT>>>"
 TRANSCRIPT_END = "<<<END_UNTRUSTED_TRANSCRIPT>>>"
 
+COMBAT_CONTINUITY = (
+    "Preserve combatant identities and confirmed outcomes. A target that survives a hit and acts "
+    "later is the same combatant. Do not invent another enemy to reconcile dramatic narration. "
+    "An attack awaiting its damage roll is unresolved. Record no wound or defeat from it.\n"
+)
+
 COMPACT_PROMPT = (
+    COMBAT_CONTINUITY +
     "You compact a tabletop RPG transcript into memory the Game Master will "
     "rely on in later sessions. Reply with ONLY a JSON object:\n"
     '{"summary": "<under 150 words: who did what, decisions, outcomes, '
@@ -65,6 +72,7 @@ COMPACT_PROMPT = (
 )
 
 SESSION_PROMPT = (
+    COMBAT_CONTINUITY +
     "You condense a tabletop RPG session's notes into one recap the Game "
     "Master will read at the start of the next session. Reply with ONLY a "
     'JSON object: {"summary": "<under 200 words, keep proper nouns, end on '

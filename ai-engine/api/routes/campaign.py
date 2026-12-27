@@ -22,6 +22,8 @@ from api.deps import (
     get_app_state,
     require_foundry,
 )
+from campaign.prologue import campaign_has_prior_play, load_session_campaign
+from combat.session import combat_busy, settle_combat
 from campaign.vault import CampaignStore
 from config import settings
 from state.models import GameMode
@@ -1083,6 +1085,46 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
                 listener.preparing_session = False
 
 
+_has_prior_play = campaign_has_prior_play
+
+
+def _has_running_combat_loop(listener) -> bool:
+    loop = getattr(listener, "_combat_loop", None) if listener else None
+    return combat_busy(loop)
+
+
+def _is_stale_combat_state(tracker, listener) -> bool:
+    if not tracker or _has_running_combat_loop(listener):
+        return False
+    cur = getattr(tracker, "state", None)
+    if cur is None:
+        return False
+    mode = getattr(cur, "mode", None)
+    in_combat = getattr(getattr(cur, "combat", None), "in_combat", False) is True
+    return mode in (GameMode.COMBAT, GameMode.COMBAT.value) or in_combat
+
+
+async def _clear_stale_combat_state(tracker) -> None:
+    if callable(getattr(tracker, "set_combat_mode", None)):
+        await tracker.set_combat_mode(in_combat=False)
+    else:
+        await tracker.set_mode(GameMode.EXPLORATION)
+
+
+async def _clear_campaign_db_state(state: AppState, campaign_name: str) -> None:
+    """Remove recorded play/state for a deleted campaign."""
+    if state.db:
+        active = await state.db.get_active_session_info()
+        if isinstance(active, dict) and active.get("campaign") == campaign_name:
+            if state.chat_listener and state.chat_listener._running:
+                await state.chat_listener.pause()
+            await settle_combat(getattr(state.chat_listener, "_combat_loop", None))
+        await state.db.delete_campaign_history(campaign_name)
+    tracker = state.state_tracker
+    if tracker and tracker.state.campaign == campaign_name:
+        await tracker.reset(campaign="")
+
+
 async def _start_campaign(request, state):
 
     """Start (or continue) a campaign session.
@@ -1136,9 +1178,16 @@ async def _start_campaign(request, state):
         await set_world_pause(state.foundry_client, False)
         # Get active session
         active = await state.db.get_active_session_info()
+        continuing_active = bool(
+            request.continue_from_last and active and active["campaign"] == request.campaign_name
+        )
+        prior_play = await _has_prior_play(state.db, request.campaign_name)
+        resuming = bool(request.continue_from_last and prior_play)
+        if not continuing_active:
+            await settle_combat(getattr(state.chat_listener, "_combat_loop", None))
 
-        if request.continue_from_last and active and active["campaign"] == request.campaign_name:
-            # Continue from last session
+        if continuing_active:
+            # Continue from last active session
             session_id = active["session_id"]
             logger.info(f"Continuing session: {session_id}")
         else:
@@ -1146,17 +1195,22 @@ async def _start_campaign(request, state):
             session_id = str(uuid.uuid4())[:8]
             await state.db.create_session(session_id, request.campaign_name)
             created = session_id
-            logger.info(f"Created new session: {session_id}")
+            if resuming:
+                logger.info(f"Resuming campaign '{request.campaign_name}' in new session: {session_id}")
+            else:
+                logger.info(f"Created new session: {session_id}")
 
-        # Update state tracker
+        # Update state tracker — never leave COMBAT restored without a live combat loop.
         await state.state_tracker.set_campaign(request.campaign_name)
-        if created:
+        if _is_stale_combat_state(state.state_tracker, state.chat_listener):
+            await _clear_stale_combat_state(state.state_tracker)
+        elif created and not resuming:
             await state.state_tracker.set_mode(GameMode.EXPLORATION)
         await state.state_tracker.save()
 
         # Load campaign vault files into the AI context
         if state.campaign_loader:
-            await state.campaign_loader.load(request.campaign_name)
+            await load_session_campaign(state.campaign_loader, request.campaign_name)
             # NPC names the AI voiced in the previous campaign must not keep
             # suppressing chat in this one — the set is an echo filter, and a
             # stale entry mutes any player who shares that name.
@@ -1182,6 +1236,7 @@ async def _start_campaign(request, state):
 
         # Reset idle timer and fire a session_start opening so the AI sets up
         # the scene and places tokens rather than waiting for the first player message.
+        # Pausing cancels the opening. Retry it if nobody has played yet.
         if state.chat_listener:
             if not state.chat_listener._running:
                 await state.chat_listener.start()
@@ -1193,7 +1248,7 @@ async def _start_campaign(request, state):
             await state.chat_listener.prepare_session(session_id, request.campaign_name)
             await state.chat_listener.sync_active_scene()
             state.chat_listener._reset_idle_timer()
-            if created:
+            if not resuming and not _has_running_combat_loop(state.chat_listener):
                 spawn(state.chat_listener._process_proactive_action(reason="session_start"))
 
         # Broadcast session start so dashboard updates
@@ -1361,10 +1416,12 @@ class CampaignDeleteRequest(BaseModel):
 
 @router.post("/api/campaign/delete", response_model=dict)
 async def delete_campaign_endpoint(request: CampaignDeleteRequest, state: AppState = Depends(get_app_state)):
-    """Delete a campaign from the vault."""
+    """Delete a campaign from the vault and clear its recorded DB history."""
     try:
         from campaign.obsidian_sync import delete_campaign
         deleted = await delete_campaign(request.name)
+        if deleted:
+            await _clear_campaign_db_state(state, request.name)
         return {"status": "deleted" if deleted else "not_found"}
     except Exception as e:
         return JSONResponse(

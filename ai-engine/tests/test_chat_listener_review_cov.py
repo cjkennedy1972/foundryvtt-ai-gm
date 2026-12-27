@@ -944,3 +944,150 @@ async def test_table_batch_cannot_end_new_combat_turn():
     await ll._flush_input_batch(0)
     ll._run_turn.assert_awaited_once_with("A: one\nB: done", "Table", owner=False)
     ll._cancel_idle_timer()
+
+
+def test_roll_request_keeps_combat_turn_open_until_player_rolls(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, _ = _combat(8.0)
+    prompt = {"type": "narrate", "text": "The bandit is a clear target. Roll your own attack."}
+    ll._process_player_input.return_value = ([prompt], [{"type": "narrate", "success": True}])
+
+    asyncio.run(ll._process_combat_input(
+        "I fire my hand crossbow at the Bandit. I will roll my own attack.", "Biti", "S", "C"
+    ))
+
+    ll._schedule_turn_end.assert_not_called()
+
+    prompt["text"] = "That bolt finds its mark. Roll your damage."
+    asyncio.run(ll._process_combat_input("Biti rolled 21 for 1d20 + 4.", "Biti", "S", "C"))
+    ll._schedule_turn_end.assert_not_called()
+
+    ll._process_player_input.return_value = (
+        [{"type": "narrate", "text": "Your bolt strikes the bandit."}], [{"type": "attack", "success": True}]
+    )
+    asyncio.run(ll._process_combat_input("Biti rolled 6 for 1d6 + 2.", "Biti", "S", "C"))
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+def test_deferred_player_check_keeps_turn_open_but_explicit_end_turn_advances(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    ll._process_player_input.return_value = (
+        [], [{"type": "skill_check", "player_name": "Biti", "deferred_to_player": True, "success": True}]
+    )
+
+    asyncio.run(ll._process_combat_input("I search the rubble.", "Biti", "S", "C"))
+    ll._schedule_turn_end.assert_not_called()
+
+    asyncio.run(ll._process_combat_input("End turn.", "Biti", "S", "C"))
+    assert ll._process_player_input.await_args.kwargs["advance_turn"] is True
+    ll._schedule_turn_end.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("roll_prompt", ["Give me a Dexterity check", "Go ahead and roll", "Roll with advantage",
+                                     "Roll 1d20+4", "Roll your attack"])
+async def test_roll_hold_survives_chatter_then_resumes_after_result(monkeypatch, roll_prompt):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 0.01)
+    ll, loop = _combat(0.01)
+    del ll._schedule_turn_end
+    loop.turn_key = (1, 0)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll._process_player_input.return_value = ([{"type": "prompt_player", "question": roll_prompt}], [{"type": "prompt_player", "success": True}])
+    await ll._process_combat_input("I strike", "Biti", "S", "C")
+    ll._process_player_input.return_value = ([], [])
+    await ll._process_combat_input("one sec", "Biti", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_not_called()
+    ll._process_player_input.return_value = (
+        [{"type": "narrate", "text": "With a roll of 21, your attack hits. That roll is a hit."}],
+        [{"deferred_players": ["Grazen"]}])
+    await ll._process_combat_input("Biti rolled 21 for 1d20 + 4.", "Biti", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_called_once()
+
+
+def test_only_current_characters_roll_requests_hold_the_turn():
+    assert cl._awaiting_player_roll([], [{"deferred_players": ["Biti"]}], "Biti", "s")
+    assert not cl._awaiting_player_roll(
+        [None, {"type": "prompt_player", "player_id": "c", "question": "Roll your save"},
+         {"type": "speak", "text": "The bandits make a desperate attack."}],
+        [None, {"type": "prompt_player", "success": True}, {"success": False, "deferred_to_player": True},
+         {"deferred_to_player": True, "player_name": "Grazen"}], "Biti", "s")
+
+
+@pytest.mark.asyncio
+async def test_unanswered_request_does_not_hold_next_turn(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.turn_key = (1, 0)
+    ll.state_tracker.state.player_actors = {"Biti": "s"}
+    ll._process_player_input.return_value = ([{"type": "speak", "text": "Roll your attack."}], [])
+    await ll._process_combat_input("I shoot", "Biti", "S", "C")
+    ll._schedule_turn_end.assert_not_called()
+    loop.turn_key = (2, 0)
+    ll._process_player_input.return_value = ([], [])
+    await ll._process_combat_input("I wait", "Biti", "S", "C")
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.parametrize("answer", ["20 (requested check: dexterity)", "nat 20 (a die result for the attack)",
+                                    "I got a 14 (requested check: perception)", "21 to hit", "8 slashing damage", "14 for damage", "17 total", "dirty 20", "22 to hit, 8 damage"])
+@pytest.mark.asyncio
+async def test_typed_roll_result_releases_hold(answer, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, _ = _combat(8.0)
+    ll._pending_roll_turn = ll._turn_identity()
+    await ll._process_combat_input(answer, "Biti", "S", "C")
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Now roll damage.", True), ("Then make an attack roll.", True), ("Hit! Now roll your damage.", True),
+    ("You'll need to roll a Dexterity save.", True), ("You must make a Wisdom save.", True),
+    ("The beast lunges\nRoll a Dexterity save.", True), ("(Roll a d20)", True),
+    ("You dive, roll to your feet, and come up swinging.", False), ("The barrels break free, roll down the deck.", False),
+    ("You duck, make a quick attack and retreat.", False), ("Grazen, please roll a Dexterity save.", False),
+    ("Okay, Grazen, roll a save.", False), ("Aldric, roll a save.", False), ("Grazen and Aldric, roll saves.", False),
+    ("Grazen, roll a Dexterity save.", False), ("Grazen, make a Wisdom saving throw.", False),
+    ("The goblins must make a Wisdom save", False), ("The barrels roll the length of the deck.", False),
+    ("You make your save and stand firm.", False), ("You don't need to roll for that.", False),
+    ("Biti, roll Stealth.", True), ("Give me a damage roll", True), ("Make a melee attack.", True)])
+def test_addressed_roll_requests(text, expected):
+    assert cl._awaiting_player_roll([{"type": "narrate", "text": text}],
+                                    [{"deferred_to_player": True, "speaker": "Grazen"}],
+                                    "Biti", "s", ["Biti", "Grazen", "Sir Aldric"]) is expected
+
+
+@pytest.mark.asyncio
+async def test_failed_whisper_does_not_hold_initiative(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, _ = _combat(8.0)
+    prompt = {"type": "prompt_player", "player_id": "s", "question": "Roll your attack."}
+    failed = {"type": "prompt_player", "player_id": "s", "success": False, "error": "whisper failed"}
+    ll._process_player_input.return_value = ([prompt], [{"type": "narrate", "success": True}, failed])
+    await ll._process_combat_input("I shoot", "Biti", "S", "C")
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+    assert ll._pending_roll_turn is None
+    assert cl._awaiting_player_roll([prompt, prompt], [failed, dict(failed, success=True)], "Biti", "s")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recipient,question,hold", [
+    ("s", "Roll your attack.", True), ("c", "Roll your attack.", False),
+    ("s", "Which door?", False), ("s", None, False)])
+async def test_retry_whisper_uses_delivered_question_and_recipient(monkeypatch, recipient, question, hold):
+    import json
+
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll.state_tracker.state.player_actors = {"Biti": "s", "Grazen": "c"}
+    prompt = {"type": "prompt_player", "player_id": "Biti", "question": "Roll your attack."}
+    failed = {"type": "prompt_player", "success": False, "error": "invalid user"}
+    params = json.dumps({"player_id": recipient, "question": question}) if question else "truncated…"
+    retry = {"type": "prompt_player", "player_id": recipient, "success": True, "_audit": {"params": params}}
+    ll._process_player_input.return_value = ([prompt], [failed, retry])
+    await ll._process_combat_input("I shoot", "Biti", "S", "C")
+    assert (ll._pending_roll_turn == ll._turn_identity()) is hold
+    assert ll._schedule_turn_end.called is not hold
