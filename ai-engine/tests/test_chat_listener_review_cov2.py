@@ -659,6 +659,32 @@ def test_retry_stamps_source_and_skips_narration_already_played():
     assert run(ll._notify_llm_of_failures([{"type": "x", "error": "bad", "success": False}])) == []
 
 
+def test_retry_cannot_switch_scenes_during_active_combat():
+    ll = make()
+    loop = MagicMock(is_running=True)
+    ll._combat_loop = loop
+    ll.state_tracker.state.mode = "combat"
+    ll.llm.generate = AsyncMock(return_value={"actions": [
+        {"type": "switch_scene", "scene_name": "Map 2.2"},
+    ]})
+    ll.dispatcher.execute_batch = AsyncMock(return_value=[])
+
+    result = run(ll._notify_llm_of_failures([
+        {"type": "play_sound", "error": "unavailable", "success": False},
+    ]))
+
+    assert result == []
+    ll.dispatcher.execute_batch.assert_not_awaited()
+
+    ll.llm.generate.return_value = {"actions": [
+        {"type": "generate_map"},
+        {"type": "update_hp", "amount": 2},
+    ]}
+    run(ll._notify_llm_of_failures([{"type": "update_hp", "error": "bad", "success": False}]))
+    ll.dispatcher.execute_batch.assert_awaited_once()
+    assert [a["type"] for a in ll.dispatcher.execute_batch.await_args.args[0]] == ["update_hp"]
+
+
 def test_drop_redelivered_keeps_failed_scene_ops_but_strips_their_played_narration():
     ll = make()
     run(ll._record_sent("Heard speech"))
