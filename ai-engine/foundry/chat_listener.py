@@ -586,6 +586,7 @@ class GameLoop:
         self._pacing_due: bool = False
         # Combat: the quiet-window task that ends the current PC's turn after their last message.
         self._turn_end_task: Optional[asyncio.Task] = None
+        self._pending_damage_turn = None
         self._pending_attack_turn = None
         self._pending_roll_turn = None
         # Monotonic time of the last proactive beat (idle OR pacing-interval),
@@ -1974,13 +1975,28 @@ class GameLoop:
             if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
                     or re.search(r"\brolled -?\d+", content, re.I)):
                 self._pending_roll_turn = None
+        # Scope damage to the active combatant and turn. A normal Foundry
+        # damage die (e.g. 1d6) deliberately bypasses the d20 check queue.
+        damage_answer = (
+            owner and not finishing and was_waiting and self._pending_roll_turn is None
+            and self._pending_damage_turn == (key, user_id)
+            and not re.search(r"\bd20\b|\d+d20\b|\bto hit\b", content, re.I)
+        )
+        if owner and (self._pending_damage_turn != (key, user_id) or self._pending_roll_turn is None):
+            self._pending_damage_turn = None
+        if damage_answer:
+            content += " (damage for the previous hit)"
+            extra_context += (
+                "\nThe player supplied damage for the preceding hit. Apply that damage "
+                "to the previously attacked target using update_hp. Do not roll again."
+            )
         # A requested attack roll resolves accuracy only. The player may still
         # owe damage, even when the model responds with just flavour text.
         attack_answer = (
-            owner and not finishing and user_id and was_waiting and self._pending_roll_turn is None
+            owner and not finishing and user_id and was_waiting and not damage_answer and self._pending_roll_turn is None
             and (self._pending_attack_turn == key or
-                 re.search(r"\(requested check: [^\n]*\b(?:attack|to hit)\b", content, re.I))
-            and not re.search(r"\bdamage\b", content, re.I)
+                 re.search(r"(?:\(requested check: |rolled -?\d+.*? for )[^\n]*\b(?:attack|to hit)\b", content, re.I))
+            and not re.search(r"\bdamage\b", content.partition("(requested check:")[0], re.I)
             and re.search(r"\d", answer)
         )
         if owner and self._pending_roll_turn is None:
@@ -2006,16 +2022,26 @@ class GameLoop:
             if owner and not finishing and self._turn_identity() == key:
                 # The player's own word holds the turn too: the GM model can forget to ask for the roll.
                 declared = _intends_to_roll(content) and not _rolled_for_player(results, character)
-                if declared and re.search(r"\b(?:attack|to hit)\b", content, re.I) and not re.search(r"\bdamage\b", content, re.I):
+                if declared and re.search(r"\b(?:attack|to hit|swing|shoot|fire|strike)\b", content, re.I) and not re.search(r"\bdamage\b", content, re.I):
                     self._pending_attack_turn = key
                 if declared or _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
+                elif damage_answer and not any(
+                    result.get("type") == "update_hp" and result.get("success")
+                    for result in results if isinstance(result, dict)
+                ):
+                    # Retrying damage blindly could apply it twice. Let the player
+                    # inspect the target and finish explicitly instead.
+                    self._pending_roll_turn = key
+                    await self.narrative_sink.narration(
+                        "I couldn't confirm the damage. Check the target's HP before continuing, "
+                        "then say Done to end your turn.", speaker="GM")
                 elif attack_answer and _unresolved_attack(actions):
                     from actions.executors import execute_prompt_player
                     question = "If your attack hit, roll damage now. If it missed, say Done."
                     delivered = await execute_prompt_player(user_id, question, foundry=self.foundry)
                     if delivered.get("success") is not False:
-                        self._pending_checks[user_id] = "damage for the previous hit"
+                        self._pending_damage_turn = (key, user_id)
                         self._pending_roll_turn = key
                     else:
                         self._schedule_turn_end(quiet)

@@ -1109,7 +1109,7 @@ async def test_requested_attack_needs_damage_or_explicit_miss(text, failed, held
     ll.foundry.chat_message.return_value = {"success": not failed}
     ll._process_player_input.return_value = ([{"type": "narrate", "text": text}], [])
     await ll._process_combat_input(
-        "Player A rolled 21 for 1d20 + 4 (requested check: roll your attack with the quarterstaff.)",
+        "Player A rolled 21 for 1d20 + 4 (requested check: roll your attack with the quarterstaff. On a hit, roll damage too.)",
         "Player A", "S", "C")
     assert (ll._pending_roll_turn == ll._turn_identity()) is held
     assert ll._schedule_turn_end.called is not held
@@ -1118,10 +1118,14 @@ async def test_requested_attack_needs_damage_or_explicit_miss(text, failed, held
     else:
         ll.foundry.chat_message.assert_not_awaited()
     if held and text.startswith("The staff"):
-        assert "damage" in ll._pending_checks["chris"]
-        ll._process_player_input.return_value = ([], [])
-        await ll._process_combat_input("Player A rolled 6 for 1d6 (requested check: damage for the previous hit)",
-                                       "Player A", "S", "C")
+        assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+        ll._process_player_input.return_value = ([], [{"type": "update_hp", "success": True}])
+        rolled = ll._describe_rolls({"user": "chris", "rolls": [{"total": 6, "formula": "1d6"}]}, "Player A")
+        await ll._process_combat_input(rolled, "Player A", "S", "C")
+        assert "damage for the previous hit" in ll._process_player_input.await_args.args[0]
+        assert "update_hp" in ll._process_player_input.await_args.args[3]
+        assert ll._pending_damage_turn is None
+        assert "chris" not in ll._pending_checks
         ll._schedule_turn_end.assert_called_once_with(8.0)
 
 
@@ -1189,14 +1193,35 @@ def test_player_roll_intent(text, expected):
 
 
 @pytest.mark.asyncio
-async def test_unprompted_attack_answer_still_requests_damage(monkeypatch):
+@pytest.mark.parametrize("declaration", [BITI_SHOT, "I swing my staff at the bandit. I'll roll it myself.",
+    "I shoot the bandit. I'll roll.", "I swing at the bandit and roll 1d20+4"])
+async def test_unprompted_attack_answer_still_requests_damage(monkeypatch, declaration):
     monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
     ll, loop = _combat(8)
     loop.awaiting_pc = {"name": "Biti"}
     ll.state_tracker.state.player_actors = {"Biti": "sara"}
-    await ll._process_combat_input(BITI_SHOT, "Sara", "S", "C")
+    await ll._process_combat_input(declaration, "Sara", "S", "C")
     ll._process_player_input.return_value = ([{"type": "narrate", "text": "Your bolt strikes."}], [])
     await ll._process_combat_input("Biti rolled 19 for 1d20 + 4.", "Biti", "S", "C")
     assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["sara"]
     ll._schedule_turn_end.assert_not_called()
     assert ll._pending_attack_turn is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["Done", "6", "Grazen rolled 6 for 1d6."])
+async def test_pending_damage_does_not_leak_to_next_turn(reply, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll._pending_damage_turn = (ll._turn_identity(), "chris")
+    await ll._process_combat_input(reply, "Grazen", "S", "C")
+    assert ll._pending_damage_turn is None
+    if reply != "Done":
+        ll.narrative_sink.narration.assert_awaited_once()
+        ll._schedule_turn_end.assert_not_called()
+    loop.turn_key = (3, 2)
+    text = ll._describe_rolls({"user": "chris", "rolls": [{"total": 18, "formula": "1d20 + 4"}]}, "Grazen")
+    assert "damage" not in text
