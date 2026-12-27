@@ -3171,6 +3171,13 @@ class GameLoop:
                         return (kind == "attack_with_item" and among(params.get("attacker_uuid"), acting)
                                 and among(params.get("target_token_id"), [npc]))
                     if spell == "hellish rebuke":
+                        # Reserve provisionally. Dispatch verifies damage against the actual result.
+                        if tid in turn.get("damaged_tokens", ()):
+                            return True
+                        if kind == "attack_with_item":
+                            return among(params.get("target_token_id"), [npc])
+                        if kind == "use_save_item":
+                            return any(among(ref, [npc]) for ref in params.get("target_token_ids") or [])
                         return kind == "update_hp" and among(params.get("actor_uuid"), [npc]) and _is_damage(params, unknown=False)
                     # HP changes carry no element. Other triggers also lack evidence here.
                     return False
@@ -3299,25 +3306,44 @@ class GameLoop:
     async def _dispatch_player_batch(self, actions: list, *, retry: bool = False) -> tuple:
         """Resolve Rebuke saves only after a successful cast, once per caster across retries."""
         turn = self._combat_turn
-        if not turn or not any(_is_rebuke(a, "cast_spell") or _is_rebuke(a, "use_save_item") for a in actions):
+        if not turn:
             return actions, await self.dispatcher.execute_batch(actions)
 
-        tokens = [*turn["acting"], *self._combat_loop._npc_tokens]
+        tokens = [*turn["acting"], *(getattr(self._combat_loop, "_npc_tokens", None) or [])]
 
         def token_id(ref):
             ids = {t["id"] for t in _combatants_named(ref, tokens)}
             return ids.pop() if len(ids) == 1 else None
 
         ready = turn.setdefault("unresolved_rebukes", set())
-        primary, saves = [], []
+        damaged = turn.setdefault("damaged_tokens", set())
+        primary, saves, reactions = [], [], []
+        reservations = turn.get("reaction_reservations", {})
         for action in actions:
             if _is_rebuke(action, "use_save_item"):
                 saves.append(action)
             elif retry and _is_rebuke(action, "cast_spell") and not (await self._referee.adjudicate(action)).approved:
                 continue
+            elif _is_rebuke(action, "cast_spell") and ("cast_spell", action.get("actor_uuid")) in reservations:
+                reactions.append(action)
             else:
                 primary.append(action)
         results = await self.dispatcher.execute_batch(primary) if primary else []
+        for action, result in zip(primary, results):
+            if not result.get("success") or result.get("deferred_to_player"):
+                continue
+            kind = action.get("type")
+            if kind == "attack_with_item" and result.get("hit") and result.get("damageTotal", 0) > 0:
+                damaged.add(result.get("target_token_id", action.get("target_token_id")))
+            elif kind == "use_save_item":
+                damaged.update(row.get("tokenId") for row in result.get("results") or []
+                               if not row.get("deferred") and not row.get("error") and row.get("damageDealt", 0) > 0)
+            elif kind == "update_hp" and _is_damage(action, unknown=False):
+                damaged.add(token_id(action.get("actor_uuid")))
+        triggered = [a for a in reactions if reservations[("cast_spell", a["actor_uuid"])] in damaged]
+        if triggered:
+            primary.extend(triggered)
+            results.extend(await self.dispatcher.execute_batch(triggered))
         for action, result in zip(primary, results):
             if _is_rebuke(action, "cast_spell") and result.get("success"):
                 tid = token_id(action.get("actor_uuid"))

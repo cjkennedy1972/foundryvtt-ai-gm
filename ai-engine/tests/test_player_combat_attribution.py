@@ -58,13 +58,14 @@ def table(monkeypatch):
     listener._reset_idle_timer = MagicMock()
     listener.failures = []          # action types that fail the first time they are dispatched
     listener.sent = []
+    listener.outcomes = {}
 
     async def execute(batch):
         results = []
         for action in batch:
             listener.sent.append({k: v for k, v in action.items() if k != "source"})
             failed = action["type"] in listener.failures and not listener.failures.remove(action["type"])
-            results.append({"type": action["type"], "success": not failed, **({"error": "bad id"} if failed else {}),
+            results.append({"type": action["type"], "success": not failed, **listener.outcomes.get(action["type"], {}), **({"error": "bad id"} if failed else {}),
                             "_audit": {"params": json.dumps({k: v for k, v in action.items() if k != "type"})}})
         return results
 
@@ -427,7 +428,8 @@ def test_model_dodge_also_spends_action_in_same_batch(table, action, reverse):
     ("Hellish Rebuke", {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": 4})])
 def test_reaction_preceding_trigger_requires_admitted_action(table, name, trigger):
     response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": name, "spell_level": 3}
-    assert table.say("I strike", response, trigger) == [response, trigger]
+    expected = [trigger, response] if name == "Hellish Rebuke" else [response, trigger]
+    assert table.say("I strike", response, trigger) == expected
 
 
 def test_invalid_damage_cannot_trigger_rebuke(table):
@@ -591,7 +593,8 @@ def test_rebuke_save_requires_successful_cast_and_only_retries_failed_save(table
         table.foundry.get_spell_slots.return_value = {"1": {"value": 0, "max": 1}}
     else:
         table.failures = [failure]
-    table.llm.generate.return_value = {"actions": [dict(retry)]}
+    correction = [dict(spell), dict(retry)] if failure == "rejected" else [dict(retry)]
+    table.llm.generate.return_value = {"actions": correction}
     table._begin_combat_turn("I strike then move", [{"author": {"id": "u-g"}}], owner=True)
 
     async def run():
@@ -599,7 +602,9 @@ def test_rebuke_save_requires_successful_cast_and_only_retries_failed_save(table
         rulings = await table._referee.adjudicate_batch(batch)
         dispatched, results = await table._dispatch_player_batch([r.action for r in rulings if r.approved])
         table._note_combat_costs(dispatched, results)
-        await table._notify_llm_of_failures(results)
+        rejected = [{"type": r.action["type"], "success": False, "error": r.reason} for r in rulings if not r.approved]
+        await table._notify_llm_of_failures(rejected + results)
+        table.llm.generate.assert_awaited_once()
 
     asyncio.run(run())
     sent = table.sent
@@ -617,3 +622,24 @@ def test_dodge_allows_owned_bonus_save_activity_only(table, cost, allowed):
     assert table.say("I ram the mage", save) == ([save] if allowed else [])
     assert table.say("I ram again", {**save, "caster_uuid": BITI["actorUuid"]}) == []
     assert table.say("I wait", {**save, "caster_uuid": MAGE["actorUuid"]}) == []
+
+
+@pytest.mark.parametrize("outcome,triggered", [
+    ({"hit": True, "damageTotal": 5, "target_token_id": "tm"}, True),
+    ({"hit": False, "damageTotal": 0}, False),
+    ({"hit": True, "damageTotal": 0}, False),
+    ({"deferred_to_player": True}, False),
+    ({"success": False, "hit": True, "damageTotal": 5}, False),
+    ({"results": [{"tokenId": "tm", "success": True, "damageDealt": 2}]}, True),
+    ({"results": [{"tokenId": "tm", "deferred": True}, {"tokenId": "t1", "damageDealt": 5}]}, False),
+    ({"results": [{"tokenId": "tm", "damageDealt": 0}]}, False)])
+def test_rebuke_requires_actual_activity_damage_to_caster(table, outcome, triggered):
+    action = attack("Actor.grazen", "tm")
+    if "results" in outcome:
+        action = {"type": "use_save_item", "caster_uuid": "Actor.grazen", "item_name": "Burning Hands",
+                  "target_token_ids": ["tm", "t1"]}
+    table.outcomes[action["type"]] = outcome
+    spell = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    save = {"type": "use_save_item", "caster_uuid": "tm", "item_name": "Hellish Rebuke", "target_token_ids": ["tg"]}
+    assert table.say("I strike", spell, save, action) == [action] + ([spell, save] if triggered else [])
+    assert ("tm" in table.fight.spent_npc_reactions) == triggered
