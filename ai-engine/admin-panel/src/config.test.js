@@ -13,6 +13,8 @@ describe('defaults', () => {
 })
 
 describe('wsUrl', () => {
+  // Test of the plain-HTTP case; the panel uses wss:// on HTTPS pages.
+  // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
   it('uses ws:// on a plain-HTTP page', () => {
     vi.stubGlobal('location', { protocol: 'http:', host: 'localhost:18080' })
 

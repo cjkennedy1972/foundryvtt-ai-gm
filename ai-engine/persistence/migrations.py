@@ -15,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 
 async def _table_columns(conn, table: str) -> set:
+    # `table` comes from the fixed names in this file, never from input.
+    # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
     async with conn.execute(f"PRAGMA table_info({table})") as cursor:
         rows = await cursor.fetchall()
     return {row[1] for row in rows}
@@ -102,7 +104,11 @@ async def _migration_5_campaign_events(conn):
         if not cols:
             continue  # table doesn't exist in this connection yet — nothing to migrate
         if "campaign" not in cols:
+            # `table` comes from the fixed names in this file, never from input.
+            # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
             await conn.execute(f"ALTER TABLE {table} ADD COLUMN campaign TEXT")
+        # `table` comes from the fixed names in this file, never from input.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         await conn.execute(f"""
             UPDATE {table}
             SET campaign = (
@@ -111,6 +117,8 @@ async def _migration_5_campaign_events(conn):
             )
             WHERE campaign IS NULL
         """)
+        # `table` comes from the fixed names in this file, never from input.
+        # nosemgrep: python.lang.security.audit.formatted-sql-query.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_campaign ON {table}(campaign)")
 
 

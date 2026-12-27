@@ -50,7 +50,7 @@ The AI engine listens to your players in FoundryVTT and responds with narration,
 ## Prerequisites
 
 - **FoundryVTT v14** + D&D 5e system
-- **Python 3.11–3.14**, **Node.js 24+**
+- **Python 3.11–3.14**, **Node.js 26.15.1+**
 - **Chromium for Playwright** (`playwright install chromium`)
 - **LLM** — local (Qwen, LLaMA, Mistral) or remote (OpenRouter, Anthropic)
 - **ComfyUI** (optional, for AI-generated maps and portraits)

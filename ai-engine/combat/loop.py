@@ -1146,6 +1146,8 @@ You may issue up to 2-3 actions for this turn. Use:
         try:
             res = await self.foundry.execute_js(TOKEN_STATE)
         except Exception as e:
+            # Combat tokens on the map, not credentials.
+            # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
             logger.warning("[Combat] Could not read token state: %s", e)
             res = None
         stats = res.get("result") if isinstance(res, dict) else None

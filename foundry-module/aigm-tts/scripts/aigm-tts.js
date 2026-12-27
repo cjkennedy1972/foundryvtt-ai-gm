@@ -127,6 +127,8 @@ function _speak(payload) {
 
     synth.speak(u);
   } catch (e) {
+    // Console log only; a stray % in the text can at most garble the message.
+    // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
     console.error(`[${MODULE_ID}] speak failed`, e);
   }
 }
@@ -160,8 +162,12 @@ function _playUrl(payload) {
     }
     const a = new Audio(payload.url);
     a.volume = vol;
+    // Console log only; a stray % in the text can at most garble the message.
+    // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
     a.play().catch((e) => console.warn(`[${MODULE_ID}] audio play blocked`, e));
   } catch (e) {
+    // Console log only; a stray % in the text can at most garble the message.
+    // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
     console.error(`[${MODULE_ID}] playUrl failed`, e);
   }
 }

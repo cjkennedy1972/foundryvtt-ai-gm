@@ -1317,6 +1317,8 @@ class GameLoop:
             )
         except Exception:
             logger.exception("Could not announce the exhausted token budget")
+        # The LLM usage budget, not a credential.
+        # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
         logger.warning("LLM token budget exhausted (entering out-of-combat degraded mode): %s", error)
 
     async def _is_budget_available(self) -> bool:
