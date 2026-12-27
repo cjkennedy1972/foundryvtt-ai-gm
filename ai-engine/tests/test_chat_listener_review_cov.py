@@ -1123,3 +1123,66 @@ async def test_requested_attack_needs_damage_or_explicit_miss(text, failed, held
         await ll._process_combat_input("Player A rolled 6 for 1d6 (requested check: damage for the previous hit)",
                                        "Player A", "S", "C")
         ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+BITI_SHOT = "I fire my hand crossbow at the Bandit. I will roll my own attack."
+
+
+@pytest.mark.asyncio
+async def test_declared_roll_holds_turn_without_a_prompt_until_resolved(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 0.01)
+    ll, loop = _combat(0.01)
+    del ll._schedule_turn_end
+    loop.turn_key = (1, 0)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll._process_player_input.return_value = (
+        [{"type": "narrate", "text": "The bandit is right there in the archway, off balance and close — "
+                                     "an easy line for a bolt."}], [{"type": "narrate", "success": True}])
+    await ll._process_combat_input(BITI_SHOT, "Sara", "S", "C")
+    await ll._process_combat_input("one sec", "Sara", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_not_called()
+
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": "The bolt goes wide."}], [])
+    await ll._process_combat_input("Biti rolled 9 for 1d20 + 4.", "Biti", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_declared_roll_respects_ownership_done_and_gm_rolls(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.awaiting_pc = {"name": "Biti"}
+    await ll._process_combat_input(BITI_SHOT, "Grazen", "S", "C", owner=False)
+    assert ll._pending_roll_turn is None
+
+    await ll._process_combat_input(BITI_SHOT, "Biti", "S", "C")
+    assert ll._pending_roll_turn == ll._turn_identity()
+    await ll._process_combat_input("I'll roll my attack next time. Done.", "Biti", "S", "C")
+    assert ll._process_player_input.await_args.kwargs["advance_turn"] is True
+    assert ll._pending_roll_turn is None
+    ll._schedule_turn_end.assert_not_called()
+
+    ll._process_player_input.return_value = ([], [{"type": "attack_with_item", "success": True, "hit": True}])
+    await ll._process_combat_input(BITI_SHOT, "Biti", "S", "C")
+    assert ll._pending_roll_turn is None
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.parametrize("text,expected", [
+    (BITI_SHOT, True), ("I\u2019ll roll.", True), ("I'm rolling to hit", True), ("I'm going to roll my own attack", True),
+    ("I'll roll it myself.", True), ("I'll roll for damage", True), ("Let me roll my attack", True),
+    ("I shoot the bandit and roll my attack", True), ("I'll make my own attack roll", True),
+    ("I'd like to roll my hand crossbow attack", True), ("I move 30 feet and I'll roll 1d20+4", True),
+    ("I'll roll my own attack. Is he in range?", True), ("I will roll with advantage", True),
+    ("I will roll a Stealth check", True),
+    ("I shoot", False), ("Can I roll my attack?", False), ("I won't roll my attack", False),
+    ("I will not roll.", False), ("You roll my attack", False), ("I want you to aim and roll my attack", False),
+    ("I roll under the table", False), ("I roll to my feet and attack", False), ("I roll into an attack", False),
+    ("I roll my shoulders and attack", False), ("I roll the barrel down the stairs", False),
+    ("I attack his roll of parchment", False), ('I shout "I will roll my own attack"', False),
+    ("I roll my attack: 18", False), ("I roll damage: 8 damage", False), ("I roll my attack and got a 21", False), ("I roll 1d20+4 = 18", False),
+    ("Biti rolled 21 for Hand Crossbow attack.", False)])
+def test_player_roll_intent(text, expected):
+    assert cl._intends_to_roll(text) is expected

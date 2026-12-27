@@ -255,6 +255,34 @@ _ROLL_ANSWER = re.compile(
     r"(?:dirty\s+)?\d+(?:\s+(?:to hit|total|(?:\w+\s+)?damage))?(?:,\s*\d+\s+(?:\w+\s+)?damage)?[.!]?", re.I)
 
 
+# ponytail: first-person phrases about dice only. An unusual wording falls back to the quiet timer.
+_ROLL_INTENT = re.compile(
+    r"\b(?:i(?:\s+will|'ll|\s+am|'m|\s+want\s+to|\s+wanna|'d\s+like\s+to|\s+would\s+like\s+to)?(?:\s+going\s+to|\s+gonna)?|let\s+me"
+    r"|i\b(?:(?!\byou\b)[^.!?\n]){1,80}?\b(?:and|then))\s+(?:(?:will|just|now|then|also|still)\s+)*"
+    r"(?:roll(?:ing)?(?:\s+(?:it|this|that))?(?:\s+myself)?(?=\s*(?:[.,;!]|$))"
+    r"|roll(?:ing)?\s+(?:to\s+(?:hit|attack)\b|with\s+(?:dis)?advantage\b|\d*d\d+(?:\s*[+-]\s*\d+)?"
+    r"|(?:for\s+)?(?:(?:my|the|an?)\s+)?(?:own\s+)?(?:(?!(?:and|then|to|into|for|at|as|in)\b)[\w'-]+\s+){0,3}?"
+    r"(?:attacks?|damage|checks?|saves?|saving\s+throws?|initiative|d20|dice)\b)"
+    r"|(?:make|making|do|doing)\s+(?:my|the|an?)\s+(?:own\s+)?(?:(?:[\w-]+\s+){0,2}(?:attack|damage)\s+)?rolls?\b)", re.I)
+# "I roll my attack: 18" already carries its answer.
+_ROLL_REPORTED = re.compile(r"\W*(?:(?:rolls?|is|for|with|and|i|get|got|a|an|nat|natural|dirty)\b\W*)*\d+\b(?!\s*(?:feet|foot|ft)\b)", re.I)
+
+
+def _intends_to_roll(text: str) -> bool:
+    """Whether a player plainly says they will roll their own dice and has not given the result yet."""
+    text = re.sub(r'"[^"]*"', "", text.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"'))
+    sentences = [s for s in re.split(r"(?<=[.!?\n])\s+", text.strip()) if not s.endswith("?")]
+    remaining = " ".join(sentences)
+    return any(not _ROLL_REPORTED.match(remaining, m.end()) for m in _ROLL_INTENT.finditer(remaining))
+
+
+def _rolled_for_player(results: list, character: str) -> bool:
+    """Whether the engine already rolled for this character, as it does with players_roll_own off."""
+    return any(isinstance(r, dict) and r.get("type") in ("attack_with_item", "roll", "skill_check")
+               and r.get("success") and not r.get("deferred_to_player")
+               and (r.get("player_name") or r.get("speaker")) in (None, "", character) for r in results)
+
+
 def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
     # A request can follow a greeting, a list of names, or a polite lead-in.
     address = re.split(r"[.!?;,\n]", prefix.rstrip(" ,:—"))[-1].strip().casefold()
@@ -1972,7 +2000,9 @@ class GameLoop:
                 await self._on_results_callback(results)
 
             if owner and not finishing and self._turn_identity() == key:
-                if _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
+                # The player's own word holds the turn too: the GM model can forget to ask for the roll.
+                if (_awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ())
+                        or (_intends_to_roll(content) and not _rolled_for_player(results, character))):
                     self._pending_roll_turn = key
                 elif attack_answer and _unresolved_attack(actions):
                     from actions.executors import execute_prompt_player
