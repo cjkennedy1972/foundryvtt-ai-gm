@@ -944,3 +944,37 @@ async def test_table_batch_cannot_end_new_combat_turn():
     await ll._flush_input_batch(0)
     ll._run_turn.assert_awaited_once_with("A: one\nB: done", "Table", owner=False)
     ll._cancel_idle_timer()
+
+
+def test_roll_request_keeps_combat_turn_open_until_player_rolls(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, _ = _combat(8.0)
+    prompt = {"type": "narrate", "text": "The bandit is a clear target. Roll your own attack."}
+    ll._process_player_input.return_value = ([prompt], [{"type": "narrate", "success": True}])
+
+    asyncio.run(ll._process_combat_input(
+        "I fire my hand crossbow at the Bandit. I will roll my own attack.", "Biti", "S", "C"
+    ))
+
+    ll._schedule_turn_end.assert_not_called()
+
+    ll._process_player_input.return_value = (
+        [{"type": "narrate", "text": "Your bolt strikes the bandit."}], [{"type": "attack", "success": True}]
+    )
+    asyncio.run(ll._process_combat_input("Biti rolled 21 for 1d20 + 4.", "Biti", "S", "C"))
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+def test_deferred_player_check_keeps_turn_open_but_explicit_end_turn_advances(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    ll._process_player_input.return_value = (
+        [], [{"type": "skill_check", "player_name": "Biti", "deferred_to_player": True, "success": True}]
+    )
+
+    asyncio.run(ll._process_combat_input("I search the rubble.", "Biti", "S", "C"))
+    ll._schedule_turn_end.assert_not_called()
+
+    asyncio.run(ll._process_combat_input("End turn.", "Biti", "S", "C"))
+    assert ll._process_player_input.await_args.kwargs["advance_turn"] is True
+    ll._schedule_turn_end.assert_not_called()

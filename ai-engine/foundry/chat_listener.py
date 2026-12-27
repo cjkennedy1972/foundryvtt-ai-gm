@@ -238,6 +238,21 @@ def _is_dodge(action: dict) -> bool:
             and str(action.get("condition") or "").strip().lower() in ("dodging", "dodge"))
 
 
+def _awaiting_player_roll(actions: list, results: list) -> bool:
+    """Whether the GM is waiting for this player to make a roll before resolving their action."""
+    if any(result.get("deferred_to_player") or result.get("deferred_players")
+           for result in results if isinstance(result, dict)):
+        return True
+    for action in actions:
+        if not isinstance(action, dict) or action.get("type") not in ("narrate", "speak"):
+            continue
+        text = str(action.get("text") or "")
+        if (re.search(r"\broll\b.{0,80}\b(?:attack|check|save|saving throw|sheet|dice|d\d+|result|hit)\b", text, re.I)
+                or re.search(r"\bmake\b.{0,80}\b(?:check|save|saving throw|attack)\b", text, re.I)):
+            return True
+    return False
+
+
 def _is_rebuke(action: dict, kind: str) -> bool:
     field = "spell_name" if kind == "cast_spell" else "item_name"
     return action.get("type") == kind and str(action.get(field)).strip().lower() == "hellish rebuke"
@@ -1877,7 +1892,12 @@ class GameLoop:
 
             # A question is the player thinking out loud, not a finished turn: leave it open.
             if owner and not finishing and not content.rstrip().endswith("?"):
-                self._schedule_turn_end(quiet)
+                # A request for a player-owned roll leaves their action unresolved.
+                # Keep initiative on this character until their roll arrives or they
+                # explicitly end the turn. Deferred executor results cover structured
+                # checks, while narration catches model requests such as "roll your attack".
+                if not _awaiting_player_roll(actions, results):
+                    self._schedule_turn_end(quiet)
 
         except Exception as e:
             logger.error(f"Error processing combat input: {e}", exc_info=True)
