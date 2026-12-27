@@ -3201,7 +3201,7 @@ class GameLoop:
                     item = str(action.get("item_name") or "").strip().lower()
                     allowed = among(attacker, acting) and (not action_spent or
                               await self._bonus_activity(acting[0].get("actorUuid"), item, attack=True))
-                elif (kind == "use_save_item" and not among(attacker, acting)
+                elif (kind == "use_save_item" and (action_spent or not among(attacker, acting))
                       and str(action.get("item_name")).strip().lower() == "hellish rebuke"):
                     pending_saves.append(index)
                     continue
@@ -3254,15 +3254,23 @@ class GameLoop:
                     blocked = True
             kept = [a for i, a in enumerate(actions) if i in accepted]
         if pending_saves:
-            # A reaction cast spends the slot. Its matching activity requests the player's save.
+            # A reaction cast spends the slot. Its matching activity resolves the target's save.
             casts = [params for kind, params in [*landed, *((a["type"], a) for a in kept)]
                      if kind == "cast_spell" and str(params.get("spell_name")).strip().lower() == "hellish rebuke"]
             for index in pending_saves:
                 save = actions[index]
-                caster = _combatants_named(save.get("caster_uuid"), everyone)
+                # The acting PC can appear in both the party and the turn snapshot.
+                matches = _combatants_named(save.get("caster_uuid"), everyone)
+                caster = list({t.get("id"): t for t in matches}.values())
                 targets = save.get("target_token_ids")
-                if (len(caster) == 1 and caster[0] in loop._npc_tokens and isinstance(targets, list)
-                        and len(targets) == 1 and among(targets[0], acting)):
+                if len(caster) != 1 or not isinstance(targets, list) or len(targets) != 1:
+                    blocked = True
+                    continue
+                if caster[0] in acting:
+                    opponents = [npc for npc in loop._npc_tokens if CombatLoop._is_hostile_token(npc)]
+                else:
+                    opponents = acting if caster[0] in loop._npc_tokens else []
+                if among(targets[0], opponents):
                     cast = next((c for c in casts if among(c.get("actor_uuid"), caster)), None)
                     if cast:
                         casts.remove(cast)

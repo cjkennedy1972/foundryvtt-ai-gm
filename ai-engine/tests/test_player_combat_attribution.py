@@ -47,6 +47,7 @@ def table(monkeypatch):
     tracker = MagicMock()
     tracker.state = SimpleNamespace(mode="combat", player_actors={"Grazen": "u-g", "Biti": "u-b"}, campaign="")
     listener = ChatListener(MagicMock(), MagicMock(), MagicMock(), tracker, AsyncMock(), combat_loop=fight)
+    listener.foundry.get_spell_slots = AsyncMock(return_value={"3": {"value": 1, "max": 1}})
     listener.foundry.get_actors = AsyncMock(return_value=[])
     listener.db.get_active_session_info.return_value = {"session_id": "s"}
     listener._event_store = AsyncMock()
@@ -556,3 +557,23 @@ def test_attack_activity_overrides_item_activation(table, cost, allowed):
 
     table.foundry.execute_js = execute
     assert asyncio.run(table._bonus_activity("grazen", "quick strike", attack=True)) is allowed
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_dodging_player_can_rebuke_opportunity_attacker(table, reverse):
+    assert table.say("I Dodge") == [DODGE]
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    chance = opportunity("t1")
+    spell = {"type": "cast_spell", "actor_uuid": GRAZEN["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    save = {"type": "use_save_item", "caster_uuid": "tg", "item_name": "Hellish Rebuke", "target_token_ids": ["t1"]}
+    pair = [save, spell] if reverse else [spell, save]
+    assert table.say("I move and rebuke the bandit", move, chance, *pair, save) == [move, chance, spell, save]
+
+
+@pytest.mark.parametrize("target", ["tg", "tb", "missing"])
+def test_player_rebuke_cannot_attach_unmatched_save_after_dodge(table, target):
+    assert table.say("I Dodge") == [DODGE]
+    spell = {"type": "cast_spell", "actor_uuid": GRAZEN["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    save = {"type": "use_save_item", "caster_uuid": "tg", "item_name": "Hellish Rebuke", "target_token_ids": ["t1"]}
+    assert table.say("I wait", save) == []
+    assert table.say("I rebuke", spell, {**save, "target_token_ids": [target]}) == [spell]
