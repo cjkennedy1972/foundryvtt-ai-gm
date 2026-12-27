@@ -577,3 +577,31 @@ def test_player_rebuke_cannot_attach_unmatched_save_after_dodge(table, target):
     save = {"type": "use_save_item", "caster_uuid": "tg", "item_name": "Hellish Rebuke", "target_token_ids": ["t1"]}
     assert table.say("I wait", save) == []
     assert table.say("I rebuke", spell, {**save, "target_token_ids": [target]}) == [spell]
+
+
+@pytest.mark.parametrize("failure", ["rejected", "cast_spell", "use_save_item", "move_token"])
+def test_rebuke_save_requires_successful_cast_and_only_retries_failed_save(table, failure):
+    hit = {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": 4}
+    spell = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    save = {"type": "use_save_item", "caster_uuid": MAGE["actorUuid"], "item_name": "Hellish Rebuke", "target_token_ids": ["tg"]}
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    retry = {**save, "caster_uuid": "tm", "target_token_ids": ["Grazen"]}
+    if failure == "rejected":
+        table.foundry.get_spell_slots.return_value = {"1": {"value": 0, "max": 1}}
+    else:
+        table.failures = [failure]
+    table.llm.generate.return_value = {"actions": [dict(retry)]}
+    table._begin_combat_turn("I strike then move", [{"author": {"id": "u-g"}}], owner=True)
+
+    async def run():
+        batch = await table._only_this_players_combat([hit, spell, save, move])
+        rulings = await table._referee.adjudicate_batch(batch)
+        dispatched, results = await table._dispatch_player_batch([r.action for r in rulings if r.approved])
+        table._note_combat_costs(dispatched, results)
+        await table._notify_llm_of_failures(results)
+
+    asyncio.run(run())
+    sent = table.sent
+    expected = {"rejected": [], "cast_spell": [], "use_save_item": [save, retry], "move_token": [save]}
+    assert [a for a in sent if a["type"] == "use_save_item"] == expected[failure]
+    assert ("tm" in table.fight.spent_npc_reactions) == (failure in ("use_save_item", "move_token"))

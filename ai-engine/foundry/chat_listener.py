@@ -238,6 +238,11 @@ def _is_dodge(action: dict) -> bool:
             and str(action.get("condition") or "").strip().lower() in ("dodging", "dodge"))
 
 
+def _is_rebuke(action: dict, kind: str) -> bool:
+    field = "spell_name" if kind == "cast_spell" else "item_name"
+    return action.get("type") == kind and str(action.get(field)).strip().lower() == "hellish rebuke"
+
+
 def _is_damage(action: dict, *, unknown: bool = True) -> bool:
     try:
         raw = action.get("damage")
@@ -1363,7 +1368,7 @@ class GameLoop:
                         })
                 if approved:
                     await self._record_actions(approved)
-                    mech_results = await self.dispatcher.execute_batch(approved)
+                    approved, mech_results = await self._dispatch_player_batch(approved)
                     self._note_combat_costs(approved, mech_results)
                     dispatch_results += mech_results
                     results += mech_results
@@ -3020,7 +3025,7 @@ class GameLoop:
             if retry_actions:
                 stamp_model_origin(retry_actions, "player_turn")
                 await self._record_actions(retry_actions)
-                dispatch_results = await self.dispatcher.execute_batch(retry_actions)
+                retry_actions, dispatch_results = await self._dispatch_player_batch(retry_actions, retry=True)
                 self._note_combat_costs(retry_actions, dispatch_results)
                 await self._record_action_resolved_events(dispatch_results, trigger_npcs=False)
                 return dispatch_results
@@ -3087,7 +3092,9 @@ class GameLoop:
         script = f"""
         const actor = await fromUuid({json.dumps(actor_uuid)});
         const attack = {json.dumps(attack)};
-        const item = actor?.items.find(i => (attack || i.type === "spell") && i.name.toLowerCase() === {json.dumps(name)});
+        const name = {json.dumps(name)};
+        const item = actor?.items.find(i => (attack || i.type === "spell") && i.name.toLowerCase() === name)
+            ?? (attack && name ? actor?.items.find(i => i.name.toLowerCase().includes(name)) : null);
         const activities = item?.system.activities?.contents;
         if (attack) return activities?.find(a => a.type === "attack")?.activation?.type ||
             item?.system.activation?.type || null;
@@ -3201,8 +3208,7 @@ class GameLoop:
                     item = str(action.get("item_name") or "").strip().lower()
                     allowed = among(attacker, acting) and (not action_spent or
                               await self._bonus_activity(acting[0].get("actorUuid"), item, attack=True))
-                elif (kind == "use_save_item" and (action_spent or not among(attacker, acting))
-                      and str(action.get("item_name")).strip().lower() == "hellish rebuke"):
+                elif _is_rebuke(action, "use_save_item"):
                     pending_saves.append(index)
                     continue
                 else:
@@ -3255,8 +3261,8 @@ class GameLoop:
             kept = [a for i, a in enumerate(actions) if i in accepted]
         if pending_saves:
             # A reaction cast spends the slot. Its matching activity resolves the target's save.
-            casts = [params for kind, params in [*landed, *((a["type"], a) for a in kept)]
-                     if kind == "cast_spell" and str(params.get("spell_name")).strip().lower() == "hellish rebuke"]
+            casts = [a for a in kept if _is_rebuke(a, "cast_spell")]
+            available = set(turn.get("unresolved_rebukes", ()))
             for index in pending_saves:
                 save = actions[index]
                 # The acting PC can appear in both the party and the turn snapshot.
@@ -3272,8 +3278,10 @@ class GameLoop:
                     opponents = acting if caster[0] in loop._npc_tokens else []
                 if among(targets[0], opponents):
                     cast = next((c for c in casts if among(c.get("actor_uuid"), caster)), None)
-                    if cast:
-                        casts.remove(cast)
+                    if cast or caster[0]["id"] in available:
+                        if cast:
+                            casts.remove(cast)
+                        available.discard(caster[0]["id"])
                         kept.append(save)
                         continue
                 blocked = True
@@ -3286,6 +3294,45 @@ class GameLoop:
             uuid = str(acting[0]["actorUuid"])
             kept.insert(0, _dodge_fallback_action(uuid if "." in uuid else f"Actor.{uuid}"))
         return kept
+
+    async def _dispatch_player_batch(self, actions: list, *, retry: bool = False) -> tuple:
+        """Resolve Rebuke saves only after a successful cast, once per caster across retries."""
+        turn = self._combat_turn
+        if not turn or not any(_is_rebuke(a, "cast_spell") or _is_rebuke(a, "use_save_item") for a in actions):
+            return actions, await self.dispatcher.execute_batch(actions)
+
+        tokens = [*turn["acting"], *self._combat_loop._npc_tokens]
+
+        def token_id(ref):
+            ids = {t["id"] for t in _combatants_named(ref, tokens)}
+            return ids.pop() if len(ids) == 1 else None
+
+        ready = turn.setdefault("unresolved_rebukes", set())
+        primary, saves = [], []
+        for action in actions:
+            if _is_rebuke(action, "use_save_item"):
+                saves.append(action)
+            elif retry and _is_rebuke(action, "cast_spell") and not (await self._referee.adjudicate(action)).approved:
+                continue
+            else:
+                primary.append(action)
+        results = await self.dispatcher.execute_batch(primary) if primary else []
+        for action, result in zip(primary, results):
+            if _is_rebuke(action, "cast_spell") and result.get("success"):
+                tid = token_id(action.get("actor_uuid"))
+                if tid:
+                    ready.add(tid)
+        for save in saves:
+            tid = token_id(save.get("caster_uuid"))
+            if tid not in ready:
+                continue
+            ready.remove(tid)
+            outcome = await self.dispatcher.execute_batch([save])
+            if outcome and not outcome[0].get("success") and not _outcome_unknown(outcome[0]):
+                ready.add(tid)
+            primary.append(save)
+            results.extend(outcome)
+        return primary, results
 
     def _note_combat_costs(self, actions: list, results: list) -> None:
         """Charge successful or uncertain effects only, including on retries."""
