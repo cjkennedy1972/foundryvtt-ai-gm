@@ -993,7 +993,7 @@ async def test_roll_hold_survives_chatter_then_resumes_after_result(monkeypatch,
     del ll._schedule_turn_end
     loop.turn_key = (1, 0)
     loop.awaiting_pc = {"name": "Biti"}
-    ll._process_player_input.return_value = ([{"type": "prompt_player", "question": roll_prompt}], [])
+    ll._process_player_input.return_value = ([{"type": "prompt_player", "question": roll_prompt}], [{"type": "prompt_player", "success": True}])
     await ll._process_combat_input("I strike", "Biti", "S", "C")
     ll._process_player_input.return_value = ([], [])
     await ll._process_combat_input("one sec", "Biti", "S", "C")
@@ -1012,7 +1012,7 @@ def test_only_current_characters_roll_requests_hold_the_turn():
     assert not cl._awaiting_player_roll(
         [None, {"type": "prompt_player", "player_id": "c", "question": "Roll your save"},
          {"type": "speak", "text": "The bandits make a desperate attack."}],
-        [None, {"success": False, "deferred_to_player": True},
+        [None, {"type": "prompt_player", "success": True}, {"success": False, "deferred_to_player": True},
          {"deferred_to_player": True, "player_name": "Grazen"}], "Biti", "s")
 
 
@@ -1057,3 +1057,16 @@ def test_addressed_roll_requests(text, expected):
     assert cl._awaiting_player_roll([{"type": "narrate", "text": text}],
                                     [{"deferred_to_player": True, "speaker": "Grazen"}],
                                     "Biti", "s", ["Biti", "Grazen", "Sir Aldric"]) is expected
+
+
+@pytest.mark.asyncio
+async def test_failed_whisper_does_not_hold_initiative(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, _ = _combat(8.0)
+    prompt = {"type": "prompt_player", "player_id": "s", "question": "Roll your attack."}
+    failed = {"type": "prompt_player", "player_id": "s", "success": False, "error": "whisper failed"}
+    ll._process_player_input.return_value = ([prompt], [{"type": "narrate", "success": True}, failed])
+    await ll._process_combat_input("I shoot", "Biti", "S", "C")
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+    assert ll._pending_roll_turn is None
+    assert cl._awaiting_player_roll([prompt, prompt], [failed, dict(failed, success=True)], "Biti", "s")

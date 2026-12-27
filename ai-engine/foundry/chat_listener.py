@@ -263,10 +263,16 @@ def _awaiting_player_roll(actions: list, results: list, character: str, user_id:
             return True
         if character in (result.get("deferred_players") or []):
             return True
+    # Narration and referee results interleave with dispatch, so pair whispers
+    # in prompt order rather than indexing into the entire result list.
+    prompts = iter(r for r in results if isinstance(r, dict) and r.get("type") == "prompt_player")
     for action in actions:
         if not isinstance(action, dict):
             continue
         if action.get("type") == "prompt_player":
+            delivery = next(prompts, None)
+            if not delivery or not delivery.get("success"):
+                continue
             if user_id and action.get("player_id") not in (None, user_id):
                 continue
             text = action.get("question")
