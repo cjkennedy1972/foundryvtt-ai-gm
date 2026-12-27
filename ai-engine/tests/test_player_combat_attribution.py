@@ -247,6 +247,7 @@ def test_other_uses_of_the_word_are_left_to_the_model(text):
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("statuses,expected", [
+    (["dodging", "linked-hidden"], False), (["dodging", "hidden"], False), (["dodging", "hiding"], False),
     (["dodging", "blinded"], False), (["dodging", "invisible-attacker"], False),
     ([], False), (["dodging"], True), (["dodging", "incapacitated"], False), (["dodging", "grappled"], False)])
 def test_attacks_on_a_dodging_character_have_disadvantage(statuses, expected):
@@ -256,10 +257,13 @@ def test_attacks_on_a_dodging_character_have_disadvantage(statuses, expected):
     const actor = {name: "Bandit", items: [{name: "Scimitar", system: {activities: {contents: [activity]}}}]};
     const statuses = new Set(STATUSES);
     actor.statuses = new Set(statuses.has("invisible-attacker") ? ["invisible"] : []);
+    if (statuses.has("hiding")) actor.statuses.add("hiding");
+    if (statuses.has("hidden")) actor.token = {hidden: true};
     const target = {name: "Grazen", statuses, hasConditionEffect: () => statuses.has("grappled"),
                     system: {attributes: {ac: {value: 15}, hp: {value: 9}}}};
     const fromUuid = async () => actor, ChatMessage = {create: async () => {}};
     const canvas = {tokens: {placeables: [{id: "tg", actor: target, setTarget() {}}]}};
+    canvas.tokens.placeables.push({actor, document: {hidden: statuses.has("linked-hidden")}});
     (async () => {SCRIPT})().then(() => console.log(asked.disadvantage));
     """.replace("STATUSES", json.dumps(statuses)).replace("SCRIPT", scripts.resolve_item_attack("Actor.b", "Scimitar", "tg"))
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=10)
@@ -405,3 +409,47 @@ def test_ambiguous_reaction_cannot_spend_either_bandits_reaction(table):
 def test_blocked_attack_cannot_smuggle_malformed_hp_change(table):
     change = {"type": "update_hp", "actor_uuid": GRAZEN["actorUuid"], "damage": "unknown"}
     assert table.say("I wait", attack("t1"), change) == []
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("action", [attack("Actor.grazen", "t1"),
+    {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": "Fireball", "spell_level": 3}])
+def test_model_dodge_also_spends_action_in_same_batch(table, action, reverse):
+    table.foundry.execute_js = AsyncMock(return_value={"result": "action"})
+    batch = [DODGE, action]
+    assert table.say("I keep my shield up and avoid every blow", *(batch[::-1] if reverse else batch)) == [DODGE]
+
+
+@pytest.mark.parametrize("name,trigger", [
+    ("Shield", attack("Actor.grazen", "tm")),
+    ("Counterspell", {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": "Fireball", "spell_level": 3}),
+    ("Hellish Rebuke", {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": 4})])
+def test_reaction_preceding_trigger_requires_admitted_action(table, name, trigger):
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": name, "spell_level": 3}
+    assert table.say("I strike", response, trigger) == [response, trigger]
+
+
+def test_invalid_damage_cannot_trigger_rebuke(table):
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    change = {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": "unknown"}
+    assert table.say("I strike", change, response) == [change]
+    assert not table.fight.spent_npc_reactions
+
+
+def test_missing_actor_cannot_authorize_bonus_spell(table):
+    assert not asyncio.run(table._bonus_spell(None, "healing word"))
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("name,cost,allowed", [("custom step", "bonus", True), ("healing word", "action", False)])
+def test_activity_cost_with_blank_spell_activation(table, name, cost, allowed):
+    async def execute(script):
+        js = """
+        const fromUuid = async id => id === 'Actor.grazen' ? {items: [{type: 'spell', name: NAME,
+            system: {activation: {type: ''}, activities: {contents: [{activation: {type: COST}}]}}}]} : null;
+        (async () => {SCRIPT})().then(value => console.log(JSON.stringify(value)));
+        """.replace("NAME", json.dumps(name)).replace("COST", json.dumps(cost)).replace("SCRIPT", script)
+        return {"result": json.loads(subprocess.check_output(["node", "-e", js], text=True, timeout=10))}
+
+    table.foundry.execute_js = execute
+    assert asyncio.run(table._bonus_spell("grazen", name)) is allowed

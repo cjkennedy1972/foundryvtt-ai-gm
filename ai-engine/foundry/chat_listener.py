@@ -237,11 +237,11 @@ def _is_dodge(action: dict) -> bool:
             and str(action.get("condition") or "").strip().lower() in ("dodging", "dodge"))
 
 
-def _is_damage(action: dict) -> bool:
+def _is_damage(action: dict, *, unknown: bool = True) -> bool:
     try:
         return float(action.get("damage")) > 0
     except (TypeError, ValueError):
-        return True
+        return unknown
 
 
 def _combatants_named(identifier: Any, tokens: list) -> list:
@@ -3077,11 +3077,15 @@ class GameLoop:
 
     async def _bonus_spell(self, actor_uuid: str, name: str) -> bool:
         """Use the sheet's casting time, never a model-supplied action cost."""
+        if not actor_uuid:
+            return False
+        if "." not in actor_uuid:
+            actor_uuid = f"Actor.{actor_uuid}"
         script = f"""
         const actor = await fromUuid({json.dumps(actor_uuid)});
         const spell = actor?.items.find(i => i.type === "spell" && i.name.toLowerCase() === {json.dumps(name)});
-        return spell?.system.activation?.type ??
-            spell?.system.activities?.contents?.[0]?.activation?.type ?? null;
+        return spell?.system.activation?.type ||
+            spell?.system.activities?.contents?.[0]?.activation?.type || null;
         """
         try:
             result = (await self.foundry.execute_js(script)).get("result")
@@ -3125,7 +3129,9 @@ class GameLoop:
         can_dodge = (turn["owner"] and bool(acting) and not dodged and bool(acting[0].get("actorUuid"))
                      and self._turn_identity() == turn["key"])
         dodge_only = turn["owner"] and _declares_dodge(turn["content"])
-        dodging = declared and dodge_only and can_dodge
+        dodging = can_dodge and ((declared and dodge_only) or any(
+            _is_dodge(a) and among(a.get("actor_uuid"), acting) for a in actions))
+        action_spent = dodge_only or dodged or dodging
 
         def npc_reaction(identifier, spell=None):
             matches = _combatants_named(identifier, everyone)
@@ -3146,7 +3152,7 @@ class GameLoop:
                         return (kind == "attack_with_item" and among(params.get("attacker_uuid"), acting)
                                 and among(params.get("target_token_id"), [npc]))
                     if spell == "hellish rebuke":
-                        return kind == "update_hp" and among(params.get("actor_uuid"), [npc]) and _is_damage(params)
+                        return kind == "update_hp" and among(params.get("actor_uuid"), [npc]) and _is_damage(params, unknown=False)
                     # HP changes carry no element. Other triggers also lack evidence here.
                     return False
 
@@ -3156,10 +3162,11 @@ class GameLoop:
             return True
 
         kept, blocked = [], False
-        for action in actions:
+        accepted = set()
+        pending_reactions = []
+        for index, action in enumerate(actions):
             kind = action.get("type")
             if _is_dodge(action):
-                dodging = dodging or (can_dodge and among(action.get("actor_uuid"), acting))
                 continue
             allowed = True
             if kind in _ATTACKER_FIELDS:
@@ -3171,21 +3178,32 @@ class GameLoop:
                 elif kind == "cast_spell":
                     spell = str(action.get("spell_name") or "").strip().lower()
                     if spell in _REACTION_SPELLS:
-                        allowed = among(attacker, acting) or npc_reaction(attacker, spell)
+                        if not among(attacker, acting):
+                            pending_reactions.append((index, attacker, spell))
+                            continue
                     else:
-                        allowed = among(attacker, acting) and (not (dodge_only or dodged) or
-                                  await self._bonus_spell(acting[0]["actorUuid"], spell))
+                        allowed = among(attacker, acting) and (not action_spent or
+                                  await self._bonus_spell(acting[0].get("actorUuid"), spell))
                 else:
-                    allowed = among(attacker, acting) and not (dodge_only or dodged)
+                    allowed = among(attacker, acting) and not action_spent
             elif kind == "roll":
                 # NPC saves resolve through use_save_item, never via a free-form roll label.
-                allowed = among(action.get("speaker"), acting) and not (dodge_only or dodged)
+                allowed = among(action.get("speaker"), acting) and not action_spent
             if allowed:
+                accepted.add(index)
                 kept.append(action)
             else:
                 blocked = True
                 logger.warning("[Combat] Blocked %s from a player turn: %s is not acting", kind,
                                action.get(_ATTACKER_FIELDS.get(kind, "speaker")))
+        # Validate against admitted actions regardless of model order, then restore dispatch order.
+        if pending_reactions:
+            for index, attacker, spell in pending_reactions:
+                if npc_reaction(attacker, spell):
+                    accepted.add(index)
+                else:
+                    blocked = True
+            kept = [a for i, a in enumerate(actions) if i in accepted]
         if blocked:
             kept = [a for a in kept if not (
                 ((a.get("type") == "apply_condition" and CombatLoop._is_harmful_condition(a.get("condition")))
