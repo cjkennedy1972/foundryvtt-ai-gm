@@ -1278,3 +1278,18 @@ async def test_narrated_damage_formula_holds_for_damage():
 ])
 def test_combined_attack_prompt_is_not_damage_only(prompt):
     assert not cl._requests_damage(prompt)
+
+
+@pytest.mark.asyncio
+async def test_combat_result_echo_cannot_interrupt_the_next_player(monkeypatch):
+    listener = make()
+    listener._running = True
+    listener._run_turn = AsyncMock()
+    stop = AsyncMock()
+    monkeypatch.setattr(cl.playback, "stop_playback", stop)
+    message = {"speaker": {"alias": "Bandit"}, "content": "Bandit attacks with Scimitar: Hit!",
+               "flags": {"world": {"aigmCombatResult": True}}}
+    await listener.handle_message(message)
+    stop.assert_not_awaited()
+    listener._run_turn.assert_not_awaited()
+    assert await listener._is_player_message({**message, "flags": {"dnd5e": {"roll": {"type": "attack"}}}})
