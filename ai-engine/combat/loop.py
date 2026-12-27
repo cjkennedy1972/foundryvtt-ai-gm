@@ -2002,14 +2002,15 @@ Return an action array with `narrate` action(s) describing the lair's response
         # narrates straight past a battle it has no record of.
         try:
             if report:
-                outcome = f"Combat ended after {self._round_number} round(s). {self._outcome}\n{report}\n{beat}"
+                report_text = f"Combat ended after {self._round_number} round(s). {self._outcome}\n{report}"
+                outcome = f"{report_text}\n{beat}"
                 if hasattr(self.llm, "remember_combat"):
                     await self.llm.remember_combat(outcome)
                 # And in the raw log, so campaign memory knows the fight happened.
                 session_info = await self.db.get_active_session_info() if self.db else None
                 if session_info:
                     await self.db.save_conversation(
-                        session_info["session_id"], session_info.get("campaign") or "", "event", outcome,
+                        session_info["session_id"], session_info.get("campaign") or "", "event", report_text,
                     )
         except Exception as e:
             logger.warning(f"[Combat] Could not record the fight in history: {e}")

@@ -412,3 +412,18 @@ def test_backoff_doubles_with_each_consecutive_failure(tmp_path):
         assert waits == [cm.BACKOFF_BASE_S, 2 * cm.BACKOFF_BASE_S, 4 * cm.BACKOFF_BASE_S]
         await db.close()
     run(go())
+
+
+def test_mixed_mechanical_evidence_preserves_deferrals_and_failed_updates():
+    from foundry.chat_listener import _outcomes
+    from context.campaign_memory import _render_row
+    results = _outcomes([
+        {"type": "use_save_item", "success": True, "deferred_players": ["Grazen"], "detail": "x" * 900},
+        {"type": "update_hp", "damage": 7, "success": True},
+        {"type": "update_hp", "damage": 3, "success": False},
+    ])
+    assert results[0]["deferred_players"] == ["Grazen"]
+    lines = _render_row({"role": "event", "content": json.dumps({"results": results})}).splitlines()
+    assert lines[0].startswith("DEFERRED PLAYER ACTION")
+    assert lines[1].startswith("MECHANICALLY RECORDED EVENT") and '"damage": 7' in lines[1]
+    assert lines[2].startswith("UNCONFIRMED ACTION")

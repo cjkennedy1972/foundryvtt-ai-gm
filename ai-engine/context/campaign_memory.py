@@ -133,11 +133,19 @@ def _render_row(row: dict) -> str:
         except json.JSONDecodeError:
             event = None
         results = event.get("results") if isinstance(event, dict) else None
-        deferred = isinstance(results, list) and any(
-            isinstance(result, dict) and result.get("deferred_to_player") for result in results
-        )
-        label = "DEFERRED PLAYER ACTION (not yet resolved)" if deferred else "MECHANICALLY RECORDED EVENT"
-        line = f"{label}: {content}"
+        if isinstance(results, list) and results:
+            lines = []
+            for result in results:
+                if not isinstance(result, dict) or result.get("success") is False:
+                    label = "UNCONFIRMED ACTION"
+                elif result.get("deferred_to_player") or result.get("deferred_players"):
+                    label = "DEFERRED PLAYER ACTION (not yet resolved)"
+                else:
+                    label = "MECHANICALLY RECORDED EVENT"
+                lines.append(f"{label}: {json.dumps(result, ensure_ascii=False)}")
+            line = "\n".join(item[:MAX_LINE_CHARS // len(lines)] for item in lines)
+        else:
+            line = f"MECHANICALLY RECORDED EVENT: {content}"
     elif role == "assistant":
         try:
             action = json.loads(content)

@@ -45,7 +45,7 @@ from campaign.prologue import (
     resolve_campaign_prologue_target,
 )
 from campaign import obsidian_sync
-from context.campaign_memory import COMBAT_CONTINUITY, TRANSCRIPT_START, TRANSCRIPT_END
+from context.campaign_memory import TRANSCRIPT_START, TRANSCRIPT_END
 from context.canon import (
     approve_canon_proposal_with_vault_write,
     generate_canon_proposals,
@@ -184,7 +184,7 @@ def _untrusted(text: str) -> str:
 def _outcomes(results: list) -> list:
     summaries = []
     for result in results:
-        if result.get("type") not in _OUTCOMES:
+        if result.get("type") not in _OUTCOMES and result.get("type") != "update_hp":
             continue
         row = {k: v for k, v in result.items() if k != "_audit" and v is not None}
         if row.get("type") == "passive_check" and not row.get("passed"):
@@ -194,7 +194,8 @@ def _outcomes(results: list) -> list:
             if isinstance(roll.get("total"), (int, float)) and isinstance(row.get("dc"), (int, float)):
                 row["passed"] = bool(row.get("legendary_resistance")) or roll["total"] >= row["dc"]
         if len(json.dumps(row, default=str)) > 800:
-            row = {"type": result["type"], "summary": json.dumps(row, default=str)[:760] + "…"}
+            row = {**{k: row[k] for k in ("type", "success", "deferred_to_player", "deferred_players") if k in row},
+                   "summary": json.dumps(row, default=str)[:760] + "…"}
         summaries.append(row)
     return summaries
 
@@ -1025,8 +1026,8 @@ class GameLoop:
                 active = getattr(self._combat_loop, "awaiting_pc", None)
                 if (isinstance(active, dict)
                         and self.state_tracker.state.player_actors.get(active.get("name")) == uid
-                        and re.search(r"\bdamage\b", question, re.I)
-                        and not re.search(r"\b(?:attack roll|roll (?:your |an? )?attack|to hit|save|check)\b", question, re.I)):
+                        and re.search(r"\b(?:roll\b[^.!?;]*\bdamage|damage roll)\b", question, re.I)
+                        and not re.search(r"\b(?:roll (?:your |an? )?attack(?! damage)|roll to hit|make (?:your |an? )?attack roll)\b", question, re.I)):
                     self._pending_checks.pop(uid, None)
                     self._pending_damage_turn = (self._turn_identity(), uid)
                 else:
@@ -2580,10 +2581,11 @@ class GameLoop:
                 logger.info(f"[Session] No public narration for player recap {session_id}")
                 return
             transcript = "\n".join(public_lines)[-16000:]
-            recap = "\n".join(public_lines[-12:])
+            recap = "Unverified narration excerpts. Combat and check outcomes are unconfirmed.\n" + "\n".join(public_lines[-12:])
             try:
                 prompt = (
-                    COMBAT_CONTINUITY + "Summarize these already-public GM narrations as a short player-facing campaign recap. "
+                    "Omit mechanical outcomes, including injuries, defeats and check results. "
+                    "Summarize these already-public GM narrations as a short player-facing campaign recap. "
                     "Use only facts explicitly present in the text. Do not invent, infer hidden motives, "
                     "or add private player actions. Preserve names and unresolved events. Return plain text only.\n"
                     "<<<PUBLIC_NARRATION>>>\n" + transcript + "\n<<<END_PUBLIC_NARRATION>>>"
