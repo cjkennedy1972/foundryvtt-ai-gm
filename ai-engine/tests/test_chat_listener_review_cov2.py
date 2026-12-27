@@ -328,7 +328,7 @@ def test_public_recap_uses_only_public_narration_and_is_player_visible():
     assert "The gate opens." in content
     assert "private thoughts" not in content and "secret whisper" not in content and "coded message" not in content
     prompt = ll.llm.generate_text.await_args.args[0]
-    assert "Preserve combatant identities" in prompt
+    assert "Omit mechanical outcomes" in prompt
     assert "The gate opens." in prompt
     assert "secret whisper" not in prompt and "private thoughts" not in prompt
 

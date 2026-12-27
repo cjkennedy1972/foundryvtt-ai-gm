@@ -45,7 +45,7 @@ from campaign.prologue import (
     resolve_campaign_prologue_target,
 )
 from campaign import obsidian_sync
-from context.campaign_memory import COMBAT_CONTINUITY, TRANSCRIPT_START, TRANSCRIPT_END
+from context.campaign_memory import TRANSCRIPT_START, TRANSCRIPT_END
 from context.canon import (
     approve_canon_proposal_with_vault_write,
     generate_canon_proposals,
@@ -184,7 +184,7 @@ def _untrusted(text: str) -> str:
 def _outcomes(results: list) -> list:
     summaries = []
     for result in results:
-        if result.get("type") not in _OUTCOMES:
+        if result.get("type") not in _OUTCOMES and result.get("type") != "update_hp":
             continue
         row = {k: v for k, v in result.items() if k != "_audit" and v is not None}
         if row.get("type") == "passive_check" and not row.get("passed"):
@@ -193,8 +193,13 @@ def _outcomes(results: list) -> list:
             roll = row["result"].get("data") or row["result"]
             if isinstance(roll.get("total"), (int, float)) and isinstance(row.get("dc"), (int, float)):
                 row["passed"] = bool(row.get("legendary_resistance")) or roll["total"] >= row["dc"]
-        if len(json.dumps(row, default=str)) > 800:
-            row = {"type": result["type"], "summary": json.dumps(row, default=str)[:760] + "…"}
+        if row["type"] in ("use_save_item", "environmental_save") and row.get("results"):
+            # Keep individual saves intact so compaction can distinguish a
+            # failed NPC save from a player who has not rolled yet.
+            row = {k: row[k] for k in ("type", "item", "success", "deferred_players", "results") if k in row}
+        elif len(json.dumps(row, default=str)) > 800:
+            row = {**{k: row[k] for k in ("type", "success", "deferred_to_player", "deferred_players") if k in row},
+                   "summary": json.dumps(row, default=str)[:760] + "…"}
         summaries.append(row)
     return summaries
 
@@ -255,11 +260,57 @@ _ROLL_ANSWER = re.compile(
     r"(?:dirty\s+)?\d+(?:\s+(?:to hit|total|(?:\w+\s+)?damage))?(?:,\s*\d+\s+(?:\w+\s+)?damage)?[.!]?", re.I)
 
 
+# ponytail: first-person phrases about dice only. An unusual wording falls back to the quiet timer.
+_ROLL_INTENT = re.compile(
+    r"\b(?:i(?:\s+will|'ll|\s+am|'m|\s+want\s+to|\s+wanna|'d\s+like\s+to|\s+would\s+like\s+to)?(?:\s+going\s+to|\s+gonna)?|let\s+me"
+    r"|i\b(?:(?!\byou\b)[^.!?\n]){1,80}?\b(?:and|then))\s+(?:(?:will|just|now|then|also|still)\s+)*"
+    r"(?:roll(?:ing)?(?:\s+(?:it|this|that))?(?:\s+myself)?(?=\s*(?:[.,;!]|$))"
+    r"|roll(?:ing)?\s+(?:to\s+(?:hit|attack)\b|with\s+(?:dis)?advantage\b|\d*d\d+(?:\s*[+-]\s*\d+)?"
+    r"|(?:for\s+)?(?:(?:my|the|an?)\s+)?(?:own\s+)?(?:(?!(?:and|then|to|into|for|at|as|in)\b)[\w'-]+\s+){0,3}?"
+    r"(?:attacks?|damage|checks?|saves?|saving\s+throws?|initiative|d20|dice)\b)"
+    r"|(?:make|making|do|doing)\s+(?:my|the|an?)\s+(?:own\s+)?(?:(?:[\w-]+\s+){0,2}(?:attack|damage)\s+)?rolls?\b)", re.I)
+# "I roll my attack: 18" already carries its answer.
+_ROLL_REPORTED = re.compile(r"\W*(?:(?:rolls?|is|for|with|and|i|get|got|a|an|nat|natural|dirty)\b\W*)*\d+\b(?!\s*(?:feet|foot|ft)\b)", re.I)
+
+
+def _intends_to_roll(text: str) -> bool:
+    """Whether a player plainly says they will roll their own dice and has not given the result yet."""
+    text = re.sub(r'"[^"]*"', "", text.replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"'))
+    sentences = [s for s in re.split(r"(?<=[.!?\n])\s+", text.strip()) if not s.endswith("?")]
+    remaining = " ".join(sentences)
+    return any(not _ROLL_REPORTED.match(remaining, m.end()) for m in _ROLL_INTENT.finditer(remaining))
+
+
+def _rolled_for_player(results: list, character: str) -> bool:
+    """Whether the engine already rolled for this character, as it does with players_roll_own off."""
+    return any(isinstance(r, dict) and r.get("type") in ("attack_with_item", "roll", "skill_check", "saving_throw", "death_save")
+               and r.get("success") and not r.get("deferred_to_player")
+               and (r.get("player_name") or r.get("speaker")) in (None, "", character) for r in results)
+
+
 def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
     # A request can follow a greeting, a list of names, or a polite lead-in.
     address = re.split(r"[.!?;,\n]", prefix.rstrip(" ,:—"))[-1].strip().casefold()
     names = {part for name in players if name and name != character for part in name.casefold().split()}
     return bool(address) and all(part in names for part in address.replace(" and ", " ").split())
+
+
+def _requests_damage(text: str) -> bool:
+    """Distinguish damage alone from a request to roll both attack and damage."""
+    text = re.sub(r"[*_`~]", "", text)
+    return bool(
+        re.search(r"\b(?:roll\b[^.!?;]*\bdamage|damage roll)\b", text, re.I)
+        and not re.search(r"\b(?:roll|make)\s+(?:(?!damage\b)[\w'-]+\s+){0,6}?(?:attack(?!\s+damage)|to hit)\b", text, re.I)
+    )
+
+
+def _unresolved_attack(actions: list) -> bool:
+    """A narration-only answer may leave the damage step unresolved."""
+    return all(
+        action.get("type") in ("narrate", "speak")
+        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|goes wide|falls short)\b", action.get("text") or "", re.I)
+        for action in actions
+    )
 
 
 def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str, players=()) -> bool:
@@ -549,6 +600,8 @@ class GameLoop:
         self._pacing_due: bool = False
         # Combat: the quiet-window task that ends the current PC's turn after their last message.
         self._turn_end_task: Optional[asyncio.Task] = None
+        self._pending_damage_turn = None
+        self._pending_attack_turn = None
         self._pending_roll_turn = None
         # Monotonic time of the last proactive beat (idle OR pacing-interval),
         # so the two triggers can't fire back-to-back and double-nudge.
@@ -982,7 +1035,15 @@ class GameLoop:
         if prompt:
             question = params.get("question", "")
             if re.search(r"\b(roll|check|save|saving throw|dc)\b", question, re.I):
-                self._pending_checks[result["player_id"]] = question
+                uid = result["player_id"]
+                active = getattr(self._combat_loop, "awaiting_pc", None)
+                if (isinstance(active, dict)
+                        and self.state_tracker.state.player_actors.get(active.get("name")) == uid
+                        and _requests_damage(question)):
+                    self._pending_checks.pop(uid, None)
+                    self._pending_damage_turn = (self._turn_identity(), uid)
+                else:
+                    self._pending_checks[uid] = question
             return
         check = result.get("skill") or result.get("ability") or result.get("item") or result["type"]
         if result.get("ability"):
@@ -1929,12 +1990,45 @@ class GameLoop:
         character = active.get("name") if isinstance(active, dict) else speaker
         owners = getattr(self.state_tracker.state, "player_actors", None)
         user_id = owners.get(character) if isinstance(owners, dict) else None
+        was_waiting = self._pending_roll_turn == key
         if owner:
             self._cancel_turn_end()
             answer = content.partition(" (")[0].strip()
             if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
                     or re.search(r"\brolled -?\d+", content, re.I)):
                 self._pending_roll_turn = None
+        # Scope damage to the active combatant and turn. A normal Foundry
+        # damage die (e.g. 1d6) deliberately bypasses the d20 check queue.
+        damage_answer = (
+            owner and not finishing and was_waiting and self._pending_roll_turn is None
+            and self._pending_damage_turn == (key, user_id)
+            and not re.search(r"\bd20\b|\d+d20\b|\bto hit\b", content, re.I)
+        )
+        if owner and (self._pending_damage_turn != (key, user_id) or self._pending_roll_turn is None):
+            self._pending_damage_turn = None
+        if damage_answer:
+            content += " (damage for the previous hit)"
+            extra_context += (
+                "\nThe player supplied damage for the preceding hit. Apply that damage "
+                "to the previously attacked target using update_hp. Do not roll again."
+            )
+        # A requested attack roll resolves accuracy only. The player may still
+        # owe damage, even when the model responds with just flavour text.
+        attack_answer = (
+            owner and not finishing and user_id and was_waiting and not damage_answer and self._pending_roll_turn is None
+            and (self._pending_attack_turn == key or
+                 re.search(r"(?:\(requested check: |rolled -?\d+.*? for )[^\n]*\b(?:attack|to hit)\b", content, re.I))
+            and not re.search(r"\bdamage\b", content.partition("(requested check:")[0], re.I)
+            and re.search(r"\d", answer)
+        )
+        if owner and self._pending_roll_turn is None:
+            self._pending_attack_turn = None
+        if attack_answer:
+            extra_context += (
+                "\nThe player supplied an attack total. Compare it with the target AC. "
+                "On a hit, use prompt_player to request damage from this player. "
+                "Do not apply damage until they roll it. On a miss, say it misses."
+            )
         try:
             actions, results = await self._process_player_input(
                 content, speaker, game_state, extra_context, advance_turn=finishing
@@ -1948,8 +2042,36 @@ class GameLoop:
                 await self._on_results_callback(results)
 
             if owner and not finishing and self._turn_identity() == key:
-                if _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
+                # The player's own word holds the turn too: the GM model can forget to ask for the roll.
+                declared = _intends_to_roll(content) and not _rolled_for_player(results, character)
+                if declared and re.search(r"\b(?:attack|to hit|swing|shoot|fire|strike)\b", content, re.I) and not re.search(r"\bdamage\b", content, re.I):
+                    self._pending_attack_turn = key
+                if declared or _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
+                    if attack_answer and any(
+                        _requests_damage(a.get("text") or "")
+                        for a in actions if a.get("type") in ("narrate", "speak")
+                    ):
+                        self._pending_damage_turn = (key, user_id)
+                elif damage_answer and not any(
+                    result.get("type") == "update_hp" and result.get("success")
+                    for result in results if isinstance(result, dict)
+                ):
+                    # Retrying damage blindly could apply it twice. Let the player
+                    # inspect the target and finish explicitly instead.
+                    self._pending_roll_turn = key
+                    await self.narrative_sink.narration(
+                        "I couldn't confirm the damage. Check the target's HP before continuing, "
+                        "then say Done to end your turn.", speaker="GM")
+                elif attack_answer and _unresolved_attack(actions):
+                    from actions.executors import execute_prompt_player
+                    question = "If your attack hit, roll damage now. If it missed, say Done."
+                    delivered = await execute_prompt_player(user_id, question, foundry=self.foundry)
+                    if delivered.get("success") is not False:
+                        self._pending_damage_turn = (key, user_id)
+                        self._pending_roll_turn = key
+                    else:
+                        self._schedule_turn_end(quiet)
                 elif self._pending_roll_turn != key and not content.rstrip().endswith("?"):
                     self._schedule_turn_end(quiet)
 
@@ -2471,10 +2593,11 @@ class GameLoop:
                 logger.info(f"[Session] No public narration for player recap {session_id}")
                 return
             transcript = "\n".join(public_lines)[-16000:]
-            recap = "\n".join(public_lines[-12:])
+            recap = "Unverified narration excerpts. Combat and check outcomes are unconfirmed.\n" + "\n".join(public_lines[-12:])
             try:
                 prompt = (
-                    COMBAT_CONTINUITY + "Summarize these already-public GM narrations as a short player-facing campaign recap. "
+                    "Omit mechanical outcomes, including injuries, defeats and check results. "
+                    "Summarize these already-public GM narrations as a short player-facing campaign recap. "
                     "Use only facts explicitly present in the text. Do not invent, infer hidden motives, "
                     "or add private player actions. Preserve names and unresolved events. Return plain text only.\n"
                     "<<<PUBLIC_NARRATION>>>\n" + transcript + "\n<<<END_PUBLIC_NARRATION>>>"

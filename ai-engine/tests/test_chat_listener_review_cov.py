@@ -1091,3 +1091,190 @@ async def test_retry_whisper_uses_delivered_question_and_recipient(monkeypatch, 
     await ll._process_combat_input("I shoot", "Biti", "S", "C")
     assert (ll._pending_roll_turn == ll._turn_identity()) is hold
     assert ll._schedule_turn_end.called is not hold
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,failed,held", [
+    ("The staff catches the bandit square in the ribs.", False, True),
+    ("Your staff misses.", False, False),
+    ("The staff hits.", True, False),
+    ("Roll damage now.", False, True),
+])
+async def test_requested_attack_needs_damage_or_explicit_miss(text, failed, held, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll.foundry.chat_message.return_value = {"success": not failed}
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": text}], [])
+    await ll._process_combat_input(
+        "Player A rolled 21 for 1d20 + 4 (requested check: roll your attack with the quarterstaff. On a hit, roll damage too.)",
+        "Player A", "S", "C")
+    assert (ll._pending_roll_turn == ll._turn_identity()) is held
+    assert ll._schedule_turn_end.called is not held
+    if text.startswith("The staff"):
+        assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["chris"]
+    else:
+        ll.foundry.chat_message.assert_not_awaited()
+    if held and text.startswith("The staff"):
+        assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+        ll._process_player_input.return_value = ([], [{"type": "update_hp", "success": True}])
+        rolled = ll._describe_rolls({"user": "chris", "rolls": [{"total": 6, "formula": "1d6"}]}, "Player A")
+        await ll._process_combat_input(rolled, "Player A", "S", "C")
+        assert "damage for the previous hit" in ll._process_player_input.await_args.args[0]
+        assert "update_hp" in ll._process_player_input.await_args.args[3]
+        assert ll._pending_damage_turn is None
+        assert "chris" not in ll._pending_checks
+        ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+BITI_SHOT = "I fire my hand crossbow at the Bandit. I will roll my own attack."
+
+
+@pytest.mark.asyncio
+async def test_declared_roll_holds_turn_without_a_prompt_until_resolved(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 0.01)
+    ll, loop = _combat(0.01)
+    del ll._schedule_turn_end
+    loop.turn_key = (1, 0)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll._process_player_input.return_value = (
+        [{"type": "narrate", "text": "The bandit is right there in the archway, off balance and close — "
+                                     "an easy line for a bolt."}], [{"type": "narrate", "success": True}])
+    await ll._process_combat_input(BITI_SHOT, "Sara", "S", "C")
+    await ll._process_combat_input("one sec", "Sara", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_not_called()
+
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": "The bolt goes wide."}], [])
+    await ll._process_combat_input("Biti rolled 9 for 1d20 + 4.", "Biti", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_declared_roll_respects_ownership_done_and_gm_rolls(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.awaiting_pc = {"name": "Biti"}
+    await ll._process_combat_input(BITI_SHOT, "Grazen", "S", "C", owner=False)
+    assert ll._pending_roll_turn is None
+
+    await ll._process_combat_input(BITI_SHOT, "Biti", "S", "C")
+    assert ll._pending_roll_turn == ll._turn_identity()
+    await ll._process_combat_input("I'll roll my attack next time. Done.", "Biti", "S", "C")
+    assert ll._process_player_input.await_args.kwargs["advance_turn"] is True
+    assert ll._pending_roll_turn is None
+    ll._schedule_turn_end.assert_not_called()
+
+    ll._process_player_input.return_value = ([], [{"type": "attack_with_item", "success": True, "hit": True}])
+    await ll._process_combat_input(BITI_SHOT, "Biti", "S", "C")
+    assert ll._pending_roll_turn is None
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.parametrize("text,expected", [
+    (BITI_SHOT, True), ("I\u2019ll roll.", True), ("I'm rolling to hit", True), ("I'm going to roll my own attack", True),
+    ("I'll roll it myself.", True), ("I'll roll for damage", True), ("Let me roll my attack", True),
+    ("I shoot the bandit and roll my attack", True), ("I'll make my own attack roll", True),
+    ("I'd like to roll my hand crossbow attack", True), ("I move 30 feet and I'll roll 1d20+4", True),
+    ("I'll roll my own attack. Is he in range?", True), ("I will roll with advantage", True),
+    ("I will roll a Stealth check", True),
+    ("I shoot", False), ("Can I roll my attack?", False), ("I won't roll my attack", False),
+    ("I will not roll.", False), ("You roll my attack", False), ("I want you to aim and roll my attack", False),
+    ("I roll under the table", False), ("I roll to my feet and attack", False), ("I roll into an attack", False),
+    ("I roll my shoulders and attack", False), ("I roll the barrel down the stairs", False),
+    ("I attack his roll of parchment", False), ('I shout "I will roll my own attack"', False),
+    ("I roll my attack: 18", False), ("I roll damage: 8 damage", False), ("I roll my attack and got a 21", False), ("I roll 1d20+4 = 18", False),
+    ("Biti rolled 21 for Hand Crossbow attack.", False)])
+def test_player_roll_intent(text, expected):
+    assert cl._intends_to_roll(text) is expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("declaration", [BITI_SHOT, "I swing my staff at the bandit. I'll roll it myself.",
+    "I shoot the bandit. I'll roll.", "I swing at the bandit and roll 1d20+4"])
+async def test_unprompted_attack_answer_still_requests_damage(monkeypatch, declaration):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll.state_tracker.state.player_actors = {"Biti": "sara"}
+    await ll._process_combat_input(declaration, "Sara", "S", "C")
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": "Your bolt strikes."}], [])
+    await ll._process_combat_input("Biti rolled 19 for 1d20 + 4.", "Biti", "S", "C")
+    assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["sara"]
+    ll._schedule_turn_end.assert_not_called()
+    assert ll._pending_attack_turn is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["Done", "6", "Grazen rolled 6 for 1d6."])
+async def test_pending_damage_does_not_leak_to_next_turn(reply, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll._pending_damage_turn = (ll._turn_identity(), "chris")
+    await ll._process_combat_input(reply, "Grazen", "S", "C")
+    assert ll._pending_damage_turn is None
+    if reply != "Done":
+        ll.narrative_sink.narration.assert_awaited_once()
+        ll._schedule_turn_end.assert_not_called()
+    loop.turn_key = (3, 2)
+    text = ll._describe_rolls({"user": "chris", "rolls": [{"total": 18, "formula": "1d20 + 4"}]}, "Grazen")
+    assert "damage" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("done", [True, False])
+@pytest.mark.parametrize("question", ["Hit! Roll damage.", "Your attack roll hits! Roll damage.",
+    "18 to hit beats AC 12. Roll 1d6 for damage.", "You hit! Roll your attack damage.",
+    "Roll for damage against the Bandit; no save needed."])
+async def test_model_damage_whisper_is_not_a_pending_d20(done, question, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll._remember_check({"type": "prompt_player", "player_id": "chris", "success": True,
+                        "_audit": {"params": cl.json.dumps({"question": question})}})
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    reply = "Done" if done else ll._describe_rolls(
+        {"user": "chris", "rolls": [{"formula": "1d6", "total": 6}]}, "Grazen")
+    await ll._process_combat_input(reply, "Grazen", "S", "C")
+    if not done:
+        assert "update_hp" in ll._process_player_input.await_args.args[3]
+        ll.narrative_sink.narration.assert_awaited_once()
+    assert ll._pending_damage_turn is None
+    loop.turn_key = (4, 1)
+    attack = ll._describe_rolls({"user": "chris", "rolls": [{"formula": "1d20 + 4", "total": 18}]}, "Grazen")
+    assert "damage" not in attack
+
+
+@pytest.mark.parametrize("kind", ["saving_throw", "death_save"])
+def test_completed_engine_saves_release_initiative(kind):
+    assert cl._rolled_for_player([{"type": kind, "success": True}], "Grazen")
+    assert not cl._rolled_for_player([{"type": kind, "success": True, "deferred_to_player": True}], "Grazen")
+
+
+@pytest.mark.asyncio
+async def test_narrated_damage_formula_holds_for_damage():
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": "Hit! Roll 1d6 damage."}], [])
+    await ll._process_combat_input("21 (requested check: roll your attack)", "Grazen", "S", "C")
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    assert not cl._requests_damage("Roll your attack. On a hit, roll damage.")
+
+
+@pytest.mark.parametrize("prompt", [
+    "Roll your hand crossbow attack, then roll damage.",
+    "Roll your **attack**. On a hit roll damage.",
+    "Make a melee attack roll and roll 1d6 damage.",
+])
+def test_combined_attack_prompt_is_not_damage_only(prompt):
+    assert not cl._requests_damage(prompt)

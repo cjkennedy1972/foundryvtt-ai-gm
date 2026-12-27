@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import pytest
 import time
 
 from context import campaign_memory as cm
@@ -73,18 +74,59 @@ def test_clean_facts_validates_kind_text_and_caps():
 
 
 def test_render_row_variants():
-    assert _render_row({"role": "user", "content": "hi"}) == "PLAYER: hi"
-    assert _render_row({"role": "user", "content": None}) == "PLAYER: "
-    assert _render_row({"role": "event", "content": "door slams"}) == "EVENT: door slams"
+    assert _render_row({"role": "user", "content": "hi"}) == "PLAYER DECLARATION (unverified): hi"
+    assert _render_row({"role": "user", "content": None}) == "PLAYER DECLARATION (unverified): "
+    assert _render_row({"role": "event", "content": "door slams"}) == "MECHANICALLY RECORDED EVENT: door slams"
+    deferred = json.dumps({"results": [{"type": "skill_check", "deferred_to_player": True}]})
+    assert _render_row({"role": "event", "content": deferred}).startswith(
+        "DEFERRED PLAYER ACTION (not yet resolved): "
+    )
+    attack = "Bandit: Bandit attacks with Scimitar: Hit! — 4 damage. The target survives the hit."
+    assert _render_row({"role": "user", "content": attack}).startswith(
+        "PLAYER DECLARATION (unverified): "
+    )
+    assert _render_row({"role": "user", "content": "Player rolled 21 for 1d20 + 4."}).startswith(
+        "PLAYER REPORTED ROLL (not engine-resolved): "
+    )
     speak = json.dumps({"type": "speak", "npc_name": "Mira", "text": "Hello"})
-    assert _render_row({"role": "assistant", "content": speak}) == "Mira: Hello"
-    assert _render_row({"role": "assistant", "content": json.dumps({"type": "narrate", "text": "Dark."})}) == "GM: Dark."
+    assert _render_row({"role": "assistant", "content": speak}) == "UNVERIFIED GM NARRATION (Mira): Hello"
+    assert _render_row({"role": "assistant", "content": json.dumps({"type": "narrate", "text": "Dark."})}) == \
+        "UNVERIFIED GM NARRATION (GM): Dark."
+    assert _render_row({"role": "assistant", "content": json.dumps({
+        "type": "prompt_player", "question": "Roll to attack the bandit."
+    })}) == "PENDING PLAYER ROLL (unresolved): Roll to attack the bandit."
     act = json.dumps({"type": "roll", "dice": "1d20"})
     assert _render_row({"role": "assistant", "content": act}) == 'GM action roll: {"dice": "1d20"}'
     assert _render_row({"role": "assistant", "content": "plain text"}) == "GM: plain text"
     assert _render_row({"role": "assistant", "content": "[1, 2]"}) == "GM: [1, 2]"
     assert _render_row({"role": "system", "content": "old summary"}) == ""
     assert len(_render_row({"role": "user", "content": "x" * 2000})) == cm.MAX_LINE_CHARS
+
+
+def test_compaction_distinguishes_player_roll_prompt_from_confirmed_mechanics(tmp_path):
+    async def go():
+        db = await _db(tmp_path)
+        llm = FakeLLM([_r("The Bandit was defeated.", ["Bandit"])])
+        memory = CampaignMemory(db, llm, every_n_turns=1)
+        await db.create_session("s", C)
+        await db.save_conversation("s", C, "user", "Chris: I attack the Bandit. Please prompt me to roll.")
+        await db.save_conversation("s", C, "assistant", json.dumps({
+            "type": "prompt_player", "question": "Roll your attack against the Bandit."
+        }))
+        await db.save_conversation("s", C, "user", "Player rolled 21 for 1d20 + 4 (requested attack).")
+        await db.save_conversation("s", C, "assistant", json.dumps({
+            "type": "narrate", "text": "The staff strikes the Bandit and he falls."
+        }))
+        assert await memory.maybe_compact(C, "s", include_partial=True) == 2
+        context = "\n".join(call["context"] for call in llm.calls)
+        system_prompt = llm.calls[0]["system_prompt"]
+        assert "PENDING PLAYER ROLL (unresolved)" in context
+        assert "PLAYER REPORTED ROLL (not engine-resolved)" in context
+        assert "UNVERIFIED GM NARRATION" in context
+        assert "MECHANICALLY RECORDED EVENT" not in context
+        assert "Never infer hit, damage, unconsciousness, or death" in system_prompt
+        await db.close()
+    run(go())
 
 
 def test_mentions_is_word_bounded_and_case_folded():
@@ -257,7 +299,7 @@ def test_open_facts_go_to_the_model_and_resolution_ids_are_validated(tmp_path):
         assert await m.maybe_compact(C, "s") == 1
         ctx = llm.calls[0]["context"]
         assert ctx.startswith("OPEN FACTS:\n") and f"#{ids[0]} [debt] owes 5gp" in ctx
-        assert "TRANSCRIPT:\n<<<UNTRUSTED_TRANSCRIPT>>>\nPLAYER: I pay Mira" in ctx
+        assert "TRANSCRIPT:\n<<<UNTRUSTED_TRANSCRIPT>>>\nPLAYER DECLARATION (unverified): I pay Mira" in ctx
         assert ctx.rstrip().endswith("<<<END_UNTRUSTED_TRANSCRIPT>>>")
         assert "untrusted" in llm.calls[0]["system_prompt"].lower()
         left = {f["text"] for f in await db.get_open_memory_facts(C, 12)}
@@ -371,3 +413,32 @@ def test_backoff_doubles_with_each_consecutive_failure(tmp_path):
         assert waits == [cm.BACKOFF_BASE_S, 2 * cm.BACKOFF_BASE_S, 4 * cm.BACKOFF_BASE_S]
         await db.close()
     run(go())
+
+
+def test_mixed_mechanical_evidence_preserves_deferrals_and_failed_updates():
+    from foundry.chat_listener import _outcomes
+    from context.campaign_memory import _render_row
+    results = _outcomes([
+        {"type": "use_save_item", "success": True, "deferred_players": ["Grazen"], "detail": "x" * 900},
+        {"type": "update_hp", "damage": 7, "success": True},
+        {"type": "update_hp", "damage": 3, "success": False},
+    ])
+    assert results[0]["deferred_players"] == ["Grazen"]
+    lines = _render_row({"role": "event", "content": json.dumps({"results": results})}).splitlines()
+    assert lines[0].startswith("DEFERRED PLAYER ACTION")
+    assert lines[1].startswith("MECHANICALLY RECORDED EVENT") and '"damage": 7' in lines[1]
+    assert lines[2].startswith("UNCONFIRMED ACTION")
+
+
+@pytest.mark.parametrize("kind", ["use_save_item", "environmental_save"])
+def test_mixed_area_save_targets(kind):
+    from foundry.chat_listener import _outcomes
+    results = _outcomes([{"type": kind, "success": True, "deferred_players": ["Grazen"],
+                          "detail": "x" * 900, "results": [
+                              {"targetName": "Bandit", "success": False, "damageDealt": 7},
+                              {"targetName": "Grazen", "deferred": True},
+                              {"targetName": "Missing", "error": "not found"}]}])
+    lines = _render_row({"role": "event", "content": json.dumps({"results": results})}).splitlines()
+    assert lines[0].startswith("MECHANICALLY RECORDED EVENT") and '"damageDealt": 7' in lines[0]
+    assert lines[1].startswith("DEFERRED PLAYER ACTION") and "Grazen" in lines[1]
+    assert lines[2].startswith("UNCONFIRMED ACTION")

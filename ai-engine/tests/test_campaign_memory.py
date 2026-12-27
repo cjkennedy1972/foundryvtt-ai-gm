@@ -70,8 +70,8 @@ def test_compaction_waits_for_n_player_turns_and_reads_the_player(tmp_path):
         await _turn(db, "s1", "I ask Mira about the tower.", "She pales.")
         assert await memory.maybe_compact(CAMPAIGN, "s1") == 1
         # The player's own words reach the summariser — the old path never saw them.
-        assert "PLAYER: I ask Mira about the tower." in llm.contexts[0]
-        assert "GM: She pales." in llm.contexts[0]
+        assert "PLAYER DECLARATION (unverified): I ask Mira about the tower." in llm.contexts[0]
+        assert "UNVERIFIED GM NARRATION (GM): She pales." in llm.contexts[0]
         await db.close()
     run(scenario())
 
