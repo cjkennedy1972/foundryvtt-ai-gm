@@ -912,7 +912,7 @@ def get_scene_creatures() -> str:
     return """
 const scene = game.scenes.active ?? game.scenes.viewed;
 return (scene?.tokens.contents ?? []).filter(t => t.actor).map(t => ({
-    token_id: t.id, name: t.name, actor_name: t.actor.name, actor_id: t.actorId, uuid: t.actor.uuid, hidden: t.hidden,
+    token_uuid: `Scene.${scene.id}.Token.${t.id}`, token_id: t.id, name: t.name, actor_name: t.actor.name, actor_id: t.actorId, uuid: t.actor.uuid, hidden: t.hidden,
     hp: t.actor.system.attributes?.hp?.value ?? null, max_hp: t.actor.system.attributes?.hp?.max ?? null
 }));
 """

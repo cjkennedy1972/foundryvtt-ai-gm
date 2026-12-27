@@ -74,7 +74,12 @@ def creatures_named(identifier: str, creatures: List[Dict]) -> List[Dict]:
 
     if not ident:
         return []
-    if "token" in parts[:-1]:
+    if parts[0] == "scene" and "token" in parts[:-1]:
+        # Token IDs are local to a scene. Linked actors also have a world
+        # UUID, so retain the token document UUID separately.
+        ref = identifier.strip()
+        found = [c for c in creatures if ref in (c.get("token_uuid"), c.get("uuid"))]
+    elif "token" in parts[:-1]:
         found = having(parts[parts.index("token") + 1], "token_id")
     else:
         found = (having(ident, "token_id") or having(ident, "uuid") or having(parts[-1], "actor_id")

@@ -37,7 +37,7 @@ const doc = uuid => sheets[uuid] && ({uuid, name: sheets[uuid].name,
     if (k !== 'system.attributes.hp.value') throw new Error('unexpected path ' + k);
     sheets[uuid].hp = v; } }});
 globalThis.fromUuid = async uuid => doc(uuid) ?? null;
-globalThis.game = {scenes: {active: {tokens: {contents:
+globalThis.game = {scenes: {active: {id: 's', tokens: {contents:
   tokens.map(t => ({id: t.id, name: t.name, actorId: t.actorId, hidden: !!t.hidden, actor: doc(t.uuid)}))}}}};
 """
 
@@ -205,3 +205,21 @@ def test_mixed_retry_preserves_distinct_exhaustion_targets():
     asyncio.run(listener._notify_llm_of_failures([landed, exhaustion, failed]))
     actions = listener._dispatch_player_batch.await_args.args[0]
     assert [(a["type"], a["actor_uuid"]) for a in actions] == [("set_exhaustion", token)]
+
+
+@pytest.mark.parametrize("ref", [
+    "Scene.previous.Token.tA", "Scene.previous.Token.tA.Actor.bandit",
+    "Scene.s.Token.tA.Actor.replaced", "Scene.previous.Token.heroToken",
+])
+def test_stale_scene_or_actor_cannot_damage_a_reused_token_id(ref):
+    table = Table(("tA", 100))
+    table.tokens.append({"id": "heroToken", "actorId": "hero", "uuid": "Actor.hero", "name": "Hero"})
+    assert not table.hit(ref)["success"]
+    assert table.writes == []
+
+
+def test_current_scene_token_uuid_can_target_a_linked_actor():
+    table = Table()
+    table.tokens.append({"id": "heroToken", "actorId": "hero", "uuid": "Actor.hero", "name": "Hero"})
+    assert table.hit("Scene.s.Token.heroToken")["success"]
+    assert table.sheets["Actor.hero"]["hp"] == 17
