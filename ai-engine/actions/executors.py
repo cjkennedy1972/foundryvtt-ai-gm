@@ -1020,7 +1020,7 @@ async def execute_death_save(
             )
             logger.info(f"[Death Save] Deferred to player '{pc_name}' (players roll their own dice)")
             return {
-                "type": "death_save", "advantage": advantage,
+                "type": "death_save", "advantage": advantage, "player_name": pc_name,
                 "deferred_to_player": True, "success": True,
             }
 

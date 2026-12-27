@@ -1029,3 +1029,25 @@ async def test_unanswered_request_does_not_hold_next_turn(monkeypatch):
     ll._process_player_input.return_value = ([], [])
     await ll._process_combat_input("I wait", "Biti", "S", "C")
     ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.parametrize("answer", ["20 (requested check: dexterity)", "nat 20 (a die result for the attack)",
+                                    "I got a 14 (requested check: perception)", "21 to hit"])
+@pytest.mark.asyncio
+async def test_typed_roll_result_releases_hold(answer, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, _ = _combat(8.0)
+    ll._pending_roll_turn = ll._turn_identity()
+    await ll._process_combat_input(answer, "Biti", "S", "C")
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Grazen, roll a Dexterity save.", False), ("Grazen, make a Wisdom saving throw.", False),
+    ("The goblins must make a Wisdom save", False), ("The barrels roll the length of the deck.", False),
+    ("You make your save and stand firm.", False), ("You don't need to roll for that.", False),
+    ("Biti, roll Stealth.", True), ("Give me a damage roll", True), ("Make a melee attack.", True)])
+def test_addressed_roll_requests(text, expected):
+    assert cl._awaiting_player_roll([{"type": "narrate", "text": text}],
+                                    [{"deferred_to_player": True, "speaker": "Grazen"}],
+                                    "Biti", "s", ["Biti", "Grazen"]) is expected

@@ -37,7 +37,7 @@ from foundry.client import FoundryClient
 from foundry.narrative import FoundryNarrativeSink, NarrativeSink
 from campaign.prologue import describe_prologue, load_prologue_entry, present_prologue
 from campaign import obsidian_sync
-from context.campaign_memory import TRANSCRIPT_START, TRANSCRIPT_END
+from context.campaign_memory import COMBAT_CONTINUITY, TRANSCRIPT_START, TRANSCRIPT_END
 from context.canon import (
     approve_canon_proposal_with_vault_write,
     generate_canon_proposals,
@@ -239,17 +239,18 @@ def _is_dodge(action: dict) -> bool:
 
 
 _ROLL_REQUEST = re.compile(
-    r"\broll\s+(?:(?:your|a|an|the|for|with)\s+|\d*d\d+\b|attack\b|damage\b|to hit\b)"
-    r"|\bgo ahead and roll\b|(?:^|[.!?;,—:]\s*)(?:please\s+)?roll[.!?]?$"
-    r"|\b(?:give me|make)\s+(?:an?|your)\s+[^.!?\n]{0,48}\b(?:check|save|saving throw|attack roll)\b", re.I)
+    r"(?:^|[.!?;,:—]\s*|\b(?:please|go ahead and|can you|could you|you need to)\s+)"
+    r"(?:roll(?:\s+|[.!?]?$)|(?:give me|make)\s+(?:an?|your)\s+[^.!?\n]{0,48}"
+    r"\b(?:check|save|saving throw|attack|damage roll)\b)", re.I)
 
 
-def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str) -> bool:
+def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str, players=()) -> bool:
     """Only requests to the acting player should hold their initiative."""
     for result in results:
         if not isinstance(result, dict) or result.get("success") is False:
             continue
-        if result.get("deferred_to_player") and (not result.get("player_name") or result["player_name"] == character):
+        recipient = result.get("player_name") or result.get("speaker")
+        if result.get("deferred_to_player") and (not recipient or recipient == character):
             return True
         if character in (result.get("deferred_players") or []):
             return True
@@ -264,7 +265,12 @@ def _awaiting_player_roll(actions: list, results: list, character: str, user_id:
             text = action.get("text")
         else:
             continue
-        if _ROLL_REQUEST.search(str(text or "").strip()):
+        line = str(text or "").strip().replace("*", "")
+        for match in _ROLL_REQUEST.finditer(line):
+            prefix = re.split(r"[.!?;]", line[:match.start()])[-1].strip().casefold()
+            if any(name != character and name and prefix in (name.casefold(), name.split()[0].casefold())
+                   for name in players):
+                continue
             return True
     return False
 
@@ -1900,7 +1906,9 @@ class GameLoop:
         user_id = owners.get(character) if isinstance(owners, dict) else None
         if owner:
             self._cancel_turn_end()
-            if finishing or _TYPED_ROLL.fullmatch(content.strip()) or re.search(r"\brolled -?\d+", content, re.I):
+            answer = content.partition(" (")[0].strip()
+            if finishing or _TYPED_ROLL.fullmatch(answer) or re.fullmatch(
+                    r"\d+ (?:to hit|damage)[.!]?", answer, re.I) or re.search(r"\brolled -?\d+", content, re.I):
                 self._pending_roll_turn = None
         try:
             actions, results = await self._process_player_input(
@@ -1915,7 +1923,7 @@ class GameLoop:
                 await self._on_results_callback(results)
 
             if owner and not finishing and self._turn_identity() == key:
-                if _awaiting_player_roll(actions, results, character, user_id):
+                if _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
                 elif self._pending_roll_turn != key and not content.rstrip().endswith("?"):
                     self._schedule_turn_end(quiet)
@@ -2439,7 +2447,7 @@ class GameLoop:
             recap = "\n".join(public_lines[-12:])
             try:
                 prompt = (
-                    "Summarize these already-public GM narrations as a short player-facing campaign recap. "
+                    COMBAT_CONTINUITY + "Summarize these already-public GM narrations as a short player-facing campaign recap. "
                     "Use only facts explicitly present in the text. Do not invent, infer hidden motives, "
                     "or add private player actions. Preserve names and unresolved events. Return plain text only.\n"
                     "<<<PUBLIC_NARRATION>>>\n" + transcript + "\n<<<END_PUBLIC_NARRATION>>>"

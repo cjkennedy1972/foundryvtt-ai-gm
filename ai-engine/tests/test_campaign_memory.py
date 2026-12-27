@@ -25,8 +25,10 @@ class FakeLLM:
     def __init__(self, replies=None):
         self.replies = list(replies or [])
         self.contexts = []
+        self.prompts = []
 
     async def generate_text(self, user_message, system_prompt="", context=""):
+        self.prompts.append(system_prompt)
         self.contexts.append(context)
         reply = self.replies.pop(0) if self.replies else _reply("Nothing notable.")
         if isinstance(reply, Exception):
@@ -88,6 +90,8 @@ def test_index_is_always_shown_but_details_only_when_a_topic_is_named(tmp_path):
         await _turn(db, "s1", "We rest.", "Night passes.")
         await memory.maybe_compact(CAMPAIGN, "s1")
         await memory.close_session(CAMPAIGN, "s1")
+        assert len(llm.prompts) == 3
+        assert all("Preserve combatant identities" in prompt for prompt in llm.prompts)
         await db.close_session("s1")
         await db.create_session("s2", CAMPAIGN)
 
