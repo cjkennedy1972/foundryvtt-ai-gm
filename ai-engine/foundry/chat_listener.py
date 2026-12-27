@@ -294,7 +294,7 @@ def _unresolved_attack(actions: list) -> bool:
     """A narration-only answer may leave the damage step unresolved."""
     return all(
         action.get("type") in ("narrate", "speak")
-        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit)\b", action.get("text") or "", re.I)
+        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|goes wide|falls short)\b", action.get("text") or "", re.I)
         for action in actions
     )
 
@@ -586,6 +586,7 @@ class GameLoop:
         self._pacing_due: bool = False
         # Combat: the quiet-window task that ends the current PC's turn after their last message.
         self._turn_end_task: Optional[asyncio.Task] = None
+        self._pending_attack_turn = None
         self._pending_roll_turn = None
         # Monotonic time of the last proactive beat (idle OR pacing-interval),
         # so the two triggers can't fire back-to-back and double-nudge.
@@ -1977,10 +1978,13 @@ class GameLoop:
         # owe damage, even when the model responds with just flavour text.
         attack_answer = (
             owner and not finishing and user_id and was_waiting and self._pending_roll_turn is None
-            and re.search(r"\(requested check: [^\n]*\b(?:attack|to hit)\b", content, re.I)
+            and (self._pending_attack_turn == key or
+                 re.search(r"\(requested check: [^\n]*\b(?:attack|to hit)\b", content, re.I))
             and not re.search(r"\bdamage\b", content, re.I)
             and re.search(r"\d", answer)
         )
+        if owner and self._pending_roll_turn is None:
+            self._pending_attack_turn = None
         if attack_answer:
             extra_context += (
                 "\nThe player supplied an attack total. Compare it with the target AC. "
@@ -2001,8 +2005,10 @@ class GameLoop:
 
             if owner and not finishing and self._turn_identity() == key:
                 # The player's own word holds the turn too: the GM model can forget to ask for the roll.
-                if (_awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ())
-                        or (_intends_to_roll(content) and not _rolled_for_player(results, character))):
+                declared = _intends_to_roll(content) and not _rolled_for_player(results, character)
+                if declared and re.search(r"\b(?:attack|to hit)\b", content, re.I) and not re.search(r"\bdamage\b", content, re.I):
+                    self._pending_attack_turn = key
+                if declared or _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
                 elif attack_answer and _unresolved_attack(actions):
                     from actions.executors import execute_prompt_player

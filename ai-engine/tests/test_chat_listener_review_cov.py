@@ -1186,3 +1186,17 @@ async def test_declared_roll_respects_ownership_done_and_gm_rolls(monkeypatch):
     ("Biti rolled 21 for Hand Crossbow attack.", False)])
 def test_player_roll_intent(text, expected):
     assert cl._intends_to_roll(text) is expected
+
+
+@pytest.mark.asyncio
+async def test_unprompted_attack_answer_still_requests_damage(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll.state_tracker.state.player_actors = {"Biti": "sara"}
+    await ll._process_combat_input(BITI_SHOT, "Sara", "S", "C")
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": "Your bolt strikes."}], [])
+    await ll._process_combat_input("Biti rolled 19 for 1d20 + 4.", "Biti", "S", "C")
+    assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["sara"]
+    ll._schedule_turn_end.assert_not_called()
+    assert ll._pending_attack_turn is None
