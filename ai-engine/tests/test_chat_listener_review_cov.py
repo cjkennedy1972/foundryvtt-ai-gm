@@ -1251,3 +1251,21 @@ async def test_model_damage_whisper_is_not_a_pending_d20(done, question, monkeyp
     loop.turn_key = (4, 1)
     attack = ll._describe_rolls({"user": "chris", "rolls": [{"formula": "1d20 + 4", "total": 18}]}, "Grazen")
     assert "damage" not in attack
+
+
+@pytest.mark.parametrize("kind", ["saving_throw", "death_save"])
+def test_completed_engine_saves_release_initiative(kind):
+    assert cl._rolled_for_player([{"type": kind, "success": True}], "Grazen")
+    assert not cl._rolled_for_player([{"type": kind, "success": True, "deferred_to_player": True}], "Grazen")
+
+
+@pytest.mark.asyncio
+async def test_narrated_damage_formula_holds_for_damage():
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": "Hit! Roll 1d6 damage."}], [])
+    await ll._process_combat_input("21 (requested check: roll your attack)", "Grazen", "S", "C")
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    assert not cl._requests_damage("Roll your attack. On a hit, roll damage.")

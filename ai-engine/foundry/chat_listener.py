@@ -279,7 +279,7 @@ def _intends_to_roll(text: str) -> bool:
 
 def _rolled_for_player(results: list, character: str) -> bool:
     """Whether the engine already rolled for this character, as it does with players_roll_own off."""
-    return any(isinstance(r, dict) and r.get("type") in ("attack_with_item", "roll", "skill_check")
+    return any(isinstance(r, dict) and r.get("type") in ("attack_with_item", "roll", "skill_check", "saving_throw", "death_save")
                and r.get("success") and not r.get("deferred_to_player")
                and (r.get("player_name") or r.get("speaker")) in (None, "", character) for r in results)
 
@@ -289,6 +289,14 @@ def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
     address = re.split(r"[.!?;,\n]", prefix.rstrip(" ,:—"))[-1].strip().casefold()
     names = {part for name in players if name and name != character for part in name.casefold().split()}
     return bool(address) and all(part in names for part in address.replace(" and ", " ").split())
+
+
+def _requests_damage(text: str) -> bool:
+    """Distinguish damage alone from a request to roll both attack and damage."""
+    return bool(
+        re.search(r"\b(?:roll\b[^.!?;]*\bdamage|damage roll)\b", text, re.I)
+        and not re.search(r"\b(?:roll (?:your |an? )?attack(?! damage)|roll to hit|make (?:your |an? )?attack roll)\b", text, re.I)
+    )
 
 
 def _unresolved_attack(actions: list) -> bool:
@@ -1026,8 +1034,7 @@ class GameLoop:
                 active = getattr(self._combat_loop, "awaiting_pc", None)
                 if (isinstance(active, dict)
                         and self.state_tracker.state.player_actors.get(active.get("name")) == uid
-                        and re.search(r"\b(?:roll\b[^.!?;]*\bdamage|damage roll)\b", question, re.I)
-                        and not re.search(r"\b(?:roll (?:your |an? )?attack(?! damage)|roll to hit|make (?:your |an? )?attack roll)\b", question, re.I)):
+                        and _requests_damage(question)):
                     self._pending_checks.pop(uid, None)
                     self._pending_damage_turn = (self._turn_identity(), uid)
                 else:
@@ -2037,7 +2044,7 @@ class GameLoop:
                 if declared or _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
                     if attack_answer and any(
-                        re.search(r"\broll (?:your |the )?damage\b", a.get("text") or "", re.I)
+                        _requests_damage(a.get("text") or "")
                         for a in actions if a.get("type") in ("narrate", "speak")
                     ):
                         self._pending_damage_turn = (key, user_id)

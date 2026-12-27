@@ -765,7 +765,9 @@ async def test_end_combat_records_fight_resets_state_and_notifies():
     assert loop.is_running is False and not loop._round_log
     outcome = loop.llm.remember_combat.await_args.args[0]
     assert outcome.startswith("Combat ended after 3 round(s).") and "R2: Gob — roll" in outcome
-    loop.db.save_conversation.assert_awaited_once_with("s1", "", "event", outcome)
+    report = loop.db.save_conversation.await_args.args[-1]
+    assert report.endswith("R2: Gob — roll") and outcome.startswith(report + "\n")
+    loop.db.save_conversation.assert_awaited_once_with("s1", "", "event", report)
     loop.state_tracker.update_combat.assert_awaited_once_with(in_combat=False)
     loop.state_tracker.set_mode.assert_awaited_once_with("exploration")
     loop.foundry.end_encounter.assert_awaited_once()
