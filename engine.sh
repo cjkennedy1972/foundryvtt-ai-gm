@@ -13,7 +13,8 @@
 #
 # Environment:
 #   ADMIN_PORT   port the engine listens on (default 18080, as in ai-engine/config.py)
-#   PYTHON       interpreter to run the engine with (default ai-engine/venv/bin/python)
+#   PYTHON       interpreter to run the engine with (default ai-engine/venv/bin/python,
+#                or ai-engine/.venv/bin/python when there is no venv/)
 #
 # The engine's own log is ai-engine/ai-gm.log. Start-up output goes to ai-engine/engine.out.
 # ============================================
@@ -22,7 +23,10 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE_DIR="$SCRIPT_DIR/ai-engine"
 PORT="${ADMIN_PORT:-18080}"
-PYTHON="${PYTHON:-$ENGINE_DIR/venv/bin/python}"
+if [[ -z "${PYTHON:-}" ]]; then
+    PYTHON="$ENGINE_DIR/venv/bin/python"
+    [[ -x "$PYTHON" ]] || PYTHON="$ENGINE_DIR/.venv/bin/python"   # what run.sh creates
+fi
 OUT="$ENGINE_DIR/engine.out"
 STOP_WAIT=30
 START_WAIT=60
@@ -88,6 +92,13 @@ PY
     return 0
 }
 
+# Exits unless $PYTHON can run the engine.
+check_python() {
+    [[ -x "$PYTHON" ]] || die "no interpreter at $PYTHON. Set PYTHON, or run ./run.sh first." 3
+    "$PYTHON" -c "import playwright" 2>/dev/null \
+        || die "$PYTHON has no playwright. Use the venv that does, or set PYTHON." 3
+}
+
 cmd_start() {
     local pid
     pid="$(engine_pid)" || exit $?
@@ -96,9 +107,7 @@ cmd_start() {
         say "admin UI: http://localhost:$PORT/admin"
         return 0
     fi
-    [[ -x "$PYTHON" ]] || die "no interpreter at $PYTHON. Set PYTHON, or run ./run.sh first." 3
-    "$PYTHON" -c "import playwright" 2>/dev/null \
-        || die "$PYTHON has no playwright. Use the venv that does, or set PYTHON." 3
+    check_python
 
     # Start-up output is appended to engine.out. Show the log lines from this start as they appear.
     local shown=0
@@ -166,6 +175,7 @@ cmd_stop() {
 }
 
 cmd_restart() {
+    check_python   # before stopping: a running engine must not be lost to a bad interpreter
     cmd_stop || return $?
     # Wait for the port to be free before starting, so the new engine doesn't see the old one.
     local waited=0
