@@ -319,6 +319,71 @@ def test_concurrent_registry_saves_do_not_drop_entries(tmp_path, monkeypatch):
     )
 
 
+# ── save_session_recap ───────────────────────────────────────────────────────
+
+def _today():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def test_save_session_recap_first_session_uses_legacy_dated_name(tmp_path):
+    path = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s1", "Full recap."))
+    assert path == tmp_path / "Journal" / f"Session Recap - {_today()}.md"
+    assert "Full recap." in path.read_text(encoding="utf-8")
+    assert "session_id: `s1`" in path.read_text(encoding="utf-8")
+
+
+def test_save_session_recap_keeps_both_sessions_when_empty_follows_full(tmp_path):
+    first = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s1", "The dragon fled."))
+    second = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s2", ""))
+    assert second != first
+    files = sorted((tmp_path / "Journal").glob("Session Recap*.md"))
+    assert len(files) == 2
+    assert "The dragon fled." in first.read_text(encoding="utf-8")
+    assert "session_id: `s2`" in second.read_text(encoding="utf-8")
+
+
+def test_save_session_recap_preserves_legacy_dated_note(tmp_path):
+    journal = tmp_path / "Journal"
+    journal.mkdir(parents=True)
+    legacy = journal / f"Session Recap - {_today()}.md"
+    legacy_text = f"# Session Recap — {_today()}\n\nsession_id: `legacy-1`\n\nLegacy body.\n"
+    legacy.write_text(legacy_text, encoding="utf-8")
+    new = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s-new", "New body."))
+    assert new != legacy
+    assert legacy.read_text(encoding="utf-8") == legacy_text
+    assert "New body." in new.read_text(encoding="utf-8")
+
+
+def test_save_session_recap_reexport_same_session_is_idempotent(tmp_path):
+    first = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s1", "Draft."))
+    again = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s1", "Final."))
+    assert again == first
+    assert len(list((tmp_path / "Journal").glob("Session Recap*.md"))) == 1
+    content = first.read_text(encoding="utf-8")
+    assert "Final." in content and "Draft." not in content
+
+
+def test_save_session_recap_reexport_second_session_is_idempotent(tmp_path):
+    first = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s1", "Full."))
+    second = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s2", ""))
+    again = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s2", "No session highlights recorded."))
+    assert again == second
+    assert len(list((tmp_path / "Journal").glob("Session Recap*.md"))) == 2
+    assert "Full." in first.read_text(encoding="utf-8")
+
+
+def test_save_session_recap_reexport_updates_legacy_note_for_same_session(tmp_path):
+    journal = tmp_path / "Journal"
+    journal.mkdir(parents=True)
+    legacy = journal / f"Session Recap - {_today()}.md"
+    legacy.write_text(f"# Session Recap — {_today()}\n\nsession_id: `s1`\n\nOld.\n", encoding="utf-8")
+    path = asyncio.run(obsidian_sync.save_session_recap(tmp_path, "s1", "Updated."))
+    assert path == legacy
+    assert len(list(journal.glob("Session Recap*.md"))) == 1
+    assert "Updated." in legacy.read_text(encoding="utf-8")
+
+
 # ── sync_campaign_to_vault: default vault path ───────────────────────────────
 
 def test_sync_campaign_to_vault_uses_configured_vault_path_when_none_given(tmp_path, monkeypatch):
@@ -559,3 +624,16 @@ def test_corrupt_registry_is_preserved_not_discarded(tmp_path):
 
     assert (campaigns_dir / (obsidian_sync.REGISTRY_FILE_NAME + ".corrupt")).read_text(encoding="utf-8").startswith('{"campaigns"')
     assert not list(campaigns_dir.glob("*.tmp"))
+
+
+def test_concurrent_session_recaps_preserve_both_stories(tmp_path):
+    async def export():
+        return await asyncio.gather(
+            obsidian_sync.save_session_recap(tmp_path, "first", "Reached the tower"),
+            obsidian_sync.save_session_recap(tmp_path, "second", "Found the key"),
+        )
+
+    first, second = asyncio.run(export())
+    assert first != second
+    assert "Reached the tower" in first.read_text()
+    assert "Found the key" in second.read_text()
