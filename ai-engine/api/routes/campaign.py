@@ -22,6 +22,7 @@ from api.deps import (
     get_app_state,
     require_foundry,
 )
+from campaign.prologue import campaign_has_prior_play
 from campaign.vault import CampaignStore
 from config import settings
 from state.models import GameMode
@@ -449,6 +450,7 @@ async def build_campaign_endpoint(request: CampaignBuildRequest, state: AppState
             full_prompt += f"\n\nLevel range: {request.level_range}"
 
         orch = CampaignOrchestrator()
+        existed_before = CampaignStore(request.name).exists
 
         result = await orch.build_campaign(
             prompt=full_prompt,
@@ -480,6 +482,9 @@ async def build_campaign_endpoint(request: CampaignBuildRequest, state: AppState
                 request.character_user_id,
             )
             result["player_character"] = player_character
+
+        if result.get("status") in {"ok", "success", "complete"} and not existed_before:
+            await _clear_campaign_db_state(state, request.name)
 
         if paired_world and result.get("status") in {"ok", "success", "complete"}:
             from campaign.obsidian_sync import link_world_to_campaign
@@ -560,6 +565,7 @@ async def import_campaign_endpoint(request: CampaignImportRequest, state: AppSta
 
         # Run the import
         orch = CampaignOrchestrator()
+        existed_before = CampaignStore(request.campaign_name).exists
         result = await orch.import_campaign(
             source_path=str(src),
             campaign_name=request.campaign_name,
@@ -573,6 +579,9 @@ async def import_campaign_endpoint(request: CampaignImportRequest, state: AppSta
             level_range=request.level_range or "1-5",
             journal_pack=request.journal_pack,
         )
+
+        if result.get("status") in {"ok", "success", "complete"} and not existed_before:
+            await _clear_campaign_db_state(state, request.campaign_name)
 
         # Link world to campaign on success
         if paired_world and result.get("status") in {"ok", "success", "complete"}:
@@ -1083,21 +1092,62 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
                 listener.preparing_session = False
 
 
-async def _has_prior_play(db, campaign_name: str) -> bool:
-    """True when a campaign has recorded play or saved memory from an earlier session."""
-    if not db or not campaign_name:
+_has_prior_play = campaign_has_prior_play
+
+
+def _has_running_combat_loop(listener) -> bool:
+    loop = getattr(listener, "_combat_loop", None) if listener else None
+    return bool(loop and getattr(loop, "is_running", False) is True)
+
+
+def _is_stale_combat_state(tracker, listener) -> bool:
+    if not tracker or _has_running_combat_loop(listener):
         return False
-    for method_name in ("get_campaign_sessions_in_order", "get_memory_nodes"):
-        method = getattr(db, method_name, None)
-        if not callable(method):
-            continue
+    cur = getattr(tracker, "state", None)
+    if cur is None:
+        return False
+    mode = getattr(cur, "mode", None)
+    in_combat = getattr(getattr(cur, "combat", None), "in_combat", False) is True
+    return mode in (GameMode.COMBAT, GameMode.COMBAT.value) or in_combat
+
+
+async def _clear_stale_combat_state(tracker) -> None:
+    if callable(getattr(tracker, "set_combat_mode", None)):
+        await tracker.set_combat_mode(in_combat=False)
+    else:
+        await tracker.set_mode(GameMode.EXPLORATION)
+
+
+async def _clear_campaign_db_state(state: AppState, campaign_name: str) -> None:
+    """Remove recorded play/state for a deleted or freshly recreated campaign."""
+    if state.db:
         try:
-            rows = await method(campaign_name)
-        except Exception:
-            continue
-        if isinstance(rows, (list, tuple)) and len(rows) > 0:
-            return True
-    return False
+            active = await state.db.get_active_session_info()
+            if isinstance(active, dict) and active.get("campaign") == campaign_name:
+                if state.chat_listener and getattr(state.chat_listener, "_running", False) is True:
+                    await state.chat_listener.pause()
+                if active.get("session_id"):
+                    await state.db.close_session(active["session_id"])
+        except Exception as exc:
+            logger.debug(f"[Campaign] Could not close active session for '{campaign_name}': {exc}")
+        delete_history = getattr(state.db, "delete_campaign_history", None)
+        if callable(delete_history):
+            try:
+                await delete_history(campaign_name)
+            except Exception as exc:
+                logger.warning(f"[Campaign] Could not delete DB history for '{campaign_name}': {exc}")
+    tracker = getattr(state, "state_tracker", None)
+    tracker_state = getattr(tracker, "state", None)
+    if (
+        tracker
+        and isinstance(getattr(tracker_state, "campaign", None), str)
+        and tracker_state.campaign == campaign_name
+        and callable(getattr(tracker, "reset", None))
+    ):
+        try:
+            await tracker.reset(campaign="")
+        except Exception as exc:
+            logger.debug(f"[Campaign] Could not reset state tracker for '{campaign_name}': {exc}")
 
 
 async def _start_campaign(request, state):
@@ -1156,7 +1206,7 @@ async def _start_campaign(request, state):
         continuing_active = bool(
             request.continue_from_last and active and active["campaign"] == request.campaign_name
         )
-        prior_play = False if continuing_active else await _has_prior_play(state.db, request.campaign_name)
+        prior_play = await _has_prior_play(state.db, request.campaign_name)
         resuming = bool(continuing_active or (request.continue_from_last and prior_play))
 
         if continuing_active:
@@ -1173,9 +1223,11 @@ async def _start_campaign(request, state):
             else:
                 logger.info(f"Created new session: {session_id}")
 
-        # Update state tracker
+        # Update state tracker — never leave COMBAT restored without a live combat loop.
         await state.state_tracker.set_campaign(request.campaign_name)
-        if created and not resuming:
+        if _is_stale_combat_state(state.state_tracker, state.chat_listener):
+            await _clear_stale_combat_state(state.state_tracker)
+        elif created and not resuming:
             await state.state_tracker.set_mode(GameMode.EXPLORATION)
         await state.state_tracker.save()
 
@@ -1204,16 +1256,6 @@ async def _start_campaign(request, state):
         # Invalidate cached system prompt so the LLM picks up the new campaign context
         if state.llm_manager and hasattr(state.llm_manager, 'invalidate_system_prompt'):
             state.llm_manager.invalidate_system_prompt()
-
-        # Once a campaign already has play on record, ensure its first-session
-        # prologue cannot replay (for example if session 1's prologue was
-        # interrupted before its final page and left flags.ai-gm.shown unset).
-        if (prior_play or continuing_active) and state.foundry_client and state.foundry_client.is_connected:
-            try:
-                from campaign.prologue import mark_prologue_shown
-                await mark_prologue_shown(state.foundry_client)
-            except Exception as _pe:
-                logger.debug(f"[Session] Could not mark prologue shown: {_pe}")
 
         # Reset idle timer and fire a session_start opening so the AI sets up
         # the scene and places tokens rather than waiting for the first player message.
@@ -1304,19 +1346,6 @@ async def _end_session(request, state):
             summary_text = await state.chat_listener.end_session(session_id, campaign_name)
         else:
             await state.db.close_session(session_id)
-
-        # If this session had recorded play or produced a recap, seal any
-        # still-unshown prologue so later sessions cannot replay session 1's intro.
-        if (
-            state.foundry_client
-            and state.foundry_client.is_connected
-            and (summary_text or await _has_prior_play(state.db, campaign_name))
-        ):
-            try:
-                from campaign.prologue import mark_prologue_shown
-                await mark_prologue_shown(state.foundry_client)
-            except Exception as _pe:
-                logger.debug(f"[Session] Could not mark prologue shown on end: {_pe}")
 
         # Broadcast end event
         await broadcast_state_update({
@@ -1411,10 +1440,12 @@ class CampaignDeleteRequest(BaseModel):
 
 @router.post("/api/campaign/delete", response_model=dict)
 async def delete_campaign_endpoint(request: CampaignDeleteRequest, state: AppState = Depends(get_app_state)):
-    """Delete a campaign from the vault."""
+    """Delete a campaign from the vault and clear its recorded DB history."""
     try:
         from campaign.obsidian_sync import delete_campaign
         deleted = await delete_campaign(request.name)
+        if deleted:
+            await _clear_campaign_db_state(state, request.name)
         return {"status": "deleted" if deleted else "not_found"}
     except Exception as e:
         return JSONResponse(
