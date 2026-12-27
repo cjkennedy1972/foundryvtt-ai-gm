@@ -8,6 +8,7 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_NAME="AI GM"
 APP_BUNDLE="$PROJECT_ROOT/$APP_NAME.app"
 VENV_PYTHON="$PROJECT_ROOT/ai-engine/venv/bin/python"
+[ -x "$VENV_PYTHON" ] || VENV_PYTHON="$PROJECT_ROOT/ai-engine/.venv/bin/python"   # what run.sh creates
 
 # ── prereqs ──────────────────────────────────────────────────────────────────
 
@@ -59,6 +60,7 @@ MACOS_DIR="\$(cd "\$(dirname "\$0")" && pwd)"
 PROJECT_ROOT="\$(cd "\$MACOS_DIR/../../.." && pwd)"
 
 VENV_PYTHON="\$PROJECT_ROOT/ai-engine/venv/bin/python"
+[ -x "\$VENV_PYTHON" ] || VENV_PYTHON="\$PROJECT_ROOT/ai-engine/.venv/bin/python"
 LAUNCHER_PY="\$PROJECT_ROOT/launcher/app.py"
 
 if [ ! -f "\$VENV_PYTHON" ]; then

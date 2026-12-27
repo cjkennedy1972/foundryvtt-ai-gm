@@ -203,6 +203,13 @@ def test_active_module_ids_are_cached_for_a_minute_then_refreshed(monkeypatch):
     assert run(storyteller.active_module_ids(f)) == set() and f.calls == 2
 
 
+def test_a_new_client_never_gets_a_dead_clients_modules():
+    for i in range(50):  # a freed client's id is soon reused
+        f = ModsFoundry({"modules": [str(i)]})
+        assert run(storyteller.active_module_ids(f)) == {str(i)}
+        del f
+
+
 def test_an_unreadable_module_list_is_empty_and_not_cached():
     f = ModsFoundry(RuntimeError("boom"))
     assert run(storyteller.active_module_ids(f)) == set()

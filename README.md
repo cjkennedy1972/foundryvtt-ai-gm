@@ -94,21 +94,50 @@ and is never replicated to player clients.
 
 `ai-engine/config.py` has the full list of ~95 settings (LLM tuning, image-gen provider, chat/context limits, GM pacing, etc.) if you need to go beyond the defaults.
 
-### Start
+### Start, stop, and restart the AI GM engine
+
+Run these commands from the repository root. If you cloned the project under `~/Projects`, open a terminal and run
+
+```bash
+cd ~/Projects/foundryvtt-ai-gm
+```
+
+Choose the command you need. Stopping or restarting the engine leaves FoundryVTT running.
+
+| Task | Command |
+|------|---------|
+| Start in the background | `./engine.sh start` |
+| Stop | `./engine.sh stop` |
+| Restart | `./engine.sh restart` |
+| Check engine and Foundry connection status | `./engine.sh status` |
+| Follow the live log | `tail -f ai-engine/ai-gm.log` |
+
+Press Ctrl+C to stop following the log. For startup errors, check `ai-engine/engine.out`.
+
+You can also use the existing startup script.
+
 ```bash
 ./start.sh
 ```
 
 | Service | URL |
 |---------|-----|
-| Admin Panel | http://localhost:18080 |
+| Admin Panel | http://localhost:18080/admin |
 | Admin API | http://localhost:18080/api |
 | Liveness / readiness | http://localhost:18080/health / http://localhost:18080/ready |
 
 ### Connect to FoundryVTT
 
-The engine connects to Foundry when you build or start a campaign, not at boot, so the
-admin panel is usable while Foundry is down.
+The engine connects automatically when you build or start a campaign. You can use the admin panel while Foundry is offline.
+
+To reconnect after starting or restarting the engine without starting a game session, open the intended world in FoundryVTT and run
+
+```bash
+curl -fsS -X POST http://localhost:18080/api/foundry/connect
+./engine.sh status
+```
+
+Verify that the response names the expected world and that status shows `connected=True`. If you configured a different admin port, replace `18080` in the URLs and set `ADMIN_PORT` in your terminal.
 
 You create the Foundry world yourself — the AI-GM attaches to a world, it does not create one:
 

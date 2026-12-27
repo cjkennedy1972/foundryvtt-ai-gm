@@ -6,17 +6,20 @@ from __future__ import annotations
 import logging
 import time
 from typing import Any, Dict
+from weakref import WeakKeyDictionary
 
 from campaign.modules.storyteller_x import book_sheet_flags
 
 logger = logging.getLogger(__name__)
 _TTL = 60.0
-_cache: Dict[int, tuple] = {}          # id(foundry) -> (checked_at, set of active module ids)
+# foundry -> (checked_at, set of active module ids). Keyed weakly by the client, not by id(): Python reuses ids,
+# so a new client could be served a dead one's modules.
+_cache: WeakKeyDictionary = WeakKeyDictionary()
 
 
 async def active_module_ids(foundry: Any) -> set:
     """The ids of the world's active modules (cached 60 s per client); empty when it cannot be read."""
-    hit = _cache.get(id(foundry))
+    hit = _cache.get(foundry)
     if hit and time.monotonic() - hit[0] < _TTL:
         return hit[1]
     try:
@@ -26,7 +29,7 @@ async def active_module_ids(foundry: Any) -> set:
     except Exception as e:
         logger.debug(f"[Storyteller] could not read active modules: {e}")
         return set()
-    _cache[id(foundry)] = (time.monotonic(), ids)
+    _cache[foundry] = (time.monotonic(), ids)
     return ids
 
 
