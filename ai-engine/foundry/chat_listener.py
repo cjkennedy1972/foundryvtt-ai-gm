@@ -492,7 +492,7 @@ class GameLoop:
         # boolean, which could not express "a turn is already running".
         self._turn_lock: asyncio.Lock = asyncio.Lock()
         self._combat_turn: Optional[dict] = None      # who the current combat message may act for
-        self._reaction_turn = None
+        self._reaction_round = None
         self._npc_reactions = set()
         self._dodged_turn: Optional[tuple] = None     # the turn a Dodge was last applied on, and by whom
         # Multi-player input batching: messages accumulate here while a
@@ -1331,7 +1331,7 @@ class GameLoop:
                 await deliver(actions)
             mechanical = [a for a in actions if a.get("type") not in ("narrate", "speak")]
             mechanical = self._without_combat_scene_changes(mechanical)
-            proposed, mechanical = mechanical, self._only_this_players_combat(mechanical, declared=True)
+            proposed, mechanical = mechanical, await self._only_this_players_combat(mechanical, declared=True)
             # Its draft and its result are both dropped, so the table still needs an answer below.
             blocked = any(a.get("type") in _OUTCOMES and not any(a is kept for kept in mechanical) for a in proposed)
             if resolving:
@@ -3011,7 +3011,7 @@ class GameLoop:
                     logger.warning(f"[Actions] No actor list to match retry targets: {e}")
             retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed, aliases)]
             retry_actions = self._without_combat_scene_changes(retry_actions)
-            allowed = self._only_this_players_combat(retry_actions, landed=landed)
+            allowed = await self._only_this_players_combat(retry_actions, landed=landed)
             if len(allowed) < len(retry_actions):
                 # Its words may describe the attack that was just refused.
                 allowed = [a for a in allowed if a.get("type") not in ("narrate", "speak")]
@@ -3077,7 +3077,25 @@ class GameLoop:
             "acting": [awaiting] if owner and awaiting else owned, "owned": owned,
         }
 
-    def _only_this_players_combat(self, actions: list, *, declared: bool = False, landed: list = ()) -> list:
+    async def _bonus_spell(self, actor_uuid: str, name: str) -> bool:
+        """Use the sheet's casting time, never a model-supplied action cost."""
+        script = f"""
+        const actor = await fromUuid({json.dumps(actor_uuid)});
+        const spell = actor?.items.find(i => i.type === "spell" && i.name.toLowerCase() === {json.dumps(name)});
+        return spell?.system.activation?.type ??
+            spell?.system.activities?.contents?.[0]?.activation?.type ?? null;
+        """
+        try:
+            result = (await self.foundry.execute_js(script)).get("result")
+        except Exception:
+            logger.warning("Could not read spell activation for %s", name, exc_info=True)
+            result = None
+        if result:
+            return result == "bonus"
+        return name in {"healing word", "mass healing word", "misty step", "spiritual weapon",
+                        "shield of faith", "divine favor", "hunter's mark", "hex", "sanctuary"}
+
+    async def _only_this_players_combat(self, actions: list, *, declared: bool = False, landed: list = ()) -> list:
         """Keep a player's combat message to their own character, on the first dispatch and on retries alike.
 
         Drops attacks by an NPC, another player's character or anyone who cannot be identified, together with the
@@ -3110,25 +3128,36 @@ class GameLoop:
                      and self._turn_identity() == turn["key"])
         dodge_only = turn["owner"] and _declares_dodge(turn["content"])
         dodging = declared and dodge_only and can_dodge
-        if self._reaction_turn != turn["key"]:
-            self._reaction_turn = turn["key"]
+        encounter, turn_key = turn["key"] or (None, None)
+        reaction_round = (encounter, turn_key[0] if turn_key else None)
+        if turn["key"] and self._reaction_round != reaction_round:
+            self._reaction_round = reaction_round
             self._npc_reactions.clear()
 
-        def npc_reaction(identifier, *, targeted):
+        def npc_reaction(identifier, spell=None):
             matches = _combatants_named(identifier, everyone)
             if len(matches) != 1 or not acting or not turn["owner"]:
                 return False
             npc = matches[0]
             tid = npc.get("id")
             if (not tid or tid in self._npc_reactions or npc not in loop._npc_tokens
-                    or not CombatLoop._is_hostile_token(npc) or npc.get("hp") == 0):
+                    or not CombatLoop._is_hostile_token(npc) or CombatLoop._get_hp_from_token(npc) <= 0):
                 return False
-            if targeted:
-                if dodge_only or dodged or not any(
-                    kind == "attack_with_item" and among(params.get("attacker_uuid"), acting)
-                    and among(params.get("target_token_id"), [npc])
-                    for kind, params in [*((a.get("type"), a) for a in actions), *landed]
-                ):
+            if spell:
+                # Only actions already admitted or landed can trigger a reaction.
+                triggers = [*landed, *((a["type"], a) for a in kept)]
+                def triggers_spell(kind, params):
+                    if spell == "counterspell":
+                        return kind == "cast_spell" and among(params.get("actor_uuid"), acting)
+                    if spell == "shield":
+                        return (kind == "attack_with_item" and among(params.get("attacker_uuid"), acting)
+                                and among(params.get("target_token_id"), [npc]))
+                    if spell == "hellish rebuke":
+                        return kind == "update_hp" and among(params.get("actor_uuid"), [npc]) and _is_damage(params)
+                    # HP changes carry no element. Other triggers also lack evidence here.
+                    return False
+
+                if not any(triggers_spell(kind, params) for kind, params in triggers):
                     return False
             self._npc_reactions.add(tid)
             return True
@@ -3145,17 +3174,19 @@ class GameLoop:
                 if kind == "opportunity_attack":
                     allowed = among(attacker, [*acting, *owned])
                     if not allowed and among(action.get("target_uuid"), acting) and retreated():
-                        allowed = npc_reaction(attacker, targeted=False)
-                elif kind == "cast_spell" and str(action.get("spell_name") or "").strip().lower() in _REACTION_SPELLS:
-                    allowed = among(attacker, acting) or npc_reaction(attacker, targeted=True)
+                        allowed = npc_reaction(attacker)
+                elif kind == "cast_spell":
+                    spell = str(action.get("spell_name") or "").strip().lower()
+                    if spell in _REACTION_SPELLS:
+                        allowed = among(attacker, acting) or npc_reaction(attacker, spell)
+                    else:
+                        allowed = among(attacker, acting) and (not (dodge_only or dodged) or
+                                  await self._bonus_spell(acting[0]["actorUuid"], spell))
                 else:
                     allowed = among(attacker, acting) and not (dodge_only or dodged)
             elif kind == "roll":
-                flavor = str(action.get("flavor") or "")
-                save = re.search(r"\b(?:save|saving throw)\b", flavor, re.I)
-                offensive = re.search(r"\b(?:attack|damage|to hit)\b", flavor, re.I)
-                allowed = bool(save and not offensive) or (
-                    among(action.get("speaker"), acting) and not (dodge_only or dodged))
+                # NPC saves resolve through use_save_item, never via a free-form roll label.
+                allowed = among(action.get("speaker"), acting) and not (dodge_only or dodged)
             if allowed:
                 kept.append(action)
             else:

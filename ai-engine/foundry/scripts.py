@@ -111,6 +111,7 @@ const hpBefore = targetActor.system.attributes.hp.value;
 // dnd5e gives a dodging creature its Dexterity saves but leaves the attacker's disadvantage to the table.
 const dodging = !!targetActor.statuses?.has('dodging') && !targetActor.statuses.has('incapacitated')
     && !targetActor.statuses.has('blinded') && !actor.statuses?.has('invisible')
+    && !actor.token?.hidden && !actor.statuses?.has('hiding')
     && !targetActor.hasConditionEffect?.('noMovement');
 // Modifiers that depend on the target need it targeted while the rolls are made.
 targetPlaceable.setTarget(true, {{releaseOthers: true}});

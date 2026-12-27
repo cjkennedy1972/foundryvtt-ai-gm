@@ -20,9 +20,9 @@ from tts import playback
 
 GRAZEN = {"id": "tg", "name": "Grazen", "actorUuid": "Actor.grazen"}
 BITI = {"id": "tb", "name": "Biti", "actorUuid": "Actor.biti"}
-BANDIT = {"id": "t1", "name": "Bandit", "actorUuid": "Scene.s.Token.t1.Actor.ddbBandit5194915"}
+BANDIT = {"hp": 11, "id": "t1", "name": "Bandit", "actorUuid": "Scene.s.Token.t1.Actor.ddbBandit5194915"}
 BANDIT_2 = {"id": "t2", "name": "Bandit", "actorUuid": "Scene.s.Token.t2.Actor.ddbBandit5194915"}
-MAGE = {"id": "tm", "name": "Mage", "actorUuid": "Actor.ddbMage4831023II"}
+MAGE = {"hp": 81, "id": "tm", "name": "Mage", "actorUuid": "Actor.ddbMage4831023II"}
 DODGE = {"type": "apply_condition", "actor_uuid": "Actor.grazen", "condition": "dodging", "duration": "1 round"}
 DODGE_TEXT = "I Dodge and hold my ground. End turn."
 
@@ -309,7 +309,7 @@ def test_spell_reactions_require_owner_or_targeted_enemy(table):
     assert table.say("I move", shield) == []
 
 
-@pytest.mark.parametrize("speaker,flavor", [("Bandit", None), ("GM", "attack"), ("Bandit #1", "savage attack"),
+@pytest.mark.parametrize("speaker,flavor", [("Bandit", "Dexterity save"), ("Bandit", None), ("GM", "attack"), ("Bandit #1", "savage attack"),
                                             ("Rovina the Mage", "Fire Bolt")])
 def test_unowned_rolls_do_not_bypass_turn_control(table, speaker, flavor):
     assert table.say("I wait", {"type": "roll", "speaker": speaker, "formula": "1d20", "flavor": flavor}) == []
@@ -320,5 +320,50 @@ def test_initiative_limits_hostile_reactions_across_messages(table):
     chance = opportunity("t1")
     assert table.say("I move", move, chance) == [move, chance]
     assert table.say("I move again", move, chance) == [move]
+    table.fight.turn_key = (1, 1)
+    table.fight.awaiting_pc = BITI
+    step = {**move, "token_id": "tb"}
+    assert table.say("I move", step, opportunity("t1", "Actor.biti"), user="u-b", name="Biti") == [step]
+    table.fight.awaiting_pc = GRAZEN
     table.fight.turn_key = (2, 0)
     assert table.say("I move", move, chance) == [move, chance]
+
+
+@pytest.mark.parametrize("name,cost,accepted", [
+    ("Healing Word", None, True), ("Misty Step", "bonus", True), ("Custom Step", "bonus", True),
+    ("Fireball", "action", False), ("Healing Word", "action", False), ("Fireball", None, False),
+])
+def test_dodge_leaves_bonus_spell_available(table, name, cost, accepted):
+    table.foundry.execute_js = AsyncMock(return_value={"result": cost})
+    spell = {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": name, "spell_level": 1}
+    assert table.say("I Dodge") == [DODGE]
+    assert table.say("I cast " + name, spell) == ([spell] if accepted else [])
+
+
+def test_spell_cost_lookup_failure_preserves_known_bonus_spell(table):
+    table.foundry.execute_js = AsyncMock(side_effect=ConnectionError())
+    assert asyncio.run(table._bonus_spell("Actor.grazen", "misty step"))
+
+
+def test_counterspell_needs_a_spell_not_a_weapon_hit(table):
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Counterspell", "spell_level": 3}
+    strike = attack("Actor.grazen", "tm")
+    assert table.say("I attack", strike, response) == [strike]
+    spell = {**response, "actor_uuid": "Actor.grazen", "spell_name": "Fireball"}
+    assert table.say("I cast Fireball", spell, response, response) == [spell, response]
+
+
+@pytest.mark.parametrize("name,damage,allowed", [
+    ("Hellish Rebuke", 4, True), ("Absorb Elements", 4, False),
+    ("Hellish Rebuke", -4, False), ("Feather Fall", 4, False)])
+def test_damage_reactions_require_matching_trigger(table, name, damage, allowed):
+    hit = {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": damage}
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": name, "spell_level": 1}
+    assert table.say("I deal damage", hit, response) == ([hit, response] if allowed else [hit])
+
+
+@pytest.mark.parametrize("hp", [{"hp": -1}, {"currentHP": 0}, {"data": {"attributes": {"hp": {"value": 0}}}}])
+def test_downed_npc_cannot_react(table, hp):
+    table.fight._npc_tokens[0] = {**BANDIT, "hp": None, **hp}
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    assert table.say("I move", move, opportunity("t1")) == [move]
