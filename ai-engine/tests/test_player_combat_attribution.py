@@ -544,19 +544,20 @@ def test_rebuke_save_requires_matching_reaction_and_acting_target(table, caster,
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("cost,allowed", [("bonus", True), ("action", False)])
-def test_attack_activity_overrides_item_activation(table, cost, allowed):
+@pytest.mark.parametrize("activity", ["attack", "save"])
+def test_activity_overrides_item_activation(table, cost, allowed, activity):
     async def execute(script):
         js = """
         const fromUuid = async () => ({items: [{type: 'feat', name: 'Quick Strike',
             system: {activation: {type: 'action'}, activities: {contents: [
-                {type: 'utility', activation: {type: 'bonus'}}, {type: 'attack', activation: {type: COST}}
+                {type: 'utility', activation: {type: 'bonus'}}, {type: ACTIVITY, activation: {type: COST}}
             ]}}}]});
         (async () => {SCRIPT})().then(value => console.log(JSON.stringify(value)));
-        """.replace("COST", json.dumps(cost)).replace("SCRIPT", script)
+        """.replace("ACTIVITY", json.dumps(activity)).replace("COST", json.dumps(cost)).replace("SCRIPT", script)
         return {"result": json.loads(subprocess.check_output(["node", "-e", js], text=True, timeout=10))}
 
     table.foundry.execute_js = execute
-    assert asyncio.run(table._bonus_activity("grazen", "quick strike", attack=True)) is allowed
+    assert asyncio.run(table._bonus_activity("grazen", "quick", activity=activity)) is allowed
 
 
 @pytest.mark.parametrize("reverse", [True, False])
@@ -605,3 +606,14 @@ def test_rebuke_save_requires_successful_cast_and_only_retries_failed_save(table
     expected = {"rejected": [], "cast_spell": [], "use_save_item": [save, retry], "move_token": [save]}
     assert [a for a in sent if a["type"] == "use_save_item"] == expected[failure]
     assert ("tm" in table.fight.spent_npc_reactions) == (failure in ("use_save_item", "move_token"))
+
+
+@pytest.mark.parametrize("cost,allowed", [("bonus", True), ("action", False), (None, False)])
+def test_dodge_allows_owned_bonus_save_activity_only(table, cost, allowed):
+    table.foundry.execute_js = AsyncMock(return_value={"result": cost})
+    save = {"type": "use_save_item", "caster_uuid": GRAZEN["actorUuid"], "item_name": "Flaming Sphere",
+            "target_token_ids": ["tm"]}
+    assert table.say("I Dodge") == [DODGE]
+    assert table.say("I ram the mage", save) == ([save] if allowed else [])
+    assert table.say("I ram again", {**save, "caster_uuid": BITI["actorUuid"]}) == []
+    assert table.say("I wait", {**save, "caster_uuid": MAGE["actorUuid"]}) == []

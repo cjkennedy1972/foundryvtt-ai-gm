@@ -3083,7 +3083,7 @@ class GameLoop:
             "acting": [awaiting] if owner and awaiting else owned, "owned": owned,
         }
 
-    async def _bonus_activity(self, actor_uuid: str, name: str, *, attack: bool = False) -> bool:
+    async def _bonus_activity(self, actor_uuid: str, name: str, *, activity: Optional[str] = None) -> bool:
         """Use the sheet's casting time, never a model-supplied action cost."""
         if not actor_uuid:
             return False
@@ -3091,12 +3091,12 @@ class GameLoop:
             actor_uuid = f"Actor.{actor_uuid}"
         script = f"""
         const actor = await fromUuid({json.dumps(actor_uuid)});
-        const attack = {json.dumps(attack)};
+        const activity = {json.dumps(activity)};
         const name = {json.dumps(name)};
-        const item = actor?.items.find(i => (attack || i.type === "spell") && i.name.toLowerCase() === name)
-            ?? (attack && name ? actor?.items.find(i => i.name.toLowerCase().includes(name)) : null);
+        const item = actor?.items.find(i => (activity || i.type === "spell") && i.name.toLowerCase() === name)
+            ?? (activity && name ? actor?.items.find(i => i.name.toLowerCase().includes(name)) : null);
         const activities = item?.system.activities?.contents;
-        if (attack) return activities?.find(a => a.type === "attack")?.activation?.type ||
+        if (activity) return activities?.find(a => a.type === activity)?.activation?.type ||
             item?.system.activation?.type || null;
         return item?.system.activation?.type || activities?.[0]?.activation?.type || null;
         """
@@ -3107,8 +3107,8 @@ class GameLoop:
             result = None
         if result:
             return result == "bonus"
-        if attack:
-            return name == "spiritual weapon"
+        if activity:
+            return activity == "attack" and name == "spiritual weapon"
         return name in {"healing word", "mass healing word", "misty step", "spiritual weapon",
                         "shield of faith", "divine favor", "hunter's mark", "hex", "sanctuary"}
 
@@ -3204,13 +3204,14 @@ class GameLoop:
                     else:
                         allowed = among(attacker, acting) and (not action_spent or
                                   await self._bonus_activity(acting[0].get("actorUuid"), spell))
-                elif kind == "attack_with_item":
-                    item = str(action.get("item_name") or "").strip().lower()
-                    allowed = among(attacker, acting) and (not action_spent or
-                              await self._bonus_activity(acting[0].get("actorUuid"), item, attack=True))
                 elif _is_rebuke(action, "use_save_item"):
                     pending_saves.append(index)
                     continue
+                elif kind in ("attack_with_item", "use_save_item"):
+                    item = str(action.get("item_name") or "").strip().lower()
+                    activity = "attack" if kind == "attack_with_item" else "save"
+                    allowed = among(attacker, acting) and (not action_spent or
+                              await self._bonus_activity(acting[0].get("actorUuid"), item, activity=activity))
                 else:
                     allowed = among(attacker, acting) and not action_spent
             elif kind == "roll":
