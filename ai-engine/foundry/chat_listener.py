@@ -247,7 +247,7 @@ def _awaiting_player_roll(actions: list, results: list) -> bool:
         if not isinstance(action, dict) or action.get("type") not in ("narrate", "speak"):
             continue
         text = str(action.get("text") or "")
-        if (re.search(r"\broll\b.{0,80}\b(?:attack|check|save|saving throw|sheet|dice|d\d+|result|hit)\b", text, re.I)
+        if (re.search(r"\broll\b[^.!?\n]{0,80}\b(?:attack|damage|check|save|saving throw|sheet|dice|\d*d\d+|result|hit)\b", text, re.I)
                 or re.search(r"\bmake\b.{0,80}\b(?:check|save|saving throw|attack)\b", text, re.I)):
             return True
     return False

@@ -958,10 +958,14 @@ def test_roll_request_keeps_combat_turn_open_until_player_rolls(monkeypatch):
 
     ll._schedule_turn_end.assert_not_called()
 
+    prompt["text"] = "That bolt finds its mark. Roll your damage."
+    asyncio.run(ll._process_combat_input("Biti rolled 21 for 1d20 + 4.", "Biti", "S", "C"))
+    ll._schedule_turn_end.assert_not_called()
+
     ll._process_player_input.return_value = (
         [{"type": "narrate", "text": "Your bolt strikes the bandit."}], [{"type": "attack", "success": True}]
     )
-    asyncio.run(ll._process_combat_input("Biti rolled 21 for 1d20 + 4.", "Biti", "S", "C"))
+    asyncio.run(ll._process_combat_input("Biti rolled 6 for 1d6 + 2.", "Biti", "S", "C"))
     ll._schedule_turn_end.assert_called_once_with(8.0)
 
 
