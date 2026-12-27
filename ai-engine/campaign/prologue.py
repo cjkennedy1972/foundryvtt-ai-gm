@@ -164,6 +164,16 @@ return true;
     return bool(result.get("result")) if isinstance(result, dict) else False
 
 
+async def mark_prologue_shown(foundry, journal_uuid: Optional[str] = None) -> bool:
+    """Mark an unshown campaign prologue as already played."""
+    if not foundry:
+        return False
+    entry = await load_prologue_entry(foundry, journal_uuid, include_shown=False)
+    if not entry or not entry.get("uuid") or entry.get("shown"):
+        return False
+    return await _set_prologue_shown(foundry, entry["uuid"], True)
+
+
 async def reset_prologue_shown(foundry, journal_uuid: Optional[str] = None) -> bool:
     """Reset the replay flag so a restarted campaign can play again."""
     entry = await load_prologue_entry(foundry, journal_uuid, include_shown=True)

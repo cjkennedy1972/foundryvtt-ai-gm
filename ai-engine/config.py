@@ -187,9 +187,10 @@ class Settings(BaseSettings):
     # None selects the solo-safe default from party size; explicit values opt
     # any party in or out of the setback model.
     solo_death_setback: bool | None = None
-    # World-clock advance applied on "/gm end session" — models "time passes
-    # until the table next sits down." Default: 8 in-game hours.
-    world_clock_session_end_advance_seconds: int = 8 * 60 * 60
+    # World-clock advance applied on "/gm end session" and /api/session/end —
+    # models "time passes until the table next sits down." Default: 8 in-game
+    # hours (28800s); 0 disables automatic between-session world-clock advance.
+    world_clock_session_end_advance_seconds: int = Field(default=8 * 60 * 60, ge=0)
     # Optional cheaper/smaller model for NPC self-initiated turns (llm/router.py
     # ModelRouter). Empty (default) routes NPC turns through the same model as
     # the narrator — set this once a second model is actually available.

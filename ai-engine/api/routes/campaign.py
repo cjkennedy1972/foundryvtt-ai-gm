@@ -1083,6 +1083,23 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
                 listener.preparing_session = False
 
 
+async def _has_prior_play(db, campaign_name: str) -> bool:
+    """True when a campaign has recorded play or saved memory from an earlier session."""
+    if not db or not campaign_name:
+        return False
+    for method_name in ("get_campaign_sessions_in_order", "get_memory_nodes"):
+        method = getattr(db, method_name, None)
+        if not callable(method):
+            continue
+        try:
+            rows = await method(campaign_name)
+        except Exception:
+            continue
+        if isinstance(rows, (list, tuple)) and len(rows) > 0:
+            return True
+    return False
+
+
 async def _start_campaign(request, state):
 
     """Start (or continue) a campaign session.
@@ -1136,9 +1153,14 @@ async def _start_campaign(request, state):
         await set_world_pause(state.foundry_client, False)
         # Get active session
         active = await state.db.get_active_session_info()
+        continuing_active = bool(
+            request.continue_from_last and active and active["campaign"] == request.campaign_name
+        )
+        prior_play = False if continuing_active else await _has_prior_play(state.db, request.campaign_name)
+        resuming = bool(continuing_active or (request.continue_from_last and prior_play))
 
-        if request.continue_from_last and active and active["campaign"] == request.campaign_name:
-            # Continue from last session
+        if continuing_active:
+            # Continue from last active session
             session_id = active["session_id"]
             logger.info(f"Continuing session: {session_id}")
         else:
@@ -1146,11 +1168,14 @@ async def _start_campaign(request, state):
             session_id = str(uuid.uuid4())[:8]
             await state.db.create_session(session_id, request.campaign_name)
             created = session_id
-            logger.info(f"Created new session: {session_id}")
+            if resuming:
+                logger.info(f"Resuming campaign '{request.campaign_name}' in new session: {session_id}")
+            else:
+                logger.info(f"Created new session: {session_id}")
 
         # Update state tracker
         await state.state_tracker.set_campaign(request.campaign_name)
-        if created:
+        if created and not resuming:
             await state.state_tracker.set_mode(GameMode.EXPLORATION)
         await state.state_tracker.save()
 
@@ -1180,8 +1205,20 @@ async def _start_campaign(request, state):
         if state.llm_manager and hasattr(state.llm_manager, 'invalidate_system_prompt'):
             state.llm_manager.invalidate_system_prompt()
 
+        # Once a campaign already has play on record, ensure its first-session
+        # prologue cannot replay (for example if session 1's prologue was
+        # interrupted before its final page and left flags.ai-gm.shown unset).
+        if (prior_play or continuing_active) and state.foundry_client and state.foundry_client.is_connected:
+            try:
+                from campaign.prologue import mark_prologue_shown
+                await mark_prologue_shown(state.foundry_client)
+            except Exception as _pe:
+                logger.debug(f"[Session] Could not mark prologue shown: {_pe}")
+
         # Reset idle timer and fire a session_start opening so the AI sets up
         # the scene and places tokens rather than waiting for the first player message.
+        # Genuine resumes (continuing an active session or resuming a campaign
+        # that already has prior play/recap) must not replay the opening.
         if state.chat_listener:
             if not state.chat_listener._running:
                 await state.chat_listener.start()
@@ -1193,7 +1230,7 @@ async def _start_campaign(request, state):
             await state.chat_listener.prepare_session(session_id, request.campaign_name)
             await state.chat_listener.sync_active_scene()
             state.chat_listener._reset_idle_timer()
-            if created:
+            if created and not resuming:
                 spawn(state.chat_listener._process_proactive_action(reason="session_start"))
 
         # Broadcast session start so dashboard updates
@@ -1267,6 +1304,19 @@ async def _end_session(request, state):
             summary_text = await state.chat_listener.end_session(session_id, campaign_name)
         else:
             await state.db.close_session(session_id)
+
+        # If this session had recorded play or produced a recap, seal any
+        # still-unshown prologue so later sessions cannot replay session 1's intro.
+        if (
+            state.foundry_client
+            and state.foundry_client.is_connected
+            and (summary_text or await _has_prior_play(state.db, campaign_name))
+        ):
+            try:
+                from campaign.prologue import mark_prologue_shown
+                await mark_prologue_shown(state.foundry_client)
+            except Exception as _pe:
+                logger.debug(f"[Session] Could not mark prologue shown on end: {_pe}")
 
         # Broadcast end event
         await broadcast_state_update({
