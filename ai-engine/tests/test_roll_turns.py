@@ -8,6 +8,7 @@ import pytest
 
 from config import settings
 from foundry.chat_listener import ChatListener
+from foundry.scripts import resolve_item_attack
 from foundry.playwright_transport import _INSTALL_CHANNEL
 
 
@@ -57,11 +58,16 @@ async def test_non_player_rolls_and_empty_cards_never_take_a_turn(listener, fiel
 @pytest.mark.asyncio
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 async def test_real_hooks_forward_new_rolls_once_and_keep_whispers(listener):
+    attack_js = resolve_item_attack("Actor.bandit", "Scimitar", "Aria")
+    post = next(line for line in attack_js.splitlines() if line.startswith("await ChatMessage.create("))
     driver = """
 const install = (__JS__), hooks = {}, events = [];
 globalThis.window = {__aigmEmit: m => events.push(JSON.parse(m))};
 globalThis.Hooks = {on: (key, cb) => hooks[key] = cb};
 install("chat-events"); install("roll-events");
+const actor = {name: "Bandit"}, flavor = "Bandit attacks with Scimitar: Hit!";
+const ChatMessage = {create: data => hooks.createChatMessage({id: "npc", author: {id:"p"}, ...data})};
+__POST__
 const m = {id: "card", author: {id: "p"}, speaker: {alias: "Aria"}, content: "<div>Use</div>",
            flags: {dnd5e: {item: {name: "Bow"}, messageType: "usage"}}, rolls: []};
 hooks.createChatMessage(m);
@@ -75,7 +81,9 @@ m.id = "normal"; m.whisper = ["gm"]; m.isRoll = true; m.rolls = [m.rolls[0]];
 hooks.createChatMessage(m);
 console.log(JSON.stringify(events));
 """
+    driver = driver.replace("__POST__", post.removeprefix("await "))
     events = json.loads(subprocess.check_output(["node", "-e", driver.replace("__JS__", _INSTALL_CHANNEL)], timeout=10))
+    assert "aigmCombatResult" in json.dumps(events)
     for event in events:
         if event["type"] == "chat-event":
             await listener._handle_chat_event(event)

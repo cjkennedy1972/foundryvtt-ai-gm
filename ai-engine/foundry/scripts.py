@@ -143,7 +143,7 @@ if (hit) {{
 }}
 targetPlaceable.setTarget(false, {{releaseOthers: false}});
 
-// This card also enters the session transcript. Record survival without disclosing HP.
+// Show survival to the table without disclosing HP. Combat history is recorded separately.
 const survival = targetActor.system.attributes.hp.value > 0 ? " The target survives the hit." : "";
 const flavor = hit
     ? `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: ${{isCrit ? 'CRITICAL HIT!' : 'Hit!'}} (${{attackTotal}} vs AC ${{targetAc}}) \\u2014 ${{damageTotal}} ${{damageTypes.join('/')}} damage to ${{targetActor.name}}.${{survival}}`
