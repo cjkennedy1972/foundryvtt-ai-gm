@@ -108,10 +108,18 @@ if (!targetPlaceable) return {{ok: false, error: 'target token not found on acti
 const targetActor = targetPlaceable.actor;
 const targetAc = targetActor.system.attributes.ac.value;
 const hpBefore = targetActor.system.attributes.hp.value;
+// dnd5e gives a dodging creature its Dexterity saves but leaves the attacker's disadvantage to the table.
+const attackerTokens = actor.token ? [actor.token] :
+    canvas.tokens.placeables.filter(t => t.actor === actor).map(t => t.document);
+const attackerHidden = attackerTokens.length > 0 && attackerTokens.every(t => t?.hidden);
+const dodging = !!targetActor.statuses?.has('dodging') && !targetActor.statuses.has('incapacitated')
+    && !targetActor.statuses.has('blinded') && !actor.statuses?.has('invisible')
+    && !attackerHidden && !actor.statuses?.has('hiding')
+    && !targetActor.hasConditionEffect?.('noMovement');
 // Modifiers that depend on the target need it targeted while the rolls are made.
 targetPlaceable.setTarget(true, {{releaseOthers: true}});
 
-const attackRolls = await activity.rollAttack({{event: null, advantage: {advantage_json}, disadvantage: {disadvantage_json}}}, {{configure: false, chooseModifier: false}}, {{create: false}});
+const attackRolls = await activity.rollAttack({{event: null, advantage: {advantage_json}, disadvantage: {disadvantage_json} || dodging}}, {{configure: false, chooseModifier: false}}, {{create: false}});
 const attackRoll = Array.isArray(attackRolls) ? attackRolls[0] : attackRolls;
 if (!attackRoll) return {{ok: false, error: 'attack roll failed'}};
 const attackTotal = attackRoll.total;

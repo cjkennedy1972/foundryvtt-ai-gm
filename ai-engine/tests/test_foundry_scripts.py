@@ -1,5 +1,6 @@
 """Checks for foundry/scripts.py — named execute_js snippet builders (Phase 5)."""
 
+import json
 import shutil
 import subprocess
 import sys
@@ -213,7 +214,6 @@ def test_contested_check_uses_the_systems_rolls():
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 def test_discovery_and_missing_item_hint_include_every_attack_activity():
     js = """
-    const assert = require("node:assert/strict");
     const item = (type, name, activity) => ({type, name, system: {activities: {contents: [{type: activity}]}}});
     const actor = {items: [item("feat", "Bite", "attack"), item("consumable", "Acid", "attack"),
                            item("spell", "Shield", "utility"), {type:"equipment", name:"Boots", system:{}}]};
@@ -221,10 +221,11 @@ def test_discovery_and_missing_item_hint_include_every_attack_activity():
     const discover = async () => {""" + scripts.get_attack_items("Actor.x") + """};
     const missing = async () => {""" + scripts.resolve_item_attack("Actor.x", "Absent", "t") + """};
     (async () => {
-      assert.deepEqual(await discover(), ["Bite", "Acid"]);
-      assert.deepEqual((await missing()).available, ["Bite", "Acid"]);
+      const initial = await discover(), hint = (await missing()).available;
       actor.items.push(item("weapon", "Spear", "attack"), item("spell", "Bolt", "attack"));
-      assert.deepEqual(await discover(), ["Spear", "Bolt", "Bite", "Acid"]);
+      console.log(JSON.stringify([initial, hint, await discover()]));
     })();
     """
-    subprocess.run(["node", "-e", js], check=True, timeout=10)
+    initial, hint, expanded = json.loads(subprocess.check_output(["node", "-e", js], timeout=10))
+    assert initial == hint == ["Bite", "Acid"]
+    assert expanded == ["Spear", "Bolt", "Bite", "Acid"]

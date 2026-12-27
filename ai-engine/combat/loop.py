@@ -183,6 +183,7 @@ class CombatLoop:
         self._degraded_mode = False
         self._current_turn_index = 0
         self._turn_order: List[str] = []
+        self.spent_npc_reactions: set[str] = set()
         self._npc_tokens: List[Dict[str, Any]] = []
         self._pc_tokens: List[Dict[str, Any]] = []
         # id -> display name. A set discarded the name, so the synthetic
@@ -288,6 +289,7 @@ class CombatLoop:
         self._degraded_mode = False
         self._arrivals = []
         self._outcome = "stalemate"
+        self.spent_npc_reactions.clear()
         self._defeated.clear()
         self._dead_pc_tokens.clear()
         self._downed_friendly_tokens.clear()
@@ -672,6 +674,9 @@ class CombatLoop:
                     logger.info(f"[Combat] Started round {self._round_number}")
                 await self._sync_foundry_combat_turn()
                 continue
+
+            # Reactions refresh on the creature’s turn, even across a round boundary.
+            self.spent_npc_reactions.discard(current_token_id)
 
             # ── Announce turn to chat ──────────────────────────────────────
             await self._announce_current_turn(actor_name, is_npc, self._current_turn_index + 1, self._round_number)
