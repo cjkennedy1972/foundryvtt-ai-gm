@@ -102,7 +102,7 @@ _DICE_TYPES = _ACTION_CONSUMING_TYPES - {"apply_condition", "update_hp"}
 # narration on attack turns if that ever matters more than hearing the creature's intent.
 _DEFEAT_CLAIM = re.compile(
     r"\b(?:drop(?:s|ped|ping)?\s+(?:him|her|them|it|the|dead)|fell(?:s|ed|ing)|kill(?:s|ed|ing)?|sla(?:y|ys|ying|in)|slew"
-    r"|fell|drops? to the ground|(?:drops?|finishes)\s+(?-i:[A-Z]\w+)"
+    r"|(?:is|are|['’]s|['’]re)\s+down|fell|drops? to the ground|(?:drops?|finishes)\s+(?-i:[A-Z]\w+)"
     r"|dead|dies|died|lifeless|corpse|unconscious|collaps(?:es|ed|ing)|crumpl(?:es|ed|ing)"
     r"|(?:falls?|fell|goes|went|go)\s+(?:down|limp|still)|falls|defeat(?:s|ed)"
     r"|finish(?:es|ed)?\s+(?:him|her|them|it|the)|(?:no|any)\s+(?:more|longer))\b",
@@ -148,6 +148,9 @@ def _dodge_fallback_action(actor_uuid: str) -> Dict[str, Any]:
     return {"type": "apply_condition", "actor_uuid": actor_uuid, "condition": "dodging", "duration": "1 round"}
 
 
+_NARRATIVE_FIELDS = {"narrate": "text", "speak": "text", "whisper": "message"}
+
+
 def _withhold_unconfirmed_narration(actions: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Drop narration that tells the result of an attack the model has not seen resolve.
 
@@ -158,8 +161,13 @@ def _withhold_unconfirmed_narration(actions: List[Dict[str, Any]]) -> List[Dict[
     first_roll = next((i for i, a in enumerate(actions) if a.get("type") in _DICE_TYPES), None)
     if first_roll is None:
         return actions
-    return [a for i, a in enumerate(actions) if a.get("type") not in ("narrate", "speak") or not a.get("text")
-            or (i < first_roll and not _DEFEAT_CLAIM.search(str(a["text"])))]
+    kept = []
+    for i, action in enumerate(actions):
+        field = _NARRATIVE_FIELDS.get(action.get("type"))
+        if field and action.get(field) and (i >= first_roll or _DEFEAT_CLAIM.search(str(action[field]))):
+            continue
+        kept.append(action)
+    return kept
 
 
 def _limit_multiattack_actions(actions: List[Dict[str, Any]], attack_limit: int) -> List[Dict[str, Any]]:
@@ -997,7 +1005,7 @@ You may issue up to 2-3 actions for this turn. Use:
                 token["_exit"] = result["exit"]
                 verb = "surrenders" if token["_exit"] == "surrender" else "flees"
                 self._names_seen.update(self._name_by_id())
-                label = self._label(token["id"]) or actor_name
+                label = f"@exit:{token['id']}" if token["id"] in self._names_seen else actor_name
                 self._round_log.append(f"R{self._round_number}: {label} {verb}.")
                 if not token.get("hidden"):
                     await self._choreographer().exit_cue(actor_name, token["_exit"])
@@ -1534,6 +1542,8 @@ You may issue up to 2-3 actions for this turn. Use:
                 hp = self._get_hp_from_token(t)
                 if hp <= 0:
                     if is_hostile and self._get_hp_from_token(token) > 0:
+                        if not t.get("hidden") and t.get("name"):
+                            self._names_seen[t["id"]] = t["name"]
                         self._defeated[t["id"]] = {**token, **t}
                     elif self._is_friendly_token(t):
                         downed_friendlies[t["id"]] = {**token, **t}
@@ -1786,7 +1796,7 @@ You may spend ONE legendary action right now (`attack_with_item`, `roll`, or `mo
             # mechanical action is the legendary action, the rest are dropped.
             kept, taken = [], False
             for action in actions:
-                if action.get("type") == "narrate":
+                if action.get("type") in _NARRATIVE_FIELDS:
                     kept.append(action)
                 elif not taken:
                     kept.append(action)
@@ -1797,7 +1807,7 @@ You may spend ONE legendary action right now (`attack_with_item`, `roll`, or `mo
                     f"[Combat] {actor_name} offered {dropped + 1} legendary actions; took the first"
                 )
 
-            spent = any(a.get("type") != "narrate" for a in kept)
+            spent = any(a.get("type") not in _NARRATIVE_FIELDS for a in kept)
             if kept:
                 await self._dispatch(stamp_model_origin(kept))
             if spent:
@@ -2071,13 +2081,14 @@ Return an action array with `narrate` action(s) describing the lair's response
 
     def _name_targets(self, log: str) -> str:
         """Name the log's targets, so a bare token id does not read as another combatant."""
+        log = re.sub(r"@exit:(\S+)", lambda m: self._label(m[1]) or m[1], log)
         return re.sub(r"→ (\S+)", lambda m: f"→ {self._label(m[1]) or m[1]}", log)
 
     def _build_round_log(self) -> str:
         """The fight so far, as the turn prompt sees it."""
         if not self._round_log:
             return ""
-        return "\n## THIS FIGHT SO FAR\n" + "\n".join(self._round_log)
+        return "\n## THIS FIGHT SO FAR\n" + self._name_targets("\n".join(self._round_log))
 
     def _recent_story(self) -> str:
         history = getattr(self.llm, "conversation_history", None)

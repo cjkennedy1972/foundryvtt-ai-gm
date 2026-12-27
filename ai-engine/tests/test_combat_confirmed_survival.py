@@ -150,3 +150,24 @@ def test_miss_cannot_imply_a_defeat(loop):
 def test_no_guessed_defeat_in_dialogue():
     speech = {"type": "speak", "npc_name": "Rovina", "text": "He's down!"}
     assert _withhold_unconfirmed_narration([say("The bandit fell."), ATTACK, speech]) == [ATTACK]
+
+
+@pytest.mark.asyncio
+async def test_later_namesake_disambiguates_earlier_exit(loop):
+    loop._log_round_actions("Rovina", [ATTACK], [HIT])
+    loop.llm.generate.return_value = {"actions": [], "exit": "flee"}
+    await loop._process_npc_turn(loop._npc_tokens[1])
+    loop._names_seen["tok10"] = "Bandit"
+    report = loop._build_round_log()
+    assert "→ Bandit (tok9)" in report
+    assert "Bandit (tok9) flees." in report
+
+
+@pytest.mark.asyncio
+async def test_legendary_speech_does_not_replace_attack(loop):
+    loop.foundry.execute_js.return_value = {"result": {"value": 1}}
+    intent = {"type": "speak", "text": "Stand back!"}
+    loop.llm.generate.return_value = {"actions": [
+        intent, {"type": "speak", "text": "He's down!"}, ATTACK, {"type": "whisper", "message": "He fell!"}]}
+    await loop._maybe_legendary_actions({"id": "tok9", "name": "Bandit"})
+    assert [a["type"] for a in loop.dispatcher.execute_batch.await_args.args[0]] == ["speak", "attack_with_item"]

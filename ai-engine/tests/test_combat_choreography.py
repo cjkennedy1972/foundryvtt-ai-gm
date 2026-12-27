@@ -254,3 +254,12 @@ async def test_loop_telegraphs_before_outcome_and_announces_exit(monkeypatch):
     llm.generate.return_value = {"exit": "surrender", "actions": []}
     await loop._process_npc_turn(npc)
     assert "surrenders" in foundry.chat_message.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_resolved_target_drives_name_impact_and_effect():
+    choreo, _ = _choreo({"sequencer": {}})
+    result = {"success": True, "hit": True, "damageTotal": 15, "target_token_id": "p1"}
+    cues = await choreo.outcomes("Goblin", [dict(ATTACK, target_token_id="Actor.alias")], [result], NAMES, {"p1": 100})
+    assert cues[0].target_id == "p1"
+    assert "Thalia" in cues[0].text and "heavy" in cues[0].text
