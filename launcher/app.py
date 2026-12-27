@@ -17,6 +17,8 @@ import rumps
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 ENGINE_DIR = PROJECT_ROOT / "ai-engine"
 VENV_PYTHON = ENGINE_DIR / "venv" / "bin" / "python"
+if not VENV_PYTHON.exists():
+    VENV_PYTHON = ENGINE_DIR / ".venv" / "bin" / "python"  # what run.sh creates
 MAIN_PY = ENGINE_DIR / "main.py"
 LOG_VIEWER = Path(__file__).parent / "log_viewer.py"
 ADMIN_PORT = 18080
