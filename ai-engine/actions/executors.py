@@ -13,6 +13,7 @@ from typing import Optional
 
 from foundry.client import FoundryClient
 from foundry.map_brief import fighters, on_map, read_map
+from foundry.turn_context import creatures_named
 from config import settings
 from immersion.arrivals import arrive
 from immersion.cinema import CinemaDirector, reading_time
@@ -387,19 +388,46 @@ async def _resolve_actor_uuid(identifier: str, foundry: FoundryClient) -> Option
     for a in actors:
         if a.get("uuid") and a["uuid"] == ident:
             return a["uuid"]
-    for a in actors:
-        if (a.get("name") or "").lower() == ident_l and ident_l:
-            return a.get("uuid")
+    named = [a for a in actors if (a.get("name") or "").lower() == ident_l and ident_l]
+    if len(named) > 1:
+        raise ValueError(f"Ambiguous target {ident!r}. Use an exact uuid.")
+    if named:
+        return named[0].get("uuid")
     for a in actors:
         if short and a.get("uuid", "").split(".")[-1] == short:
             return a.get("uuid")
     return None
 
 
+async def _resolve_hp_target(identifier: str, foundry: FoundryClient) -> Optional[str]:
+    """The live actor uuid of the one creature on the scene that `identifier` means, or None if it is not there.
+
+    An unlinked token keeps its own HP, so changing the world actor behind it does nothing on the map.
+    Raises ValueError rather than pick between several creatures, or fall back to a world actor for a missing token.
+    """
+    try:
+        creatures = await foundry.get_scene_creatures()
+    except Exception as e:
+        logger.warning(f"[HP] Could not read the scene's creatures: {e}")
+        raise ValueError(f"Could not read the creatures on the map, so HP for '{identifier}' was not changed.") from e
+    found = creatures_named(identifier, creatures)
+    if len(found) > 1:
+        options = "; ".join(
+            f"{c['token_id']} ({c.get('name')}, HP {c.get('hp')}/{c.get('max_hp')}{', hidden' if c.get('hidden') else ''})"
+            for c in found)
+        raise ValueError(f"Ambiguous target '{identifier}': HP was not changed. "
+                         f"Set actor_uuid to the token_id of the creature meant: {options}")
+    if not found and "token" in identifier.lower().split(".")[:-1]:
+        raise ValueError(f"No token on this map matches '{identifier}'; HP was not changed.")
+    return found[0]["uuid"] if found else None
+
+
 async def _apply_hp_once(foundry: FoundryClient, hp_path: str, damage: int, target_uuid: str) -> dict:
+    # Foundry reads the path from the actor document, where dnd5e keeps HP under system.attributes.
+    path = f"system.attributes.{hp_path}"
     if damage > 0:
-        return await foundry.decrease_attribute(hp_path, damage, target_uuid)
-    return await foundry.increase_attribute(hp_path, abs(damage), target_uuid)
+        return await foundry.decrease_attribute(path, damage, target_uuid)
+    return await foundry.increase_attribute(path, abs(damage), target_uuid)
 
 
 async def _read_hp(foundry: FoundryClient, actor_uuid: str) -> tuple[Optional[int], Optional[int]]:
@@ -410,8 +438,16 @@ async def _read_hp(foundry: FoundryClient, actor_uuid: str) -> tuple[Optional[in
     Only reflects `hp.value`/`hp.max`; other paths (e.g. temp HP) aren't
     exposed by get_actors, so callers must not verify writes to them here.
     """
+    from foundry import scripts
+
     try:
-        actors = await foundry.get_actors(world_only=True)
+        if ".Token." in (actor_uuid or ""):
+            # A token's own actor is not in the world list; its last segment names the world actor instead.
+            res = await foundry.execute_js(scripts.get_hp(actor_uuid))
+            sheet = res.get("result") if isinstance(res, dict) else None
+            actors = [{**sheet, "uuid": actor_uuid}] if isinstance(sheet, dict) else []
+        else:
+            actors = await foundry.get_actors(world_only=True)
     except Exception:
         return None, None
     short = (actor_uuid or "").split(".")[-1].lower()
@@ -436,11 +472,17 @@ async def execute_update_hp(
     has been sanitized to a simple dotted attribute name (no brackets,
     no arbitrary python expressions).
 
-    If the first write fails — usually because the LLM supplied a hallucinated
-    uuid or a display name — the actor is resolved against the live actor list
-    and the write is retried once with the canonical uuid.
+    The target is first matched to a creature on the scene, so damage reaches the
+    token's own actor. For anyone not on the scene, if the first write fails —
+    usually because the LLM supplied a hallucinated uuid or a display name — the
+    actor is resolved against the live actor list and the write is retried once
+    with the canonical uuid.
     """
-    target = actor_uuid
+    try:
+        on_scene = await _resolve_hp_target(actor_uuid, foundry)
+    except ValueError as e:
+        return {"type": "update_hp", "actor_uuid": actor_uuid, "damage": damage, "success": False, "error": str(e)}
+    target = on_scene or actor_uuid
     # Snapshot HP before the write so a lost reply can be disambiguated: if the
     # Foundry applied the change but the response never arrived, the post-write
     # read shows the expected new value and we report success instead of
@@ -450,11 +492,12 @@ async def execute_update_hp(
     try:
         result = await _apply_hp_once(foundry, hp_path, damage, target)
         failed = isinstance(result, dict) and result.get("success") is False
-    except Exception:
+    except Exception as e:
+        logger.warning(f"[HP] Write to {target} failed: {e}")
         result, failed = None, True
 
     if failed:
-        resolved = await _resolve_actor_uuid(actor_uuid, foundry)
+        resolved = on_scene or await _resolve_actor_uuid(actor_uuid, foundry)
         if not resolved:
             return {
                 "type": "update_hp", "actor_uuid": actor_uuid, "damage": damage,

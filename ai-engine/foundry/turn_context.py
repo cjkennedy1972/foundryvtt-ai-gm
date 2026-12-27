@@ -63,6 +63,25 @@ def _same_actor(actor: Dict, token: Dict) -> bool:
     return bool(actor.get("name")) and actor.get("name") == token.get("name")
 
 
+def creatures_named(identifier: str, creatures: List[Dict]) -> List[Dict]:
+    """The scene creatures (FoundryClient.get_scene_creatures) an identifier means, by the most specific match:
+    the token, the live actor uuid, the actor id, then the name. Tokens that share one actor count once."""
+    ident = str(identifier or "").strip().casefold()
+    parts = ident.split(".")
+
+    def having(value: str, *keys: str) -> List[Dict]:
+        return [c for c in creatures if value in {str(c.get(k) or "").casefold() for k in keys}]
+
+    if not ident:
+        return []
+    if "token" in parts[:-1]:
+        found = having(parts[parts.index("token") + 1], "token_id")
+    else:
+        found = (having(ident, "token_id") or having(ident, "uuid") or having(parts[-1], "actor_id")
+                 or having(ident, "name", "actor_name"))
+    return list({c["uuid"]: c for c in found}.values())
+
+
 def characters_in_play(actors: List[Dict], tokens: List[Dict], player_names: Iterable[str],
                        conversation: str) -> List[Tuple[Dict, Optional[Dict]]]:
     """(actor, its token on this map or None) for each actor in play, once per

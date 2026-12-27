@@ -57,7 +57,7 @@ from persistence.db import Database
 from config import settings
 from foundry import map_brief
 from foundry.stage import list_doors
-from foundry.turn_context import Block, _same_actor, characters_in_play, fit_blocks, maps_in_reach
+from foundry.turn_context import Block, _same_actor, characters_in_play, creatures_named, fit_blocks, maps_in_reach
 from utils.tasks import spawn
 from tts import playback
 from immersion.storyteller import book_flags
@@ -2899,6 +2899,11 @@ class GameLoop:
         except Exception as e:
             logger.debug(f"Failed to get scene tokens for context: {e}")
             tokens = []
+        try:
+            live = {c["token_id"]: c for c in await self.foundry.get_scene_creatures()} if tokens else {}
+        except Exception as e:
+            logger.warning(f"Failed to get live token HP for context: {e}")
+            live = {}
         state = getattr(self.state_tracker, "state", None)
         players = getattr(state, "player_actors", None) or {}
         lines, named, unseen = [], [], {}
@@ -2920,8 +2925,10 @@ class GameLoop:
                 # Out of character, a player's message carries their own name, not the character's.
                 line += f" (played by {played_by[actor['uuid']]})"
             if actor.get("uuid"):
-                # The real uuid, so update_hp targets a valid actor.
-                line += f" [uuid: {actor['uuid']}] (HP: {actor.get('hp', '?')}/{actor.get('max_hp', '?')})"
+                # The real uuid, so update_hp targets a valid actor. An unlinked token has its own, with its own HP.
+                # Hidden creatures keep the world actor's, which groups them on one line.
+                sheet = live.get(token["id"], actor) if token and not token.get("hidden") else actor
+                line += f" [uuid: {sheet['uuid']}] (HP: {sheet.get('hp', '?')}/{sheet.get('max_hp', '?')})"
             if token and token.get("hidden"):
                 # One line per creature however many wait, and an importer's
                 # second copy on the same spot counts once.
@@ -3214,6 +3221,13 @@ class GameLoop:
             if landed and retry_actions:
                 try:
                     aliases = _actor_aliases(await self.foundry.get_actors())
+                    # A creature on the map can also go by its token. Match those the way update_hp does, or the
+                    # same damage aimed at the token instead of the actor would land twice.
+                    creatures = await self.foundry.get_scene_creatures()
+                    for params in [*(p for _, p in landed), *retry_actions]:
+                        for key, ref in params.items():
+                            if key.endswith("_uuid") and len(found := creatures_named(ref, creatures)) == 1:
+                                aliases[str(ref).strip().casefold()] = found[0]["uuid"].casefold()
                 except Exception as e:
                     logger.warning(f"[Actions] No actor list to match retry targets: {e}")
             retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed, aliases)]

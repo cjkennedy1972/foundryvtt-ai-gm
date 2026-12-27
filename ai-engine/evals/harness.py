@@ -99,6 +99,10 @@ class MockFoundryClient:
         self._record("get_scene_tokens")
         return list(self._tokens)
 
+    async def get_scene_creatures(self) -> list:
+        self._record("get_scene_creatures")
+        return []
+
     async def list_scene_names(self) -> list:
         self._record("list_scene_names")
         return list(self._scenes)

@@ -34,7 +34,7 @@ _SPOKEN_METHODS = {"chat_message", "whisper"}
 # Calls the engine makes while preparing a turn rather than as GM output.
 # Excluded from the drift sequence so housekeeping doesn't drown the signal.
 _HOUSEKEEPING_METHODS = {
-    "subscribe_to_channel", "get_actors", "get_scene_tokens",
+    "subscribe_to_channel", "get_actors", "get_scene_tokens", "get_scene_creatures",
     "list_scene_names", "scan_world", "execute_js",
 }
 
