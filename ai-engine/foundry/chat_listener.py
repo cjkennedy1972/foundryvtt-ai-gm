@@ -37,6 +37,7 @@ from foundry.client import FoundryClient
 from foundry.narrative import FoundryNarrativeSink, NarrativeSink
 from campaign.prologue import (
     campaign_has_prior_play,
+    load_session_campaign,
     describe_prologue,
     load_prologue_entry,
     present_prologue,
@@ -4154,13 +4155,14 @@ class GameLoop:
             )
             return
 
+        if self._combat_loop and getattr(self._combat_loop, "is_running", False) is True:
+            await self._combat_loop.stop()
+        if self._campaign_loader:
+            await load_session_campaign(self._campaign_loader, campaign_name)
         if self.state_tracker:
             await self.state_tracker.set_campaign(campaign_name)
             cur = getattr(self.state_tracker, "state", None)
-            combat_running = bool(
-                self._combat_loop and getattr(self._combat_loop, "is_running", False) is True
-            )
-            if cur is not None and not combat_running:
+            if cur is not None:
                 mode = getattr(cur, "mode", None)
                 in_combat = getattr(getattr(cur, "combat", None), "in_combat", False) is True
                 if mode in (GameMode.COMBAT, GameMode.COMBAT.value) or in_combat:

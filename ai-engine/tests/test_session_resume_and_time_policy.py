@@ -321,6 +321,7 @@ def test_continue_active_without_any_play_does_not_seal_prologue_and_keeps_first
             r_cont = client.post("/api/campaign/start", json={"campaign_name": CAMPAIGN, "continue_from_last": True})
             assert r_cont.status_code == 200
             assert r_cont.json()["session_id"] == s1
+            assert spawn.call_count == 2
             assert foundry.prologue_shown is False
             assert not any("flags.ai-gm.shown" in js for js in foundry.js_calls)
 
@@ -489,8 +490,15 @@ def test_gm_end_session_then_gm_start_session_skips_opening_after_play_but_keeps
             listener._narrate_pending_downtime = AsyncMock()
             listener._process_proactive_action = AsyncMock()
 
+            loader = listener._campaign_loader = SimpleNamespace(
+                current_campaign_name=OTHER_CAMPAIGN, load=AsyncMock(), reload=AsyncMock())
+            loop = listener._combat_loop = SimpleNamespace(is_running=True, stop=AsyncMock())
             # 1. Brand-new unplayed campaign: /gm start session opens with session_start.
             await listener._cmd_start_session(CAMPAIGN)
+            loop.stop.assert_awaited_once()
+            loop.is_running = False
+            loader.load.assert_awaited_once_with(CAMPAIGN)
+            loader.current_campaign_name = CAMPAIGN
             s1 = await db.get_active_session()
             assert s1 is not None
             listener._process_proactive_action.assert_awaited_once_with(reason="session_start")
@@ -502,6 +510,7 @@ def test_gm_end_session_then_gm_start_session_skips_opening_after_play_but_keeps
 
             listener._process_proactive_action.reset_mock()
             await listener._cmd_start_session(CAMPAIGN)
+            loader.reload.assert_awaited_once()
             s2 = await db.get_active_session()
             assert s2 is not None and s2 != s1
             # Must NOT replay opening after recorded play.
@@ -707,3 +716,49 @@ def test_prior_play_edge_cases_and_error_resilience():
         assert await campaign_routes._has_prior_play(broken_db, CAMPAIGN) is True
 
     asyncio.run(run())
+
+
+def test_undeployed_prologue_never_scans_shared_world():
+    loader = SimpleNamespace(_campaign_data={"prologue": {"title": "Only Beta"}})
+    assert prologue.resolve_campaign_prologue_target(loader) == (False, None)
+    assert "Beats:" not in prologue.describe_prologue({"pages": [
+        {"type": "text", "name": "Prologue", "content": " "}]})
+    assert "Panel" in prologue.describe_prologue({"pages": [
+        {"type": "text", "content": " "}]})
+    client = SimpleNamespace(execute_js=AsyncMock(return_value={"result": None}))
+    assert asyncio.run(prologue.load_prologue_entry(client, "JournalEntry.missing")) is None
+
+
+@pytest.mark.asyncio
+async def test_switch_campaign_save_failure_keeps_previous_state():
+    tracker = GameStateTracker(AsyncMock())
+    tracker.db.load_state.return_value = None
+    tracker.state.campaign = CAMPAIGN
+    with patch.object(tracker, "_save_current", side_effect=OSError):
+        with pytest.raises(OSError):
+            await tracker.set_campaign(OTHER_CAMPAIGN)
+    assert tracker.state.campaign == CAMPAIGN
+
+
+@pytest.mark.asyncio
+async def test_delete_stops_only_matching_campaign():
+    loop = SimpleNamespace(is_running=True, stop=AsyncMock())
+    listener = SimpleNamespace(_running=True, pause=AsyncMock(), _combat_loop=loop)
+    db = AsyncMock()
+    db.get_active_session_info.return_value = {"campaign": CAMPAIGN}
+    state = SimpleNamespace(chat_listener=listener, db=db, state_tracker=None)
+    await campaign_routes._clear_campaign_db_state(state, OTHER_CAMPAIGN)
+    listener.pause.assert_not_awaited()
+    loop.stop.assert_not_awaited()
+    await campaign_routes._clear_campaign_db_state(state, CAMPAIGN)
+    listener.pause.assert_awaited_once()
+    loop.stop.assert_awaited_once()
+    db.delete_campaign_history.assert_awaited_with(CAMPAIGN)
+
+
+@pytest.mark.asyncio
+async def test_stale_combat_legacy_tracker():
+    assert not campaign_routes._is_stale_combat_state(SimpleNamespace(state=None), None)
+    tracker = SimpleNamespace(set_mode=AsyncMock())
+    await campaign_routes._clear_stale_combat_state(tracker)
+    tracker.set_mode.assert_awaited_once_with(GameMode.EXPLORATION)

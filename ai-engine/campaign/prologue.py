@@ -120,13 +120,17 @@ def resolve_campaign_prologue_target(campaign_loader=None) -> tuple[bool, Option
     if not isinstance(prologue_data, dict) or not prologue_data:
         return False, None
     journal_uuid = prologue_data.get("_deployed_uuid")
-    return True, (journal_uuid if isinstance(journal_uuid, str) and journal_uuid else None)
+    if isinstance(journal_uuid, str) and journal_uuid:
+        return True, journal_uuid
+    return False, None
 
 
-def resolve_campaign_prologue_uuid(campaign_loader=None) -> Optional[str]:
-    """Return the deployed prologue JournalEntry UUID for the loaded campaign, if known."""
-    _, journal_uuid = resolve_campaign_prologue_target(campaign_loader)
-    return journal_uuid
+async def load_session_campaign(loader, name: str):
+    """Refresh a same-name manifest after redeploy or delete and recreation."""
+    if getattr(loader, "current_campaign_name", None) == name:
+        await loader.reload()
+    else:
+        await loader.load(name)
 
 
 async def load_prologue_entry(

@@ -22,7 +22,7 @@ from api.deps import (
     get_app_state,
     require_foundry,
 )
-from campaign.prologue import campaign_has_prior_play
+from campaign.prologue import campaign_has_prior_play, load_session_campaign
 from campaign.vault import CampaignStore
 from config import settings
 from state.models import GameMode
@@ -450,7 +450,6 @@ async def build_campaign_endpoint(request: CampaignBuildRequest, state: AppState
             full_prompt += f"\n\nLevel range: {request.level_range}"
 
         orch = CampaignOrchestrator()
-        existed_before = CampaignStore(request.name).exists
 
         result = await orch.build_campaign(
             prompt=full_prompt,
@@ -482,9 +481,6 @@ async def build_campaign_endpoint(request: CampaignBuildRequest, state: AppState
                 request.character_user_id,
             )
             result["player_character"] = player_character
-
-        if result.get("status") in {"ok", "success", "complete"} and not existed_before:
-            await _clear_campaign_db_state(state, request.name)
 
         if paired_world and result.get("status") in {"ok", "success", "complete"}:
             from campaign.obsidian_sync import link_world_to_campaign
@@ -565,7 +561,6 @@ async def import_campaign_endpoint(request: CampaignImportRequest, state: AppSta
 
         # Run the import
         orch = CampaignOrchestrator()
-        existed_before = CampaignStore(request.campaign_name).exists
         result = await orch.import_campaign(
             source_path=str(src),
             campaign_name=request.campaign_name,
@@ -579,9 +574,6 @@ async def import_campaign_endpoint(request: CampaignImportRequest, state: AppSta
             level_range=request.level_range or "1-5",
             journal_pack=request.journal_pack,
         )
-
-        if result.get("status") in {"ok", "success", "complete"} and not existed_before:
-            await _clear_campaign_db_state(state, request.campaign_name)
 
         # Link world to campaign on success
         if paired_world and result.get("status") in {"ok", "success", "complete"}:
@@ -1119,35 +1111,18 @@ async def _clear_stale_combat_state(tracker) -> None:
 
 
 async def _clear_campaign_db_state(state: AppState, campaign_name: str) -> None:
-    """Remove recorded play/state for a deleted or freshly recreated campaign."""
+    """Remove recorded play/state for a deleted campaign."""
     if state.db:
-        try:
-            active = await state.db.get_active_session_info()
-            if isinstance(active, dict) and active.get("campaign") == campaign_name:
-                if state.chat_listener and getattr(state.chat_listener, "_running", False) is True:
-                    await state.chat_listener.pause()
-                if active.get("session_id"):
-                    await state.db.close_session(active["session_id"])
-        except Exception as exc:
-            logger.debug(f"[Campaign] Could not close active session for '{campaign_name}': {exc}")
-        delete_history = getattr(state.db, "delete_campaign_history", None)
-        if callable(delete_history):
-            try:
-                await delete_history(campaign_name)
-            except Exception as exc:
-                logger.warning(f"[Campaign] Could not delete DB history for '{campaign_name}': {exc}")
-    tracker = getattr(state, "state_tracker", None)
-    tracker_state = getattr(tracker, "state", None)
-    if (
-        tracker
-        and isinstance(getattr(tracker_state, "campaign", None), str)
-        and tracker_state.campaign == campaign_name
-        and callable(getattr(tracker, "reset", None))
-    ):
-        try:
-            await tracker.reset(campaign="")
-        except Exception as exc:
-            logger.debug(f"[Campaign] Could not reset state tracker for '{campaign_name}': {exc}")
+        active = await state.db.get_active_session_info()
+        if isinstance(active, dict) and active.get("campaign") == campaign_name:
+            if state.chat_listener and state.chat_listener._running:
+                await state.chat_listener.pause()
+            if _has_running_combat_loop(state.chat_listener):
+                await state.chat_listener._combat_loop.stop()
+        await state.db.delete_campaign_history(campaign_name)
+    tracker = state.state_tracker
+    if tracker and tracker.state.campaign == campaign_name:
+        await tracker.reset(campaign="")
 
 
 async def _start_campaign(request, state):
@@ -1207,7 +1182,9 @@ async def _start_campaign(request, state):
             request.continue_from_last and active and active["campaign"] == request.campaign_name
         )
         prior_play = await _has_prior_play(state.db, request.campaign_name)
-        resuming = bool(continuing_active or (request.continue_from_last and prior_play))
+        resuming = bool(request.continue_from_last and prior_play)
+        if not continuing_active and _has_running_combat_loop(state.chat_listener):
+            await state.chat_listener._combat_loop.stop()
 
         if continuing_active:
             # Continue from last active session
@@ -1233,7 +1210,7 @@ async def _start_campaign(request, state):
 
         # Load campaign vault files into the AI context
         if state.campaign_loader:
-            await state.campaign_loader.load(request.campaign_name)
+            await load_session_campaign(state.campaign_loader, request.campaign_name)
             # NPC names the AI voiced in the previous campaign must not keep
             # suppressing chat in this one — the set is an echo filter, and a
             # stale entry mutes any player who shares that name.
@@ -1259,8 +1236,7 @@ async def _start_campaign(request, state):
 
         # Reset idle timer and fire a session_start opening so the AI sets up
         # the scene and places tokens rather than waiting for the first player message.
-        # Genuine resumes (continuing an active session or resuming a campaign
-        # that already has prior play/recap) must not replay the opening.
+        # Pausing cancels the opening. Retry it if nobody has played yet.
         if state.chat_listener:
             if not state.chat_listener._running:
                 await state.chat_listener.start()
@@ -1272,7 +1248,7 @@ async def _start_campaign(request, state):
             await state.chat_listener.prepare_session(session_id, request.campaign_name)
             await state.chat_listener.sync_active_scene()
             state.chat_listener._reset_idle_timer()
-            if created and not resuming:
+            if not resuming:
                 spawn(state.chat_listener._process_proactive_action(reason="session_start"))
 
         # Broadcast session start so dashboard updates
