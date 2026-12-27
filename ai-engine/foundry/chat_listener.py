@@ -3078,7 +3078,7 @@ class GameLoop:
             "acting": [awaiting] if owner and awaiting else owned, "owned": owned,
         }
 
-    async def _bonus_spell(self, actor_uuid: str, name: str) -> bool:
+    async def _bonus_activity(self, actor_uuid: str, name: str, *, attack: bool = False) -> bool:
         """Use the sheet's casting time, never a model-supplied action cost."""
         if not actor_uuid:
             return False
@@ -3086,17 +3086,22 @@ class GameLoop:
             actor_uuid = f"Actor.{actor_uuid}"
         script = f"""
         const actor = await fromUuid({json.dumps(actor_uuid)});
-        const spell = actor?.items.find(i => i.type === "spell" && i.name.toLowerCase() === {json.dumps(name)});
-        return spell?.system.activation?.type ||
-            spell?.system.activities?.contents?.[0]?.activation?.type || null;
+        const attack = {json.dumps(attack)};
+        const item = actor?.items.find(i => (attack || i.type === "spell") && i.name.toLowerCase() === {json.dumps(name)});
+        const activities = item?.system.activities?.contents;
+        if (attack) return activities?.find(a => a.type === "attack")?.activation?.type ||
+            item?.system.activation?.type || null;
+        return item?.system.activation?.type || activities?.[0]?.activation?.type || null;
         """
         try:
             result = (await self.foundry.execute_js(script)).get("result")
         except Exception:
-            logger.warning("Could not read spell activation for %s", name, exc_info=True)
+            logger.warning("Could not read item activation for %s", name, exc_info=True)
             result = None
         if result:
             return result == "bonus"
+        if attack:
+            return name == "spiritual weapon"
         return name in {"healing word", "mass healing word", "misty step", "spiritual weapon",
                         "shield of faith", "divine favor", "hunter's mark", "hex", "sanctuary"}
 
@@ -3171,6 +3176,7 @@ class GameLoop:
         kept, blocked = [], False
         accepted = set()
         pending_reactions = []
+        pending_saves = []
         for index, action in enumerate(actions):
             kind = action.get("type")
             if _is_dodge(action):
@@ -3190,7 +3196,15 @@ class GameLoop:
                             continue
                     else:
                         allowed = among(attacker, acting) and (not action_spent or
-                                  await self._bonus_spell(acting[0].get("actorUuid"), spell))
+                                  await self._bonus_activity(acting[0].get("actorUuid"), spell))
+                elif kind == "attack_with_item":
+                    item = str(action.get("item_name") or "").strip().lower()
+                    allowed = among(attacker, acting) and (not action_spent or
+                              await self._bonus_activity(acting[0].get("actorUuid"), item, attack=True))
+                elif (kind == "use_save_item" and not among(attacker, acting)
+                      and str(action.get("item_name")).strip().lower() == "hellish rebuke"):
+                    pending_saves.append(index)
+                    continue
                 else:
                     allowed = among(attacker, acting) and not action_spent
             elif kind == "roll":
@@ -3239,6 +3253,22 @@ class GameLoop:
                 else:
                     blocked = True
             kept = [a for i, a in enumerate(actions) if i in accepted]
+        if pending_saves:
+            # A reaction cast spends the slot. Its matching activity requests the player's save.
+            casts = [params for kind, params in [*landed, *((a["type"], a) for a in kept)]
+                     if kind == "cast_spell" and str(params.get("spell_name")).strip().lower() == "hellish rebuke"]
+            for index in pending_saves:
+                save = actions[index]
+                caster = _combatants_named(save.get("caster_uuid"), everyone)
+                targets = save.get("target_token_ids")
+                if (len(caster) == 1 and caster[0] in loop._npc_tokens and isinstance(targets, list)
+                        and len(targets) == 1 and among(targets[0], acting)):
+                    cast = next((c for c in casts if among(c.get("actor_uuid"), caster)), None)
+                    if cast:
+                        casts.remove(cast)
+                        kept.append(save)
+                        continue
+                blocked = True
         if blocked:
             kept = [a for a in kept if not (
                 ((a.get("type") == "apply_condition" and CombatLoop._is_harmful_condition(a.get("condition")))

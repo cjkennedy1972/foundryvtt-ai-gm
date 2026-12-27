@@ -349,7 +349,7 @@ def test_dodge_leaves_bonus_spell_available(table, name, cost, accepted):
 
 def test_spell_cost_lookup_failure_preserves_known_bonus_spell(table):
     table.foundry.execute_js = AsyncMock(side_effect=ConnectionError())
-    assert asyncio.run(table._bonus_spell("Actor.grazen", "misty step"))
+    assert asyncio.run(table._bonus_activity("Actor.grazen", "misty step"))
 
 
 def test_counterspell_needs_a_spell_not_a_weapon_hit(table):
@@ -437,7 +437,7 @@ def test_invalid_damage_cannot_trigger_rebuke(table):
 
 
 def test_missing_actor_cannot_authorize_bonus_spell(table):
-    assert not asyncio.run(table._bonus_spell(None, "healing word"))
+    assert not asyncio.run(table._bonus_activity(None, "healing word"))
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
@@ -452,7 +452,7 @@ def test_activity_cost_with_blank_spell_activation(table, name, cost, allowed):
         return {"result": json.loads(subprocess.check_output(["node", "-e", js], text=True, timeout=10))}
 
     table.foundry.execute_js = execute
-    assert asyncio.run(table._bonus_spell("grazen", name)) is allowed
+    assert asyncio.run(table._bonus_activity("grazen", name)) is allowed
 
 
 @pytest.mark.parametrize("flavor,allowed", [
@@ -517,3 +517,42 @@ def test_rejected_attack_does_not_cancel_independent_enemy_damage(table):
     invalid = {**hit, "actor_uuid": MAGE["actorUuid"]}
     heal = {**invalid, "damage": -2}
     assert table.say("I strike", own, hit, other, invalid, heal) == [own, hit, heal]
+
+
+@pytest.mark.parametrize("cost,allowed", [("bonus", True), ("action", False), (None, True)])
+@pytest.mark.parametrize("cast_now", [True, False])
+def test_spiritual_weapon_attack_after_dodge(table, cost, allowed, cast_now):
+    table.foundry.execute_js = AsyncMock(return_value={"result": cost})
+    assert table.say("I Dodge") == [DODGE]
+    spell = {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": "Spiritual Weapon", "spell_level": 2}
+    strike = attack("Actor.grazen", "tm", "Spiritual Weapon")
+    batch = [spell, strike] if cast_now else [strike]
+    assert table.say("I use Spiritual Weapon", *batch) == (batch if allowed else [])
+
+
+@pytest.mark.parametrize("caster,targets,ok", [
+    ("tm", ["tg"], True), (MAGE["actorUuid"], ["tg"], True), ("t1", ["tg"], False),
+    ("tm", ["tb"], False), ("tm", ["tg", "tb"], False)])
+def test_rebuke_save_requires_matching_reaction_and_acting_target(table, caster, targets, ok):
+    hit = {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": 4}
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    save = {"type": "use_save_item", "caster_uuid": caster, "item_name": "Hellish Rebuke", "target_token_ids": targets}
+    assert table.say("I wait", save) == []
+    assert table.say("I strike", save, hit, response, save) == [hit, response] + ([save] if ok else [])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("cost,allowed", [("bonus", True), ("action", False)])
+def test_attack_activity_overrides_item_activation(table, cost, allowed):
+    async def execute(script):
+        js = """
+        const fromUuid = async () => ({items: [{type: 'feat', name: 'Quick Strike',
+            system: {activation: {type: 'action'}, activities: {contents: [
+                {type: 'utility', activation: {type: 'bonus'}}, {type: 'attack', activation: {type: COST}}
+            ]}}}]});
+        (async () => {SCRIPT})().then(value => console.log(JSON.stringify(value)));
+        """.replace("COST", json.dumps(cost)).replace("SCRIPT", script)
+        return {"result": json.loads(subprocess.check_output(["node", "-e", js], text=True, timeout=10))}
+
+    table.foundry.execute_js = execute
+    assert asyncio.run(table._bonus_activity("grazen", "quick strike", attack=True)) is allowed
