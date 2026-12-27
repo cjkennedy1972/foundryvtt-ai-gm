@@ -492,6 +492,8 @@ class GameLoop:
         # boolean, which could not express "a turn is already running".
         self._turn_lock: asyncio.Lock = asyncio.Lock()
         self._combat_turn: Optional[dict] = None      # who the current combat message may act for
+        self._reaction_turn = None
+        self._npc_reactions = set()
         self._dodged_turn: Optional[tuple] = None     # the turn a Dodge was last applied on, and by whom
         # Multi-player input batching: messages accumulate here while a
         # debounce window is open, and get flushed as one combined turn.
@@ -1384,7 +1386,7 @@ class GameLoop:
                     rows += [{"type": "player_declaration", "speaker": speaker, "text": _PRIVATE_NOTE.sub("", content),
                               "applied": [a.get("condition") or a["type"] for a, r in zip(approved_actions, dispatch_results)
                                           if r.get("success") and a.get("type") not in _OUTCOMES],
-                              "note": "Nobody else has acted. No NPC attacked."}]
+                              "note": "Describe only the resolved actions above." if visible else "No NPC attacked."}]
                 if rows:
                     try:
                         reply = await self.llm.generate(
@@ -1668,7 +1670,7 @@ class GameLoop:
             return
         actions = stamp_model_origin([r.action for r in rulings])
         if self._in_live_combat():       # the combat loop gives every NPC its own turn to attack
-            actions = [a for a in actions if a.get("type") not in _ATTACKER_FIELDS]
+            actions = [a for a in actions if a.get("type") == "speak"]
         if not actions:
             return  # Active goals can be reconsidered when combat no longer suppresses them.
         dispatch_results = await self.dispatcher.execute_batch(actions)
@@ -3108,7 +3110,30 @@ class GameLoop:
                      and self._turn_identity() == turn["key"])
         dodge_only = turn["owner"] and _declares_dodge(turn["content"])
         dodging = declared and dodge_only and can_dodge
-        kept, blocked, reacted = [], False, set()
+        if self._reaction_turn != turn["key"]:
+            self._reaction_turn = turn["key"]
+            self._npc_reactions.clear()
+
+        def npc_reaction(identifier, *, targeted):
+            matches = _combatants_named(identifier, everyone)
+            if len(matches) != 1 or not acting or not turn["owner"]:
+                return False
+            npc = matches[0]
+            tid = npc.get("id")
+            if (not tid or tid in self._npc_reactions or npc not in loop._npc_tokens
+                    or not CombatLoop._is_hostile_token(npc) or npc.get("hp") == 0):
+                return False
+            if targeted:
+                if dodge_only or dodged or not any(
+                    kind == "attack_with_item" and among(params.get("attacker_uuid"), acting)
+                    and among(params.get("target_token_id"), [npc])
+                    for kind, params in [*((a.get("type"), a) for a in actions), *landed]
+                ):
+                    return False
+            self._npc_reactions.add(tid)
+            return True
+
+        kept, blocked = [], False
         for action in actions:
             kind = action.get("type")
             if _is_dodge(action):
@@ -3120,17 +3145,17 @@ class GameLoop:
                 if kind == "opportunity_attack":
                     allowed = among(attacker, [*acting, *owned])
                     if not allowed and among(action.get("target_uuid"), acting) and retreated():
-                        who = frozenset(t.get("id") for t in _combatants_named(attacker, everyone))
-                        allowed = len(who) == 1 and who not in reacted and not among(attacker, party)
-                        reacted.add(who)
+                        allowed = npc_reaction(attacker, targeted=False)
                 elif kind == "cast_spell" and str(action.get("spell_name") or "").strip().lower() in _REACTION_SPELLS:
-                    allowed = True
+                    allowed = among(attacker, acting) or npc_reaction(attacker, targeted=True)
                 else:
                     allowed = among(attacker, acting) and not (dodge_only or dodged)
-            elif kind == "roll" and re.search(r"\b(?:attack|damage|to hit)\b", str(action.get("flavor") or ""), re.I):
-                who = _combatants_named(action.get("speaker"), everyone)
-                allowed = "sav" in action["flavor"].lower() or (
-                    not (dodge_only or dodged) and (not who or among(action.get("speaker"), acting)))
+            elif kind == "roll":
+                flavor = str(action.get("flavor") or "")
+                save = re.search(r"\b(?:save|saving throw)\b", flavor, re.I)
+                offensive = re.search(r"\b(?:attack|damage|to hit)\b", flavor, re.I)
+                allowed = bool(save and not offensive) or (
+                    among(action.get("speaker"), acting) and not (dodge_only or dodged))
             if allowed:
                 kept.append(action)
             else:

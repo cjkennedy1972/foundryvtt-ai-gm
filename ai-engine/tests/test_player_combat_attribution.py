@@ -246,6 +246,7 @@ def test_other_uses_of_the_word_are_left_to_the_model(text):
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
 @pytest.mark.parametrize("statuses,expected", [
+    (["dodging", "blinded"], False), (["dodging", "invisible-attacker"], False),
     ([], False), (["dodging"], True), (["dodging", "incapacitated"], False), (["dodging", "grappled"], False)])
 def test_attacks_on_a_dodging_character_have_disadvantage(statuses, expected):
     js = """
@@ -253,6 +254,7 @@ def test_attacks_on_a_dodging_character_have_disadvantage(statuses, expected):
     const activity = {type: "attack", rollAttack: async c => { asked = c; return [{total: 1, isFumble: true}]; }};
     const actor = {name: "Bandit", items: [{name: "Scimitar", system: {activities: {contents: [activity]}}}]};
     const statuses = new Set(STATUSES);
+    actor.statuses = new Set(statuses.has("invisible-attacker") ? ["invisible"] : []);
     const target = {name: "Grazen", statuses, hasConditionEffect: () => statuses.has("grappled"),
                     system: {attributes: {ac: {value: 15}, hp: {value: 9}}}};
     const fromUuid = async () => actor, ChatMessage = {create: async () => {}};
@@ -286,7 +288,9 @@ def test_filtered_goal_remains_eligible(table, monkeypatch):
     goal = SimpleNamespace(status="pending", priority=1, matches=lambda e: True)
     npc = SimpleNamespace(npc_name="Bandit", goals=[goal])
     table._npc_registry = SimpleNamespace(list_npcs=lambda: [npc])
-    act = AsyncMock(return_value=[SimpleNamespace(action=attack("t1"))])
+    actions = [attack("t1"), {"type": "update_hp", "damage": 7}, {"type": "narrate", "text": "Hit!"},
+               {"type": "apply_condition", "condition": "prone"}, {"type": "roll", "formula": "1d20"}]
+    act = AsyncMock(return_value=[SimpleNamespace(action=a) for a in actions])
     monkeypatch.setattr("foundry.chat_listener.NPCAgent", lambda *a: SimpleNamespace(act=act))
     table._record_action_resolved_events = AsyncMock()
     asyncio.run(table._maybe_trigger_npc_agents("s", "", {}))
@@ -294,4 +298,27 @@ def test_filtered_goal_remains_eligible(table, monkeypatch):
     table._record_action_resolved_events.assert_not_awaited()
     table.state_tracker.state.mode = "exploration"
     asyncio.run(table._maybe_trigger_npc_agents("s", "", {}))
-    assert goal.status == "done" and len(table.sent) == 1
+    assert goal.status == "done" and len(table.sent) == len(actions)
+
+
+def test_spell_reactions_require_owner_or_targeted_enemy(table):
+    shield = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Shield", "spell_level": 1}
+    assert table.say("I wait", shield, {**shield, "actor_uuid": BITI["actorUuid"]}) == []
+    own = attack("Actor.grazen", "tm")
+    assert table.say("I attack", own, shield, shield) == [own, shield]
+    assert table.say("I move", shield) == []
+
+
+@pytest.mark.parametrize("speaker,flavor", [("Bandit", None), ("GM", "attack"), ("Bandit #1", "savage attack"),
+                                            ("Rovina the Mage", "Fire Bolt")])
+def test_unowned_rolls_do_not_bypass_turn_control(table, speaker, flavor):
+    assert table.say("I wait", {"type": "roll", "speaker": speaker, "formula": "1d20", "flavor": flavor}) == []
+
+
+def test_initiative_limits_hostile_reactions_across_messages(table):
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    chance = opportunity("t1")
+    assert table.say("I move", move, chance) == [move, chance]
+    assert table.say("I move again", move, chance) == [move]
+    table.fight.turn_key = (2, 0)
+    assert table.say("I move", move, chance) == [move, chance]
