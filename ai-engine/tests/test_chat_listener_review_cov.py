@@ -1091,3 +1091,35 @@ async def test_retry_whisper_uses_delivered_question_and_recipient(monkeypatch, 
     await ll._process_combat_input("I shoot", "Biti", "S", "C")
     assert (ll._pending_roll_turn == ll._turn_identity()) is hold
     assert ll._schedule_turn_end.called is not hold
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,failed,held", [
+    ("The staff catches the bandit square in the ribs.", False, True),
+    ("Your staff misses.", False, False),
+    ("The staff hits.", True, False),
+    ("Roll damage now.", False, True),
+])
+async def test_requested_attack_needs_damage_or_explicit_miss(text, failed, held, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll.foundry.chat_message.return_value = {"success": not failed}
+    ll._process_player_input.return_value = ([{"type": "narrate", "text": text}], [])
+    await ll._process_combat_input(
+        "Player A rolled 21 for 1d20 + 4 (requested check: roll your attack with the quarterstaff.)",
+        "Player A", "S", "C")
+    assert (ll._pending_roll_turn == ll._turn_identity()) is held
+    assert ll._schedule_turn_end.called is not held
+    if text.startswith("The staff"):
+        assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["chris"]
+    else:
+        ll.foundry.chat_message.assert_not_awaited()
+    if held and text.startswith("The staff"):
+        assert "damage" in ll._pending_checks["chris"]
+        ll._process_player_input.return_value = ([], [])
+        await ll._process_combat_input("Player A rolled 6 for 1d6 (requested check: damage for the previous hit)",
+                                       "Player A", "S", "C")
+        ll._schedule_turn_end.assert_called_once_with(8.0)

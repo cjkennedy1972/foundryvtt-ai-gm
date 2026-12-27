@@ -262,6 +262,15 @@ def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
     return bool(address) and all(part in names for part in address.replace(" and ", " ").split())
 
 
+def _unresolved_attack(actions: list) -> bool:
+    """A narration-only answer may leave the damage step unresolved."""
+    return all(
+        action.get("type") in ("narrate", "speak")
+        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit)\b", action.get("text") or "", re.I)
+        for action in actions
+    )
+
+
 def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str, players=()) -> bool:
     """Only requests to the acting player should hold their initiative."""
     for result in results:
@@ -1929,12 +1938,27 @@ class GameLoop:
         character = active.get("name") if isinstance(active, dict) else speaker
         owners = getattr(self.state_tracker.state, "player_actors", None)
         user_id = owners.get(character) if isinstance(owners, dict) else None
+        was_waiting = self._pending_roll_turn == key
         if owner:
             self._cancel_turn_end()
             answer = content.partition(" (")[0].strip()
             if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
                     or re.search(r"\brolled -?\d+", content, re.I)):
                 self._pending_roll_turn = None
+        # A requested attack roll resolves accuracy only. The player may still
+        # owe damage, even when the model responds with just flavour text.
+        attack_answer = (
+            owner and not finishing and user_id and was_waiting and self._pending_roll_turn is None
+            and re.search(r"\(requested check: [^\n]*\b(?:attack|to hit)\b", content, re.I)
+            and not re.search(r"\bdamage\b", content, re.I)
+            and re.search(r"\d", answer)
+        )
+        if attack_answer:
+            extra_context += (
+                "\nThe player supplied an attack total. Compare it with the target AC. "
+                "On a hit, use prompt_player to request damage from this player. "
+                "Do not apply damage until they roll it. On a miss, say it misses."
+            )
         try:
             actions, results = await self._process_player_input(
                 content, speaker, game_state, extra_context, advance_turn=finishing
@@ -1950,6 +1974,15 @@ class GameLoop:
             if owner and not finishing and self._turn_identity() == key:
                 if _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
+                elif attack_answer and _unresolved_attack(actions):
+                    from actions.executors import execute_prompt_player
+                    question = "If your attack hit, roll damage now. If it missed, say Done."
+                    delivered = await execute_prompt_player(user_id, question, foundry=self.foundry)
+                    if delivered.get("success") is not False:
+                        self._pending_checks[user_id] = "damage for the previous hit"
+                        self._pending_roll_turn = key
+                    else:
+                        self._schedule_turn_end(quiet)
                 elif self._pending_roll_turn != key and not content.rstrip().endswith("?"):
                     self._schedule_turn_end(quiet)
 
