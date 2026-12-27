@@ -982,3 +982,50 @@ def test_deferred_player_check_keeps_turn_open_but_explicit_end_turn_advances(mo
     asyncio.run(ll._process_combat_input("End turn.", "Biti", "S", "C"))
     assert ll._process_player_input.await_args.kwargs["advance_turn"] is True
     ll._schedule_turn_end.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("roll_prompt", ["Give me a Dexterity check", "Go ahead and roll", "Roll with advantage",
+                                     "Roll 1d20+4", "Roll your attack"])
+async def test_roll_hold_survives_chatter_then_resumes_after_result(monkeypatch, roll_prompt):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 0.01)
+    ll, loop = _combat(0.01)
+    del ll._schedule_turn_end
+    loop.turn_key = (1, 0)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll._process_player_input.return_value = ([{"type": "prompt_player", "question": roll_prompt}], [])
+    await ll._process_combat_input("I strike", "Biti", "S", "C")
+    ll._process_player_input.return_value = ([], [])
+    await ll._process_combat_input("one sec", "Biti", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_not_called()
+    ll._process_player_input.return_value = (
+        [{"type": "narrate", "text": "With a roll of 21, your attack hits. That roll is a hit."}],
+        [{"deferred_players": ["Grazen"]}])
+    await ll._process_combat_input("Biti rolled 21 for 1d20 + 4.", "Biti", "S", "C")
+    await asyncio.sleep(0.04)
+    loop.advance_pc_turn.assert_called_once()
+
+
+def test_only_current_characters_roll_requests_hold_the_turn():
+    assert cl._awaiting_player_roll([], [{"deferred_players": ["Biti"]}], "Biti", "s")
+    assert not cl._awaiting_player_roll(
+        [None, {"type": "prompt_player", "player_id": "c", "question": "Roll your save"},
+         {"type": "speak", "text": "The bandits make a desperate attack."}],
+        [None, {"success": False, "deferred_to_player": True},
+         {"deferred_to_player": True, "player_name": "Grazen"}], "Biti", "s")
+
+
+@pytest.mark.asyncio
+async def test_unanswered_request_does_not_hold_next_turn(monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.turn_key = (1, 0)
+    ll.state_tracker.state.player_actors = {"Biti": "s"}
+    ll._process_player_input.return_value = ([{"type": "speak", "text": "Roll your attack."}], [])
+    await ll._process_combat_input("I shoot", "Biti", "S", "C")
+    ll._schedule_turn_end.assert_not_called()
+    loop.turn_key = (2, 0)
+    ll._process_player_input.return_value = ([], [])
+    await ll._process_combat_input("I wait", "Biti", "S", "C")
+    ll._schedule_turn_end.assert_called_once_with(8.0)

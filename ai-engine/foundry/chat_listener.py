@@ -238,17 +238,33 @@ def _is_dodge(action: dict) -> bool:
             and str(action.get("condition") or "").strip().lower() in ("dodging", "dodge"))
 
 
-def _awaiting_player_roll(actions: list, results: list) -> bool:
-    """Whether the GM is waiting for this player to make a roll before resolving their action."""
-    if any(result.get("deferred_to_player") or result.get("deferred_players")
-           for result in results if isinstance(result, dict)):
-        return True
-    for action in actions:
-        if not isinstance(action, dict) or action.get("type") not in ("narrate", "speak"):
+_ROLL_REQUEST = re.compile(
+    r"\broll\s+(?:(?:your|a|an|the|for|with)\s+|\d*d\d+\b|attack\b|damage\b|to hit\b)"
+    r"|\bgo ahead and roll\b|(?:^|[.!?;,—:]\s*)(?:please\s+)?roll[.!?]?$"
+    r"|\b(?:give me|make)\s+(?:an?|your)\s+[^.!?\n]{0,48}\b(?:check|save|saving throw|attack roll)\b", re.I)
+
+
+def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str) -> bool:
+    """Only requests to the acting player should hold their initiative."""
+    for result in results:
+        if not isinstance(result, dict) or result.get("success") is False:
             continue
-        text = str(action.get("text") or "")
-        if (re.search(r"\broll\b[^.!?\n]{0,80}\b(?:attack|damage|check|save|saving throw|sheet|dice|\d*d\d+|result|hit)\b", text, re.I)
-                or re.search(r"\bmake\b.{0,80}\b(?:check|save|saving throw|attack)\b", text, re.I)):
+        if result.get("deferred_to_player") and (not result.get("player_name") or result["player_name"] == character):
+            return True
+        if character in (result.get("deferred_players") or []):
+            return True
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        if action.get("type") == "prompt_player":
+            if user_id and action.get("player_id") not in (None, user_id):
+                continue
+            text = action.get("question")
+        elif action.get("type") in ("narrate", "speak"):
+            text = action.get("text")
+        else:
+            continue
+        if _ROLL_REQUEST.search(str(text or "").strip()):
             return True
     return False
 
@@ -502,6 +518,7 @@ class GameLoop:
         self._pacing_due: bool = False
         # Combat: the quiet-window task that ends the current PC's turn after their last message.
         self._turn_end_task: Optional[asyncio.Task] = None
+        self._pending_roll_turn = None
         # Monotonic time of the last proactive beat (idle OR pacing-interval),
         # so the two triggers can't fire back-to-back and double-nudge.
         self._last_proactive_beat_at: float = 0.0
@@ -1876,8 +1893,15 @@ class GameLoop:
             logger.info("Ignoring out-of-turn completion from %s", speaker)
             return
         finishing = owner and (quiet <= 0 or bool(self._END_TURN.search(content.strip())))
+        key = self._turn_identity()
+        active = getattr(loop, "awaiting_pc", None)
+        character = active.get("name") if isinstance(active, dict) else speaker
+        owners = getattr(self.state_tracker.state, "player_actors", None)
+        user_id = owners.get(character) if isinstance(owners, dict) else None
         if owner:
             self._cancel_turn_end()
+            if finishing or _TYPED_ROLL.fullmatch(content.strip()) or re.search(r"\brolled -?\d+", content, re.I):
+                self._pending_roll_turn = None
         try:
             actions, results = await self._process_player_input(
                 content, speaker, game_state, extra_context, advance_turn=finishing
@@ -1890,13 +1914,10 @@ class GameLoop:
             if self._on_results_callback:
                 await self._on_results_callback(results)
 
-            # A question is the player thinking out loud, not a finished turn: leave it open.
-            if owner and not finishing and not content.rstrip().endswith("?"):
-                # A request for a player-owned roll leaves their action unresolved.
-                # Keep initiative on this character until their roll arrives or they
-                # explicitly end the turn. Deferred executor results cover structured
-                # checks, while narration catches model requests such as "roll your attack".
-                if not _awaiting_player_roll(actions, results):
+            if owner and not finishing and self._turn_identity() == key:
+                if _awaiting_player_roll(actions, results, character, user_id):
+                    self._pending_roll_turn = key
+                elif self._pending_roll_turn != key and not content.rstrip().endswith("?"):
                     self._schedule_turn_end(quiet)
 
         except Exception as e:
