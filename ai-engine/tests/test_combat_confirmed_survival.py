@@ -128,3 +128,25 @@ def test_intent_and_turns_without_dice_keep_their_narration():
     assert _withhold_unconfirmed_narration(intent) == intent
     quiet = [{"type": "move_token"}, say("She steps over the dead.")]
     assert _withhold_unconfirmed_narration(quiet) == quiet
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_kind,verb", [("flee", "flees"), ("surrender", "surrenders")])
+async def test_exit_uses_same_label_as_hit(loop, exit_kind, verb):
+    loop._log_round_actions("Rovina", [dict(ATTACK, target_token_id="Actor.b")], [dict(HIT, target_token_id="tok9")])
+    loop.llm.generate.return_value = {"actions": [], "exit": exit_kind}
+    await loop._process_npc_turn(loop._npc_tokens[1])
+    report = loop._name_targets("\n".join(loop._round_log))
+    assert "→ Bandit for 15 damage; target still up" in report
+    assert f"Bandit {verb}." in report
+    assert "tok9" not in report
+
+
+def test_miss_cannot_imply_a_defeat(loop):
+    loop._log_round_actions("Rovina", [ATTACK], [dict(HIT, hit=False, damageTotal=0, targetHpAfter=0)])
+    assert loop._round_log[-1].endswith("and missed")
+
+
+def test_no_guessed_defeat_in_dialogue():
+    speech = {"type": "speak", "npc_name": "Rovina", "text": "He's down!"}
+    assert _withhold_unconfirmed_narration([say("The bandit fell."), ATTACK, speech]) == [ATTACK]

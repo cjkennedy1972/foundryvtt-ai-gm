@@ -173,7 +173,7 @@ def outcome_text(
             weight = "devastating" if damage >= 13 else "heavy" if damage >= 5 else "solid"
         # Survival only, never the number. observe_hp announces a target going down.
         hp_after = result.get("targetHpAfter")
-        survived = f" {who[0].upper()}{who[1:]} is still up." if isinstance(hp_after, (int, float)) and hp_after > 0 else ""
+        survived = f" {who[0].upper()}{who[1:]} is still up." if type(hp_after) in (int, float) and hp_after > 0 else ""
         return Cue(
             "outcome",
             f"💥 **{actor_name}** connects — a {weight} blow lands on {who} for {int(damage)} damage.{survived}",

@@ -102,6 +102,7 @@ _DICE_TYPES = _ACTION_CONSUMING_TYPES - {"apply_condition", "update_hp"}
 # narration on attack turns if that ever matters more than hearing the creature's intent.
 _DEFEAT_CLAIM = re.compile(
     r"\b(?:drop(?:s|ped|ping)?\s+(?:him|her|them|it|the|dead)|fell(?:s|ed|ing)|kill(?:s|ed|ing)?|sla(?:y|ys|ying|in)|slew"
+    r"|fell|drops? to the ground|(?:drops?|finishes)\s+(?-i:[A-Z]\w+)"
     r"|dead|dies|died|lifeless|corpse|unconscious|collaps(?:es|ed|ing)|crumpl(?:es|ed|ing)"
     r"|(?:falls?|fell|goes|went|go)\s+(?:down|limp|still)|falls|defeat(?:s|ed)"
     r"|finish(?:es|ed)?\s+(?:him|her|them|it|the)|(?:no|any)\s+(?:more|longer))\b",
@@ -157,7 +158,7 @@ def _withhold_unconfirmed_narration(actions: List[Dict[str, Any]]) -> List[Dict[
     first_roll = next((i for i, a in enumerate(actions) if a.get("type") in _DICE_TYPES), None)
     if first_roll is None:
         return actions
-    return [a for i, a in enumerate(actions) if a.get("type") != "narrate" or not a.get("text")
+    return [a for i, a in enumerate(actions) if a.get("type") not in ("narrate", "speak") or not a.get("text")
             or (i < first_roll and not _DEFEAT_CLAIM.search(str(a["text"])))]
 
 
@@ -405,6 +406,7 @@ class CombatLoop:
 
         await self._choreographer().observe_hp(self._pc_tokens + self._npc_tokens)
         # Build turn order: PC tokens first, then NPCs
+        self._names_seen.update(self._name_by_id())
         self._turn_order = [t["id"] for t in self._pc_tokens] + [t["id"] for t in self._npc_tokens]
 
         # Prefer Foundry's rolled initiative so the AI's turn order matches the
@@ -994,7 +996,9 @@ You may issue up to 2-3 actions for this turn. Use:
             if result.get("exit") in ("surrender", "flee"):
                 token["_exit"] = result["exit"]
                 verb = "surrenders" if token["_exit"] == "surrender" else "flees"
-                self._round_log.append(f"R{self._round_number}: {actor_name} ({token['id']}) {verb}.")
+                self._names_seen.update(self._name_by_id())
+                label = self._label(token["id"]) or actor_name
+                self._round_log.append(f"R{self._round_number}: {label} {verb}.")
                 if not token.get("hidden"):
                     await self._choreographer().exit_cue(actor_name, token["_exit"])
                 return
@@ -1395,6 +1399,7 @@ You may issue up to 2-3 actions for this turn. Use:
             )
             (self._pc_tokens if is_pc else self._npc_tokens).append(token)
             self._turn_order.append(token["id"])
+        self._names_seen.update(self._name_by_id())
         logger.info(f"[Combat] Joined the fight: {', '.join(t.get('name', 'Unknown') for t in joined)}")
         await self._choreographer().arrival_cue(joined)
         await self._sync_foundry_combat()
@@ -2046,9 +2051,12 @@ Return an action array with `narrate` action(s) describing the lair's response
                     detail = " and missed"
                 elif (damage := result.get("damageTotal", result.get("damage"))) is not None:
                     detail = f" for {damage} damage"
-                if isinstance(hp_after := result.get("targetHpAfter"), (int, float)):
+                hp_after = result.get("targetHpAfter")
+                if result.get("hit") and result.get("success") is not False and type(hp_after) in (int, float):
                     detail += "; target still up" if hp_after > 0 else "; target down"
             target = action.get("target_token_id") or action.get("actor_uuid") or "" if isinstance(action, dict) else ""
+            if isinstance(result, dict):
+                target = result.get("target_token_id") or target
             self._round_log.append(
                 f"R{self._round_number}: {actor_name} — {kind}"
                 + (f" → {target}" if target else "")
