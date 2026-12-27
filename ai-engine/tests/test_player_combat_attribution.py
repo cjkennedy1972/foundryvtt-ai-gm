@@ -453,3 +453,38 @@ def test_activity_cost_with_blank_spell_activation(table, name, cost, allowed):
 
     table.foundry.execute_js = execute
     assert asyncio.run(table._bonus_spell("grazen", name)) is allowed
+
+
+@pytest.mark.parametrize("flavor,allowed", [
+    ("Dexterity save", True), ("Athletics check", True), ("Acrobatics", True),
+    ("Dexterity attack", False), ("attack check", False), ("damage", False), ("", False)])
+def test_dodge_preserves_owned_incidental_rolls(table, flavor, allowed):
+    roll = {"type": "roll", "formula": "1d20", "speaker": "Grazen", "flavor": flavor}
+    expected = [roll] if allowed else []
+    assert table.say("I Dodge", roll) == [DODGE, *expected]
+    assert table.say("I cross the rubble", roll) == expected
+    assert table.say("I cross the rubble", {**roll, "speaker": "Biti"}) == []
+
+
+def test_failed_reaction_is_available_on_followup(table):
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    chance = opportunity("t1")
+    table.failures = ["opportunity_attack"]
+    assert table.say("I move", move, chance, chance) == [move, chance]
+    assert not table.fight.spent_npc_reactions
+    assert table.say("I move again", move, chance) == [move, chance]
+
+
+def test_only_executed_or_uncertain_reactions_are_spent(table):
+    strike = attack("Actor.grazen", "tm")
+    shield = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Shield", "spell_level": 1}
+    table._begin_combat_turn("I attack", [{"author": {"id": "u-g"}}], owner=True)
+    for error in (None, "timed out"):
+        batch = asyncio.run(table._only_this_players_combat([strike, shield]))
+        assert batch == [strike, shield]
+        assert not table.fight.spent_npc_reactions
+        if not error:
+            table._note_combat_costs([strike], [{"success": True}])
+        else:
+            table._note_combat_costs(batch, [{"success": True}, {"type": "cast_spell", "success": False, "error": error}])
+    assert table.fight.spent_npc_reactions == {"tm"}

@@ -1361,7 +1361,7 @@ class GameLoop:
                 if approved:
                     await self._record_actions(approved)
                     mech_results = await self.dispatcher.execute_batch(approved)
-                    self._note_dodge(approved, mech_results)
+                    self._note_combat_costs(approved, mech_results)
                     dispatch_results += mech_results
                     results += mech_results
                     approved_actions += approved
@@ -3018,7 +3018,7 @@ class GameLoop:
                 stamp_model_origin(retry_actions, "player_turn")
                 await self._record_actions(retry_actions)
                 dispatch_results = await self.dispatcher.execute_batch(retry_actions)
-                self._note_dodge(retry_actions, dispatch_results)
+                self._note_combat_costs(retry_actions, dispatch_results)
                 await self._record_action_resolved_events(dispatch_results, trigger_npcs=False)
                 return dispatch_results
         except Exception as e:
@@ -3133,13 +3133,17 @@ class GameLoop:
             _is_dodge(a) and among(a.get("actor_uuid"), acting) for a in actions))
         action_spent = dodge_only or dodged or dodging
 
+        # Reserve only within this proposal. The referee and dispatcher can still reject it.
+        reservations = turn["reaction_reservations"] = {}
+
         def npc_reaction(identifier, spell=None):
             matches = _combatants_named(identifier, everyone)
             if len(matches) != 1 or not acting or not turn["owner"]:
                 return False
             npc = matches[0]
             tid = npc.get("id")
-            if (not tid or tid in loop.spent_npc_reactions or npc not in loop._npc_tokens
+            if (not tid or tid in loop.spent_npc_reactions or tid in reservations.values()
+                    or npc not in loop._npc_tokens
                     or not CombatLoop._is_hostile_token(npc) or CombatLoop._get_hp_from_token(npc) <= 0):
                 return False
             if spell:
@@ -3158,7 +3162,7 @@ class GameLoop:
 
                 if not any(triggers_spell(kind, params) for kind, params in triggers):
                     return False
-            loop.spent_npc_reactions.add(tid)
+            reservations[("cast_spell" if spell else "opportunity_attack", identifier)] = tid
             return True
 
         kept, blocked = [], False
@@ -3188,7 +3192,10 @@ class GameLoop:
                     allowed = among(attacker, acting) and not action_spent
             elif kind == "roll":
                 # NPC saves resolve through use_save_item, never via a free-form roll label.
-                allowed = among(action.get("speaker"), acting) and not action_spent
+                flavor = str(action.get("flavor") or "")
+                incidental = (re.search(r"\b(check|save|saving throw|athletics|acrobatics|dexterity)\b", flavor, re.I)
+                              and not re.search(r"\b(attack|damage|strike|to hit)\b", flavor, re.I))
+                allowed = among(action.get("speaker"), acting) and (not action_spent or incidental)
             if allowed:
                 accepted.add(index)
                 kept.append(action)
@@ -3214,12 +3221,22 @@ class GameLoop:
             kept.insert(0, _dodge_fallback_action(uuid if "." in uuid else f"Actor.{uuid}"))
         return kept
 
-    def _note_dodge(self, actions: list, results: list) -> None:
-        """Remember a Dodge that landed or may have, so a second message or a retry this turn cannot repeat it."""
+    def _note_combat_costs(self, actions: list, results: list) -> None:
+        """Charge successful or uncertain effects only, including on retries."""
         turn = self._combat_turn
-        if turn and turn["acting"] and any(
-                _is_dodge(a) and (r.get("success") or _outcome_unknown(r)) for a, r in zip(actions, results)):
-            self._dodged_turn = (turn["key"], turn["acting"][0].get("id"))
+        if not turn:
+            return
+        reservations = turn.pop("reaction_reservations", {})
+        for action, result in zip(actions, results):
+            if not (result.get("success") or _outcome_unknown(result)):
+                continue
+            if _is_dodge(action) and turn["acting"]:
+                self._dodged_turn = (turn["key"], turn["acting"][0].get("id"))
+            kind = action.get("type")
+            if reservations and kind in ("cast_spell", "opportunity_attack"):
+                tid = reservations.get((kind, action.get(_ATTACKER_FIELDS[kind])))
+                if tid:
+                    self._combat_loop.spent_npc_reactions.add(tid)
 
     async def _drop_redelivered(self, actions: list) -> list:
         """Strip narration the players already heard this turn.
