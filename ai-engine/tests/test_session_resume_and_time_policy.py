@@ -388,4 +388,3 @@ def test_prior_play_and_prologue_seal_errors_are_non_fatal():
             assert r_resume.status_code == 200 and r_resume.json()["status"] == "started"
     finally:
         asyncio.run(db.close())
-
