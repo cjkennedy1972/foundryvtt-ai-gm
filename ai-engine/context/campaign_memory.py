@@ -48,7 +48,11 @@ TRANSCRIPT_END = "<<<END_UNTRUSTED_TRANSCRIPT>>>"
 COMBAT_CONTINUITY = (
     "Preserve combatant identities and confirmed outcomes. A target that survives a hit and acts "
     "later is the same combatant. Do not invent another enemy to reconcile dramatic narration. "
-    "An attack awaiting its damage roll is unresolved. Record no wound or defeat from it.\n"
+    "Use confirmed results in MECHANICALLY RECORDED EVENT rows as outcome evidence. Preserve an "
+    "explicit result that a target survived. A DEFERRED PLAYER ACTION row is still awaiting the player's "
+    "roll and does not confirm a hit or damage. PLAYER DECLARATION, PLAYER REPORTED ROLL, PENDING PLAYER "
+    "ROLL, and UNVERIFIED GM NARRATION rows are not outcome evidence. Never infer hit, damage, "
+    "unconsciousness, or death from narration or a roll total alone.\n"
 )
 
 COMPACT_PROMPT = (
@@ -119,9 +123,21 @@ def _render_row(row: dict) -> str:
     """One raw row as a transcript line, or "" for rows that aren't play."""
     role, content = row["role"], row["content"] or ""
     if role == "user":
-        line = f"PLAYER: {content}"
+        if re.search(r"\brolled\s+-?\d+\s+for\s+", content, re.IGNORECASE):
+            line = f"PLAYER REPORTED ROLL (not engine-resolved): {content}"
+        else:
+            line = f"PLAYER DECLARATION (unverified): {content}"
     elif role == "event":
-        line = f"EVENT: {content}"
+        try:
+            event = json.loads(content)
+        except json.JSONDecodeError:
+            event = None
+        results = event.get("results") if isinstance(event, dict) else None
+        deferred = isinstance(results, list) and any(
+            isinstance(result, dict) and result.get("deferred_to_player") for result in results
+        )
+        label = "DEFERRED PLAYER ACTION (not yet resolved)" if deferred else "MECHANICALLY RECORDED EVENT"
+        line = f"{label}: {content}"
     elif role == "assistant":
         try:
             action = json.loads(content)
@@ -129,7 +145,9 @@ def _render_row(row: dict) -> str:
             action = None
         if isinstance(action, dict) and action.get("type") in ("narrate", "speak"):
             who = action.get("npc_name") or "GM"
-            line = f"{who}: {action.get('text', '')}"
+            line = f"UNVERIFIED GM NARRATION ({who}): {action.get('text', '')}"
+        elif isinstance(action, dict) and action.get("type") == "prompt_player":
+            line = f"PENDING PLAYER ROLL (unresolved): {action.get('question', '')}"
         elif isinstance(action, dict):
             args = {k: v for k, v in action.items() if k != "type"}
             line = f"GM action {action.get('type')}: {json.dumps(args)}"
