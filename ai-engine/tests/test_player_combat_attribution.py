@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from combat.loop import CombatLoop
 from config import settings
 from foundry import scripts
 from foundry.chat_listener import ChatListener, _declares_dodge
@@ -40,7 +41,7 @@ def table(monkeypatch):
     monkeypatch.setattr(playback, "stop_playback", AsyncMock())
     monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 60)
     fight = SimpleNamespace(
-        awaiting_pc=GRAZEN, is_running=True, turn_key=(1, 0), advance_pc_turn=MagicMock(), reaction_window_open=False,
+        spent_npc_reactions=set(), awaiting_pc=GRAZEN, is_running=True, turn_key=(1, 0), advance_pc_turn=MagicMock(), reaction_window_open=False,
         reaction_declared=False, reaction_processed=asyncio.Event(), _log_round_actions=MagicMock(),
         _pc_tokens=[GRAZEN, BITI], _npc_tokens=[BANDIT, BANDIT_2, MAGE])
     tracker = MagicMock()
@@ -326,6 +327,8 @@ def test_initiative_limits_hostile_reactions_across_messages(table):
     assert table.say("I move", step, opportunity("t1", "Actor.biti"), user="u-b", name="Biti") == [step]
     table.fight.awaiting_pc = GRAZEN
     table.fight.turn_key = (2, 0)
+    assert table.say("I move", move, chance) == [move]
+    start_npc_turn(table, BANDIT)
     assert table.say("I move", move, chance) == [move, chance]
 
 
@@ -367,3 +370,38 @@ def test_downed_npc_cannot_react(table, hp):
     table.fight._npc_tokens[0] = {**BANDIT, "hp": None, **hp}
     move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
     assert table.say("I move", move, opportunity("t1")) == [move]
+
+
+def start_npc_turn(table, npc):
+    fight = CombatLoop(*(MagicMock() for _ in range(5)))
+    fight.spent_npc_reactions = table.fight.spent_npc_reactions
+    fight._running = True
+    fight._turn_order = [npc["id"]]
+    fight._npc_tokens = [npc]
+    fight._announce_current_turn = AsyncMock(side_effect=asyncio.CancelledError)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(fight._process_turns())
+
+
+def test_mage_refreshes_shield_between_two_players_without_refreshing_bandit(table):
+    shield = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Shield", "spell_level": 1}
+    strike = attack(GRAZEN["actorUuid"], "tm")
+    assert table.say("I attack", strike, shield) == [strike, shield]
+    table.fight.spent_npc_reactions.add("t1")
+    start_npc_turn(table, MAGE)
+    assert table.fight.spent_npc_reactions == {"t1"}
+    table.fight.turn_key = (1, 2)
+    table.fight.awaiting_pc = BITI
+    strike = attack(BITI["actorUuid"], "tm")
+    assert table.say("I attack", strike, shield, user="u-b", name="Biti") == [strike, shield]
+
+
+def test_ambiguous_reaction_cannot_spend_either_bandits_reaction(table):
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    assert table.say("I move", move, opportunity("Bandit")) == [move]
+    assert not table.fight.spent_npc_reactions
+
+
+def test_blocked_attack_cannot_smuggle_malformed_hp_change(table):
+    change = {"type": "update_hp", "actor_uuid": GRAZEN["actorUuid"], "damage": "unknown"}
+    assert table.say("I wait", attack("t1"), change) == []

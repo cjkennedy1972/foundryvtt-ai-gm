@@ -492,8 +492,6 @@ class GameLoop:
         # boolean, which could not express "a turn is already running".
         self._turn_lock: asyncio.Lock = asyncio.Lock()
         self._combat_turn: Optional[dict] = None      # who the current combat message may act for
-        self._reaction_round = None
-        self._npc_reactions = set()
         self._dodged_turn: Optional[tuple] = None     # the turn a Dodge was last applied on, and by whom
         # Multi-player input batching: messages accumulate here while a
         # debounce window is open, and get flushed as one combined turn.
@@ -3128,11 +3126,6 @@ class GameLoop:
                      and self._turn_identity() == turn["key"])
         dodge_only = turn["owner"] and _declares_dodge(turn["content"])
         dodging = declared and dodge_only and can_dodge
-        encounter, turn_key = turn["key"] or (None, None)
-        reaction_round = (encounter, turn_key[0] if turn_key else None)
-        if turn["key"] and self._reaction_round != reaction_round:
-            self._reaction_round = reaction_round
-            self._npc_reactions.clear()
 
         def npc_reaction(identifier, spell=None):
             matches = _combatants_named(identifier, everyone)
@@ -3140,7 +3133,7 @@ class GameLoop:
                 return False
             npc = matches[0]
             tid = npc.get("id")
-            if (not tid or tid in self._npc_reactions or npc not in loop._npc_tokens
+            if (not tid or tid in loop.spent_npc_reactions or npc not in loop._npc_tokens
                     or not CombatLoop._is_hostile_token(npc) or CombatLoop._get_hp_from_token(npc) <= 0):
                 return False
             if spell:
@@ -3159,7 +3152,7 @@ class GameLoop:
 
                 if not any(triggers_spell(kind, params) for kind, params in triggers):
                     return False
-            self._npc_reactions.add(tid)
+            loop.spent_npc_reactions.add(tid)
             return True
 
         kept, blocked = [], False
