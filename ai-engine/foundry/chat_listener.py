@@ -3102,6 +3102,7 @@ class GameLoop:
                             interrupt_event=interrupt_event,
                             entry=prologue_entry,
                             cinema=_cinema_of(self.foundry),
+                            voice=(lambda text: playback.narrate(text, self.foundry)) if playback.is_active() else None,
                         )
                     finally:
                         if getattr(self.foundry, "_prologue_interrupt_event", None) is interrupt_event:

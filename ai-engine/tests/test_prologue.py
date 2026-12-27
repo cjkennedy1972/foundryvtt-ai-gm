@@ -152,3 +152,22 @@ def test_reset_prologue_shown_clears_flag():
 
     assert ok is True
     assert any("flags.ai-gm.shown" in call and "false" in call for call in foundry.calls)
+
+
+def test_present_prologue_reads_each_page_aloud_until_a_player_interrupts(monkeypatch):
+    monkeypatch.setattr(prologue, "_panel_dwell_seconds", lambda text: 0.0)
+    interrupt = asyncio.Event()
+    log = []
+
+    async def voice(text):
+        log.append(f"start {text}")
+        await asyncio.sleep(0.01)
+        log.append(f"end {text}")
+        if text == "Two":
+            interrupt.set()
+
+    pages = [{"name": t, "type": "text", "content": f"<p>{t}</p>"} for t in ("One", "Two", "Three")]
+    assert asyncio.run(prologue.present_prologue(
+        StubFoundry([{"result": True}] * 9), lambda text: log.append(f"chat {text}"), "J", interrupt_event=interrupt,
+        entry={"uuid": "J", "pages": pages}, voice=voice)) is True
+    assert log == ["chat One", "start One", "end One", "chat Two", "start Two", "end Two", "chat Three"]

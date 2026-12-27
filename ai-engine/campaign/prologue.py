@@ -14,6 +14,8 @@ import logging
 import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from utils.tasks import spawn
+
 logger = logging.getLogger(__name__)
 
 _FLAG_NAMESPACE = "ai-gm"
@@ -214,12 +216,15 @@ async def present_prologue(
     interrupt_event: Optional[asyncio.Event] = None,
     entry: Optional[Dict[str, Any]] = None,
     cinema=None,
+    voice: Optional[Callable[[str], Awaitable[Any]]] = None,
 ) -> bool:
     """Replay the prologue journal as a deterministic presentation.
 
     With Storyteller's Cinema active (`cinema`, a CinemaDirector), the active scene goes into cinematic mode: each image
     page becomes its widescreen backdrop and each text page a subtitle, alongside the usual narration; the scene's
     own Cinema flags are put back afterwards. Without it, images are shared as popouts as before.
+
+    `voice` reads each text page aloud; the page stays up until it has been read, unless a player interrupts.
     """
     prologue = entry or await load_prologue_entry(foundry, journal_uuid)
     if not prologue or not prologue.get("uuid") or prologue.get("shown"):
@@ -240,7 +245,7 @@ async def present_prologue(
         if saved is not None and await cinema.set_scene(active=True, dim=0.0):
             staged = saved
     try:
-        await _play_pages(foundry, narrate_fn, prologue, pages, event, cinema if staged is not None else None)
+        await _play_pages(foundry, narrate_fn, prologue, pages, event, cinema if staged is not None else None, voice)
     finally:
         if staged is not None:
             try:
@@ -251,7 +256,7 @@ async def present_prologue(
     return True
 
 
-async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema) -> None:
+async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice) -> None:
     for page in pages:
         if not isinstance(page, dict):
             continue
@@ -282,6 +287,7 @@ async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema) -> No
             logger.warning("Prologue narration failed: %s", exc)
             continue
 
+        reading = spawn(voice(text)) if voice and not (event and event.is_set()) else None
         dwell = 1.0 if page.get("name") == "Prologue" else _panel_dwell_seconds(text)
         if cinema is not None:
             await cinema.say("Narrator", text, duration_s=max(dwell, 3.0))
@@ -289,3 +295,5 @@ async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema) -> No
             await _dwell(dwell, event)
         except Exception as exc:
             logger.warning("Prologue dwell failed: %s", exc)
+        if reading:
+            await asyncio.wait({reading})     # a player's message cancels the reading, which ends the wait

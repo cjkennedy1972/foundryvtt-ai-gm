@@ -360,7 +360,7 @@ def test_session_opening_plays_prologue_then_cleans_up_interrupt_event(monkeypat
     monkeypatch.setattr(cl, "describe_prologue", lambda e: "PROLOGUE SUMMARY")
     seen = {}
 
-    async def present(foundry, say, uuid, interrupt_event=None, entry=None, cinema=None):
+    async def present(foundry, say, uuid, interrupt_event=None, entry=None, cinema=None, voice=None):
         seen["uuid"] = uuid
         seen["event_attr"] = foundry._prologue_interrupt_event
         seen["event"] = interrupt_event
