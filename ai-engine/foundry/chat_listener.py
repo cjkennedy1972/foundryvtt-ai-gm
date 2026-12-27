@@ -308,7 +308,7 @@ def _unresolved_attack(actions: list) -> bool:
     """A narration-only answer may leave the damage step unresolved."""
     return all(
         action.get("type") in ("narrate", "speak")
-        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|(?:goes|flies|flew) wide|falls short)\b", action.get("text") or "", re.I)
+        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|(?:bolt|arrow|shot|attack|strike|swing|projectile|blade|it)\s+(?:goes|went|flies|flew) wide|falls short)\b", action.get("text") or "", re.I)
         for action in actions
     )
 
