@@ -1459,9 +1459,7 @@ You may issue up to 2-3 actions for this turn. Use:
             alive_hostile = [t for t in alive_npc if self._is_hostile_token(t)]
             alive_friendly = [t for t in alive_npc if self._is_friendly_token(t)]
 
-            if (had_pc and not alive_pc) or (
-                not had_pc and not alive_pc and had_friendly and not alive_friendly
-            ):
+            if (had_pc or had_friendly) and not alive_pc and not alive_friendly:
                 self._outcome = "defeat"
                 return True
             if had_hostile and not alive_hostile:
@@ -2067,8 +2065,8 @@ Return an action array with `narrate` action(s) describing the lair's response
 
         Requires non-hostile disposition. Actual Foundry actor tokens (carrying
         any actorType/hasPlayerOwner key, or evaluated when live Foundry
-        metadata was read or failed) must positively confirm BOTH
-        actorType == 'character' and hasPlayerOwner is True. Legacy/synthetic
+        metadata was read or failed) require a known type and player ownership.
+        Owned companions need a turn because rolls defer to their owner. Legacy/synthetic
         tokens lacking all actor metadata keys retain the disposition >= 0
         fallback when no live metadata failure occurred.
         """
@@ -2079,7 +2077,7 @@ Return an action array with `narrate` action(s) describing the lair's response
         if has_meta_key:
             return (
                 isinstance(actor_type, str)
-                and actor_type.strip().lower() == "character"
+                and bool(actor_type.strip())
                 and has_owner is True
             )
         if require_explicit_metadata:

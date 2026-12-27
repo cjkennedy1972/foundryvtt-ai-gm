@@ -145,11 +145,11 @@ def test_get_scene_tokens_preserves_actor_type_and_ownership_when_present():
     (_tok("pc_case", "Grazen", disp=1, actorType="Character", hasPlayerOwner=True), True),
     (_tok("rovina", "Rovina", disp=1, actorType="npc", hasPlayerOwner=False), False),
     (_tok("dmpc", "UnownedHero", disp=1, actorType="character", hasPlayerOwner=False), False),
-    (_tok("pet", "OwnedAllyNpc", disp=1, actorType="npc", hasPlayerOwner=True), False),
+    (_tok("pet", "OwnedAllyNpc", disp=1, actorType="npc", hasPlayerOwner=True), True),
     (_tok("neutral", "Guard", disp=0, actorType="npc", hasPlayerOwner=False), False),
     (_tok("foe", "Baaz", disp=-1, actorType="npc", hasPlayerOwner=False), False),
     (_tok("charmed", "HostilePC", disp=-1, actorType="character", hasPlayerOwner=True), False),
-    # Partial or null Foundry actor metadata must positively prove BOTH character and player owner.
+    # Partial or null Foundry actor metadata must positively confirm actor type and player ownership.
     (_tok("partial_type_only", "UnverifiedChar", disp=1, actorType="character"), False),
     (_tok("partial_owner_only", "UnverifiedOwned", disp=1, hasPlayerOwner=True), False),
     (_tok("null_owner", "NullOwner", disp=1, actorType="character", hasPlayerOwner=None), False),
@@ -431,8 +431,8 @@ async def test_start_combat_refetches_partial_metadata_and_classifies_accurately
     await loop.start_combat_loop(partial_tokens)
 
     assert token_state_calls == 1
-    assert [t["id"] for t in loop._pc_tokens] == ["t_pc"]
-    assert [t["id"] for t in loop._npc_tokens] == ["t_pet", "t_foe"]
+    assert [t["id"] for t in loop._pc_tokens] == ["t_pc", "t_pet"]
+    assert [t["id"] for t in loop._npc_tokens] == ["t_foe"]
 
 
 @pytest.mark.asyncio
@@ -1011,3 +1011,24 @@ def test_masked_actor_and_unresolved_targets_are_safe():
     actions = [{"type": "update_hp", "damage": 8, "actor_uuid": name}
                for name in ("Grazen", "Unknown", "Baaz", "Scene.s.Token.e")]
     assert loop._filter_friendly_fire(ally, actions) == actions[2:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("healed", [True, False])
+async def test_last_stable_pc_can_be_rescued_by_standing_ally(healed):
+    loop = _loop()
+    pc = _tok("p", "Grazen", hp=0)
+    ally = _tok("r", "Rovina", hp=12)
+    foe = _tok("b", "Baaz", disp=-1)
+    loop._pc_tokens = [pc]
+    loop._npc_tokens = [ally, foe]
+    loop.foundry.execute_js.return_value = {"result": {"isStable": True}}
+    loop.foundry.get_scene_tokens.return_value = [pc, ally, foe]
+    assert not await loop._check_combat_end()
+    assert "p" in loop._dead_pc_tokens and not loop._pc_tokens
+    loop.foundry.get_scene_tokens.return_value = [dict(pc, hp=4 if healed else 0), dict(ally, hp=0), foe]
+    assert await loop._check_combat_end() is (not healed)
+    if healed:
+        assert [t["id"] for t in loop._pc_tokens] == ["p"]
+    else:
+        assert loop._outcome == "defeat"
