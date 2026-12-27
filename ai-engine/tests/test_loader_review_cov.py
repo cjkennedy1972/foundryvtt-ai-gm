@@ -235,7 +235,8 @@ async def test_search_srd_ranks_by_keyword_hits_and_empty():
 async def test_section_getters():
     loader = CampaignLoader(vault_path="/x")
     loader._data = {"NPCs/Index": "sub", "NPCs": "root npcs", "Campaign State": "st",
-                    "Character Hooks": "h", "DM_Reference": "dm", "Session 1": "plan",
+                    "Character Hooks": "h", "DM_Reference": "dm",
+                    "Journal/Session Recap - 2026-12-27": "past", "Session 1": "plan",
                     "Canon": "c1", "Encounters": "x"}
     assert await loader.get_npc_context() == "## NPCs ##\nroot npcs"  # subfolder note skipped
     assert await loader.get_campaign_state() == "## Campaign State ##\nst"

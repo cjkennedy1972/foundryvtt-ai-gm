@@ -762,7 +762,9 @@ class CampaignLoader:
     async def get_session_plan(self) -> str:
         """Extract session plan."""
         for key, content in self._data.items():
-            if key.split("/")[-1].startswith(("Session", "Next Session")):
+            title = key.split("/")[-1]
+            # The engine's own "Session Recap - <date>" is what happened, not what is planned.
+            if title.startswith(("Session", "Next Session")) and not title.startswith("Session Recap"):
                 return f"## Session Plan ##\n{content}"
         return ""
 
