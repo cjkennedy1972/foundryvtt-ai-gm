@@ -1,0 +1,263 @@
+"""A player's combat message acts only for that player's character.
+
+Rehearsal 2026-12-27: "I Dodge and hold my ground. End turn." from Grazen dispatched a bandit's successful attack on
+Grazen, and Biti's Dodge a mage's Fire Bolt on Biti, both stamped player_turn, before those NPCs took their own turns.
+Neither Dodge was applied: nothing told the model how, and nothing noticed that it had not.
+"""
+import asyncio
+import json
+import shutil
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from config import settings
+from foundry import scripts
+from foundry.chat_listener import ChatListener, _declares_dodge
+from tts import playback
+
+GRAZEN = {"id": "tg", "name": "Grazen", "actorUuid": "Actor.grazen"}
+BITI = {"id": "tb", "name": "Biti", "actorUuid": "Actor.biti"}
+BANDIT = {"id": "t1", "name": "Bandit", "actorUuid": "Scene.s.Token.t1.Actor.ddbBandit5194915"}
+BANDIT_2 = {"id": "t2", "name": "Bandit", "actorUuid": "Scene.s.Token.t2.Actor.ddbBandit5194915"}
+MAGE = {"id": "tm", "name": "Mage", "actorUuid": "Actor.ddbMage4831023II"}
+DODGE = {"type": "apply_condition", "actor_uuid": "Actor.grazen", "condition": "dodging", "duration": "1 round"}
+DODGE_TEXT = "I Dodge and hold my ground. End turn."
+
+
+def attack(attacker, target="tg", item="Scimitar"):
+    return {"type": "attack_with_item", "attacker_uuid": attacker, "item_name": item, "target_token_id": target}
+
+
+def opportunity(attacker, target="Actor.grazen"):
+    return {"type": "opportunity_attack", "attacker_uuid": attacker, "target_uuid": target}
+
+
+@pytest.fixture
+def table(monkeypatch):
+    monkeypatch.setattr(playback, "stop_playback", AsyncMock())
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 60)
+    fight = SimpleNamespace(
+        awaiting_pc=GRAZEN, is_running=True, turn_key=(1, 0), advance_pc_turn=MagicMock(), reaction_window_open=False,
+        reaction_declared=False, reaction_processed=asyncio.Event(), _log_round_actions=MagicMock(),
+        _pc_tokens=[GRAZEN, BITI], _npc_tokens=[BANDIT, BANDIT_2, MAGE])
+    tracker = MagicMock()
+    tracker.state = SimpleNamespace(mode="combat", player_actors={"Grazen": "u-g", "Biti": "u-b"}, campaign="")
+    listener = ChatListener(MagicMock(), MagicMock(), MagicMock(), tracker, AsyncMock(), combat_loop=fight)
+    listener.foundry.get_actors = AsyncMock(return_value=[])
+    listener.db.get_active_session_info.return_value = {"session_id": "s"}
+    listener._event_store = AsyncMock()
+    listener._running = True
+    listener._is_player_message = AsyncMock(return_value=True)
+    listener._turn_context = AsyncMock(return_value="")
+    listener._place_referenced_combatants = AsyncMock()
+    listener._reset_idle_timer = MagicMock()
+    listener.failures = []          # action types that fail the first time they are dispatched
+    listener.sent = []
+
+    async def execute(batch):
+        results = []
+        for action in batch:
+            listener.sent.append({k: v for k, v in action.items() if k != "source"})
+            failed = action["type"] in listener.failures and not listener.failures.remove(action["type"])
+            results.append({"type": action["type"], "success": not failed, **({"error": "bad id"} if failed else {}),
+                            "_audit": {"params": json.dumps({k: v for k, v in action.items() if k != "type"})}})
+        return results
+
+    listener.dispatcher.execute_batch = execute
+    listener.llm.generate = AsyncMock(return_value={"actions": [{"type": "narrate", "text": "Grazen braces."}]})
+
+    def say(text, *actions, user="u-g", name="Grazen"):
+        async def stream(**kwargs):
+            listener.prompt = kwargs["extra_context"]
+            yield json.dumps({"actions": [{"type": "narrate", "text": "The draft."}, *actions]})
+
+        listener.llm.generate_stream = stream
+
+        async def run():
+            await listener.handle_message({"content": text, "speaker": {"alias": name}, "author": {"id": user}})
+            listener._cancel_turn_end()
+
+        listener.sent.clear()
+        asyncio.run(run())
+        return [a for a in listener.sent if a["type"] not in ("narrate", "speak")]
+
+    listener.say, listener.fight = say, fight
+    listener.said = lambda: [a["text"] for a in listener.sent if a["type"] in ("narrate", "speak")]
+    return listener
+
+
+@pytest.mark.parametrize("npc_attack", [
+    attack("Actor.ddbBandit5194915"),
+    attack("Scene.s.Token.t1.Actor.ddbBandit5194915"),
+    attack("ddbbandit5194915"), attack("t1"), attack("Bandit"),
+    attack("Actor.ddbMage4831023II", item="Fire Bolt"),
+    attack("Scene.s.Token.gone.Actor.grazen"),
+    attack("Actor.biti"), attack("Actor.unknown"), attack(None),
+    opportunity("Actor.ddbMage4831023II"),
+    {"type": "cast_spell", "actor_uuid": "Actor.ddbMage4831023II", "spell_name": "Fire Bolt", "spell_level": 0},
+    {"type": "use_save_item", "caster_uuid": "Actor.ddbMage4831023II", "item_name": "Fireball", "target_token_ids": ["tg"]},
+    {"type": "grapple", "grappler_uuid": "t2", "target_uuid": "Actor.grazen"},
+    {"type": "roll", "formula": "1d20+4", "speaker": "Bandit", "flavor": "Scimitar attack"},
+])
+def test_dodge_applies_and_nobody_else_attacks(table, npc_attack):
+    harm = {"type": "update_hp", "actor_uuid": "Actor.grazen", "damage": 7}
+    assert table.say(DODGE_TEXT, npc_attack, harm) == [DODGE]
+    assert table.said() == ["Grazen braces."]      # not the draft, which described the refused attack
+    asked = table.llm.generate.await_args.kwargs["user_message"]
+    assert "No NPC attacked" in asked and "dodging" in asked and "attack_with_item" not in asked
+    table.fight.advance_pc_turn.assert_called_once()
+
+
+def test_the_second_players_dodge_is_theirs(table):
+    table.fight.awaiting_pc = BITI
+    sent = table.say("I Dodge. End turn", attack("Actor.ddbMage4831023II", "tb", "Fire Bolt"), user="u-b", name="Biti")
+    assert sent == [{**DODGE, "actor_uuid": "Actor.biti"}]
+
+
+@pytest.mark.parametrize("attacker", ["Actor.grazen", "grazen", "tg", "Grazen", "Scene.s.Token.tg.Actor.grazen"])
+def test_the_acting_characters_own_attack_goes_through(table, attacker):
+    own = attack(attacker, "t1", "Axe")
+    hit = {"type": "update_hp", "actor_uuid": BANDIT["actorUuid"], "damage": 5}
+    assert table.say("I attack the bandit", own, hit) == [own, hit]
+
+
+def test_two_tokens_of_one_actor_are_told_apart(table):
+    """An enemy copy of a character shares its base actor id."""
+    table.fight._npc_tokens = [{"id": "t9", "name": "Grazen", "actorUuid": "Scene.s.Token.t9.Actor.grazen"}]
+    own = attack("Actor.grazen", "t9")
+    assert table.say("I attack my double", own, attack("Scene.s.Token.t9.Actor.grazen"), attack("Grazen")) == [own]
+
+
+def test_a_retry_cannot_bring_the_attack_back(table):
+    table.failures = ["move_token"]
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    table.llm.generate.return_value = {"actions": [
+        {**move, "x": 3}, attack("Actor.ddbBandit5194915"), attack("Actor.biti", "t1"), DODGE,
+        {"type": "narrate", "text": "The bandit cuts you."}]}
+    assert table.say(DODGE_TEXT, move) == [DODGE, move, {**move, "x": 3}]
+    assert "The bandit cuts you." not in table.said()
+
+
+def test_a_failed_dodge_can_be_retried_once(table):
+    table.failures = ["apply_condition"]
+    table.llm.generate.return_value = {"actions": [{**DODGE, "actor_uuid": "Grazen", "duration": "1 minute"}, DODGE]}
+    assert table.say(DODGE_TEXT) == [DODGE, DODGE]
+
+
+@pytest.mark.parametrize("text,moved,allowed", [
+    ("I back away from the bandit", True, True), ("I hold", False, False),
+    ("I Disengage and back away", True, False),
+])
+def test_an_npc_gets_one_opportunity_attack_only_when_the_character_leaves(table, text, moved, allowed):
+    move = {"type": "move_token", "token_id": "tg", "x": 1, "y": 2}
+    chance = opportunity(BANDIT["actorUuid"])
+    sent = table.say(text, *([move] if moved else []), chance, chance, opportunity("Actor.biti"),
+                     opportunity(MAGE["actorUuid"], "Actor.biti"))
+    assert sent == [*([move] if moved else []), *([chance] if allowed else [])]
+
+
+def test_an_npc_may_answer_with_a_reaction_spell(table):
+    shield = {"type": "cast_spell", "actor_uuid": "Actor.ddbMage4831023II", "spell_name": "Shield", "spell_level": 1}
+    own = attack("Actor.grazen", "tm")
+    assert table.say("I attack the mage", own, shield) == [own, shield]
+
+
+def test_a_reaction_belongs_to_the_player_who_declared_it(table):
+    table.fight.awaiting_pc, table.fight.reaction_window_open = None, True
+    own = [attack("Actor.biti", "t1"), opportunity("Actor.biti", "t1"),
+           {"type": "cast_spell", "actor_uuid": "Actor.biti", "spell_name": "Hellish Rebuke", "spell_level": 1}]
+    sent = table.say("I strike back as my reaction", *own, attack("Actor.grazen", "t1"), attack("t1", "tb"),
+                     user="u-b", name="Biti")
+    assert sent == own
+
+
+def test_dodge_out_of_turn_or_by_an_unknown_author_does_nothing(table):
+    assert table.say("I Dodge", DODGE, user="u-b", name="Biti") == []
+    assert table.say("I Dodge", DODGE, attack("Actor.grazen", "t1"), user="u-x", name="Grazen") == []
+
+
+def test_dodge_happens_once_a_turn_and_costs_the_action(table):
+    assert table.say("I Dodge", {**DODGE, "duration": None}, DODGE, attack("Actor.grazen", "t1")) == [DODGE]
+    assert table.say("I Dodge. End turn", DODGE) == []
+    table.fight.turn_key = (2, 0)
+    assert table.say("I Dodge. End turn") == [DODGE]
+
+
+def test_the_models_own_dodge_counts_when_the_wording_was_unusual(table):
+    model = {**DODGE, "condition": "Dodging", "duration": None}
+    assert table.say("I keep my shield up and avoid every blow", model) == [DODGE]
+    assert table.say("I wait", {**DODGE, "actor_uuid": "Actor.ddbMage4831023II"}) == []
+
+
+def test_a_dodge_is_not_applied_on_a_later_turn(table):
+    """The model can answer after the turn timed out."""
+    context = table._turn_context
+
+    async def slow(_):
+        table.fight.turn_key = (1, 1)
+        return await context(_)
+
+    table._turn_context = slow
+    assert table.say(DODGE_TEXT) == []
+
+
+def test_the_model_is_told_whose_turn_it_is_only_in_a_fight(table):
+    table.say("I wait")
+    assert "never attack, cast or roll for them" in table.prompt and '"dodging"' in table.prompt
+    table.state_tracker.state.mode = "exploration"
+    table._exploration = None
+    ambush = attack("Actor.ddbBandit5194915")
+    assert table.say("I Dodge", ambush) == [ambush]
+    assert "Combat is running" not in table.prompt
+
+
+def test_an_npc_goal_woken_by_a_player_turn_cannot_attack_mid_fight(table, monkeypatch):
+    npc = SimpleNamespace(npc_name="Bandit", goals=[SimpleNamespace(status="pending", priority=1, matches=lambda e: True)])
+    table._npc_registry = SimpleNamespace(list_npcs=lambda: [npc])
+    act = AsyncMock(return_value=[SimpleNamespace(action=attack("t1")), SimpleNamespace(action={"type": "speak", "text": "Yield!"})])
+    monkeypatch.setattr("foundry.chat_listener.NPCAgent", lambda *a: SimpleNamespace(act=act))
+    table._record_action_resolved_events = AsyncMock()
+    asyncio.run(table._maybe_trigger_npc_agents("s", "", {}))
+    assert [a["type"] for a in table.sent] == ["speak"]
+
+
+@pytest.mark.parametrize("text", [
+    DODGE_TEXT, "I dodge", "Dodge.", "Dodge and end turn", "I'll dodge this turn", "I’m going to dodge.",
+    "I take the Dodge action. End turn.", "I move behind the crate and take the Dodge action", "I use my action to dodge",
+    "Okay, I dodge, staying near Biti. I'm done", "I dodge. How many bandits are left?", 'I dodge. "Attack me!" I yell.',
+])
+def test_plain_dodge_declarations(text):
+    assert _declares_dodge(text)
+
+
+@pytest.mark.parametrize("text", [
+    "", "Do I dodge?", "Can I take the Dodge action?", "I dodge the question", "I dodge behind the pillar",
+    "I don't dodge", "I do not take the Dodge action", "I dodged last round", "If he swings, I dodge",
+    "I dodge if he swings", "I dodge and attack the bandit", "I attack, then dodge", "I dodge and weave through them",
+    "Dodge, Biti!", "Dodge!", '"I dodge!" is what a coward says', "I dodge. Never mind", "You should take the Dodge action",
+    "I think you take the Dodge action", "I look for the dodgy merchant", "Biti dodges", "I cast Fire Bolt",
+])
+def test_other_uses_of_the_word_are_left_to_the_model(text):
+    assert not _declares_dodge(text)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("statuses,expected", [
+    ([], False), (["dodging"], True), (["dodging", "incapacitated"], False), (["dodging", "grappled"], False)])
+def test_attacks_on_a_dodging_character_have_disadvantage(statuses, expected):
+    js = """
+    let asked;
+    const activity = {type: "attack", rollAttack: async c => { asked = c; return [{total: 1, isFumble: true}]; }};
+    const actor = {name: "Bandit", items: [{name: "Scimitar", system: {activities: {contents: [activity]}}}]};
+    const statuses = new Set(STATUSES);
+    const target = {name: "Grazen", statuses, hasConditionEffect: () => statuses.has("grappled"),
+                    system: {attributes: {ac: {value: 15}, hp: {value: 9}}}};
+    const fromUuid = async () => actor, ChatMessage = {create: async () => {}};
+    const canvas = {tokens: {placeables: [{id: "tg", actor: target, setTarget() {}}]}};
+    (async () => {SCRIPT})().then(() => console.log(asked.disadvantage));
+    """.replace("STATUSES", json.dumps(statuses)).replace("SCRIPT", scripts.resolve_item_attack("Actor.b", "Scimitar", "tg"))
+    out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=10)
+    assert out.stdout.strip() == str(expected).lower(), out.stderr

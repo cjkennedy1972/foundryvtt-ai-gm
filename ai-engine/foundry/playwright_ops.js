@@ -188,6 +188,10 @@
           const available = (CONFIG.statusEffects || []).map(s => s.id).join(",");
           throw new Error(`Unknown status effect: '${d.statusId}'. Available: ${available}`);
         }
+        // During a fight dnd5e keeps an expired effect on the sheet, which would refuse the next one.
+        const expired = Array.from(actor.effects ?? []).filter(e =>
+          d.statusId === "dodging" && e.duration?.expired && e.statuses?.size === 1 && e.statuses.has("dodging"));
+        if (expired.length) await actor.deleteEmbeddedDocuments("ActiveEffect", expired.map(e => e.id));
         if (actor.effects?.find(e => e.statuses?.has(d.statusId))) {
           throw new Error(`Actor '${actor.name}' already has status '${d.statusId}'`);
         }
@@ -197,7 +201,10 @@
         // Durations arrive as text ("1 minute", "3 rounds"); anything else lasts until removed.
         const time = /(\d+)\s*(second|round|turn|minute|hour|day)s?\b/i.exec(d.duration ?? "");
         if (created && time) {
-          await created.update({duration: {value: Number(time[1]), units: `${time[2].toLowerCase()}s`}});
+          const duration = {value: Number(time[1]), units: `${time[2].toLowerCase()}s`};
+          // Dodge lasts until the creature's next turn. Without this Foundry ends it when the round turns over.
+          if (d.statusId === "dodging") duration.expiry = "turnStart";
+          await created.update({duration});
         }
       } else {
         [created] = await actor.createEmbeddedDocuments("ActiveEffect", [d.effectData]);

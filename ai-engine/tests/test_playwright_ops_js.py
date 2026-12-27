@@ -62,6 +62,29 @@ def test_add_effect_toggles_the_status_once_and_applies_a_readable_duration(text
     assert duration == expected
 
 
+def test_a_dodge_lasts_until_the_next_turn_and_replaces_only_an_expired_one():
+    log = _run("""
+      const log = []; let n = 0;
+      const actor = {uuid: 'Actor.a', name: 'A', effects: [],
+        deleteEmbeddedDocuments: async (_, ids) => {
+          log.push(['delete', ids]); actor.effects = actor.effects.filter(e => !ids.includes(e.id)); },
+        toggleStatusEffect: async id => { const e = {id: `e${++n}`, statuses: new Set([id]), duration: {}};
+          e.update = async d => { log.push(['duration', d.duration]); Object.assign(e.duration, d.duration); };
+          actor.effects.push(e); }};
+      globalThis.CONFIG = {statusEffects: [{id: 'dodging'}]};
+      globalThis.fromUuid = async () => actor;
+      const dodge = () => window.__aigmOps.addEffect({uuid: 'Actor.a', statusId: 'dodging', duration: '1 round'});
+      await dodge();
+      await dodge().catch(e => log.push(['refused']));
+      actor.effects[0].duration.expired = true;
+      await dodge();
+      actor.effects.push({id: "other", duration: {expired: true}, statuses: new Set(["dodging", "blessed"])});
+      await dodge().catch(e => log.push(["refused"]));
+      return log;""")
+    lasts = ["duration", {"value": 1, "units": "rounds", "expiry": "turnStart"}]
+    assert log == [lasts, ["refused"], ["delete", ["e1"]], lasts, ["refused"]]
+
+
 def _move_token_script():
     client, sent = FoundryClient(), []
 
