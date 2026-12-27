@@ -896,8 +896,10 @@ class GameLoop:
         if not content:
             return False
 
-        # Exclude system messages
-        if inner.get("type") == "system":
+        # Foundry posts our combat summaries under the actor's alias. The
+        # same actor can also be a player, so filter by origin, never by name.
+        world_flags = (inner.get("flags") or {}).get("world") or {}
+        if inner.get("type") == "system" or world_flags.get("aigmCombatResult") is True:
             return False
 
         # Whisper handling: a player whispering the GM a secret action or rules

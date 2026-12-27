@@ -249,3 +249,12 @@ def test_attack_transcript_records_survival_without_revealing_hp(initial, surviv
     card = subprocess.check_output(["node", "-e", js], text=True, timeout=10)
     assert ("survives the hit" in card) is survives
     assert "85" not in card and "100" not in card
+
+
+def test_combat_result_cards_mark_their_origin():
+    for js in (
+        scripts.resolve_item_attack("Actor.bandit", "Scimitar", "t1"),
+        scripts.resolve_item_save("Actor.mage", "Breath", ["t1"], ["t1"]),
+        scripts.resolve_environmental_save("Dexterity", 12, "2d6", True, ["t1"], ["t1"]),
+    ):
+        assert "ChatMessage.create({flags: {world: {aigmCombatResult: true}}" in js

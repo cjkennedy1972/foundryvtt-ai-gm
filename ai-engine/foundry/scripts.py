@@ -148,7 +148,7 @@ const survival = targetActor.system.attributes.hp.value > 0 ? " The target survi
 const flavor = hit
     ? `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: ${{isCrit ? 'CRITICAL HIT!' : 'Hit!'}} (${{attackTotal}} vs AC ${{targetAc}}) \\u2014 ${{damageTotal}} ${{damageTypes.join('/')}} damage to ${{targetActor.name}}.${{survival}}`
     : `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: Miss. (${{attackTotal}} vs AC ${{targetAc}})`;
-await ChatMessage.create({{content: flavor, speaker: {{alias: actor.name}}}});
+await ChatMessage.create({{flags: {{world: {{aigmCombatResult: true}}}}, content: flavor, speaker: {{alias: actor.name}}}});
 
 return {{
     ok: true, hit, isCrit, attackTotal, targetAc,
@@ -245,7 +245,7 @@ const summary = results.map(r => r.deferred
     : r.error ? `${{r.tokenId}}: ${{r.error}}`
     : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
 ).join('; ');
-await ChatMessage.create({{content: `<b>${{actor.name}}</b> uses <b>${{item.name}}</b>: ${{summary}}`, speaker: {{alias: actor.name}}}});
+await ChatMessage.create({{flags: {{world: {{aigmCombatResult: true}}}}, content: `<b>${{actor.name}}</b> uses <b>${{item.name}}</b>: ${{summary}}`, speaker: {{alias: actor.name}}}});
 
 return {{ok: true, itemName: item.name, ability, dc, results}};
 """
@@ -329,7 +329,7 @@ const summary = results.map(r => r.deferred
     : r.error ? `${{r.tokenId}}: ${{r.error}}`
     : `${{r.targetName}}: ${{r.resisted ? 'saved with Legendary Resistance' : r.success ? 'saved' : 'failed'}} (${{r.saveTotal}})${{r.damageDealt ? `, ${{r.damageDealt}} damage` : ''}}`
 ).join('; ');
-await ChatMessage.create({{content: summary, speaker: {{alias: 'GM'}}}});
+await ChatMessage.create({{flags: {{world: {{aigmCombatResult: true}}}}, content: summary, speaker: {{alias: 'GM'}}}});
 
 return {{ok: true, ability, dc, results}};
 """
