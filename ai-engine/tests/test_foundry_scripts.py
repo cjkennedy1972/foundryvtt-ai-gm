@@ -229,3 +229,23 @@ def test_discovery_and_missing_item_hint_include_every_attack_activity():
     initial, hint, expanded = json.loads(subprocess.check_output(["node", "-e", js], timeout=10))
     assert initial == hint == ["Bite", "Acid"]
     assert expanded == ["Spear", "Bolt", "Bite", "Acid"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.parametrize("initial, survives", [(100, True), (15, False)])
+def test_attack_transcript_records_survival_without_revealing_hp(initial, survives):
+    js = """
+    const activity = {type: "attack", rollAttack: async () => [{total: 18}],
+        rollDamage: async () => [{total: 15, options: {type: "force"}}]};
+    const actor = {name: "Rovina", items: [{name: "Arcane Burst", system: {activities: {contents: [activity]}}}]};
+    const hp = {value: INITIAL};
+    const target = {name: "Bandit", system: {attributes: {hp, ac: {value: 12}}},
+        calculateDamage: () => ({amount: 15}), applyDamage: async () => {hp.value -= 15;}};
+    const fromUuid = async () => actor;
+    const canvas = {tokens: {placeables: [{id: "t", actor: target, setTarget() {}}]}};
+    const ChatMessage = {create: async ({content}) => console.log(content)};
+    (async () => {SCRIPT})();
+    """.replace("INITIAL", str(initial)).replace("SCRIPT", scripts.resolve_item_attack("Actor.x", "Arcane Burst", "t"))
+    card = subprocess.check_output(["node", "-e", js], text=True, timeout=10)
+    assert ("survives the hit" in card) is survives
+    assert "85" not in card and "100" not in card

@@ -143,8 +143,10 @@ if (hit) {{
 }}
 targetPlaceable.setTarget(false, {{releaseOthers: false}});
 
+// This card also enters the session transcript. Record survival without disclosing HP.
+const survival = targetActor.system.attributes.hp.value > 0 ? " The target survives the hit." : "";
 const flavor = hit
-    ? `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: ${{isCrit ? 'CRITICAL HIT!' : 'Hit!'}} (${{attackTotal}} vs AC ${{targetAc}}) \\u2014 ${{damageTotal}} ${{damageTypes.join('/')}} damage to ${{targetActor.name}}.`
+    ? `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: ${{isCrit ? 'CRITICAL HIT!' : 'Hit!'}} (${{attackTotal}} vs AC ${{targetAc}}) \\u2014 ${{damageTotal}} ${{damageTypes.join('/')}} damage to ${{targetActor.name}}.${{survival}}`
     : `<b>${{actor.name}}</b> attacks with <b>${{item.name}}</b>: Miss. (${{attackTotal}} vs AC ${{targetAc}})`;
 await ChatMessage.create({{content: flavor, speaker: {{alias: actor.name}}}});
 
