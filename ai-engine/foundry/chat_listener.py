@@ -1021,7 +1021,16 @@ class GameLoop:
         if prompt:
             question = params.get("question", "")
             if re.search(r"\b(roll|check|save|saving throw|dc)\b", question, re.I):
-                self._pending_checks[result["player_id"]] = question
+                uid = result["player_id"]
+                active = getattr(self._combat_loop, "awaiting_pc", None)
+                if (isinstance(active, dict)
+                        and self.state_tracker.state.player_actors.get(active.get("name")) == uid
+                        and re.search(r"\bdamage\b", question, re.I)
+                        and not re.search(r"\b(?:attack roll|roll (?:your |an? )?attack|to hit|save|check)\b", question, re.I)):
+                    self._pending_checks.pop(uid, None)
+                    self._pending_damage_turn = (self._turn_identity(), uid)
+                else:
+                    self._pending_checks[uid] = question
             return
         check = result.get("skill") or result.get("ability") or result.get("item") or result["type"]
         if result.get("ability"):
@@ -2026,6 +2035,11 @@ class GameLoop:
                     self._pending_attack_turn = key
                 if declared or _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
                     self._pending_roll_turn = key
+                    if attack_answer and any(
+                        re.search(r"\broll (?:your |the )?damage\b", a.get("text") or "", re.I)
+                        for a in actions if a.get("type") in ("narrate", "speak")
+                    ):
+                        self._pending_damage_turn = (key, user_id)
                 elif damage_answer and not any(
                     result.get("type") == "update_hp" and result.get("success")
                     for result in results if isinstance(result, dict)

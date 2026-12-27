@@ -1225,3 +1225,26 @@ async def test_pending_damage_does_not_leak_to_next_turn(reply, monkeypatch):
     loop.turn_key = (3, 2)
     text = ll._describe_rolls({"user": "chris", "rolls": [{"total": 18, "formula": "1d20 + 4"}]}, "Grazen")
     assert "damage" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("done", [True, False])
+async def test_model_damage_whisper_is_not_a_pending_d20(done, monkeypatch):
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8)
+    ll, loop = _combat(8)
+    loop.awaiting_pc = {"name": "Grazen"}
+    ll.state_tracker.state.player_actors = {"Grazen": "chris"}
+    ll._pending_roll_turn = ll._turn_identity()
+    ll._remember_check({"type": "prompt_player", "player_id": "chris", "success": True,
+                        "_audit": {"params": '{"question":"Hit! Roll damage."}'}})
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    reply = "Done" if done else ll._describe_rolls(
+        {"user": "chris", "rolls": [{"formula": "1d6", "total": 6}]}, "Grazen")
+    await ll._process_combat_input(reply, "Grazen", "S", "C")
+    if not done:
+        assert "update_hp" in ll._process_player_input.await_args.args[3]
+        ll.narrative_sink.narration.assert_awaited_once()
+    assert ll._pending_damage_turn is None
+    loop.turn_key = (4, 1)
+    attack = ll._describe_rolls({"user": "chris", "rolls": [{"formula": "1d20 + 4", "total": 18}]}, "Grazen")
+    assert "damage" not in attack
