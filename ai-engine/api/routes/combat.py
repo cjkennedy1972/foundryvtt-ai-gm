@@ -60,7 +60,7 @@ async def start_combat_endpoint(state: AppState = Depends(get_app_state)):
 @router.post("/stop", response_model=dict)
 async def stop_combat_endpoint(state: AppState = Depends(get_app_state)):
 
-    """Stop the combat loop and end the encounter in Foundry and the engine."""
+    """Stop the combat loop, end the encounter in Foundry and the engine, and silence the fight's narration."""
     if state.combat_loop:
         try:
             await state.combat_loop.stop(end_encounter=True)

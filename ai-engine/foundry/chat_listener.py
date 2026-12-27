@@ -973,6 +973,15 @@ class GameLoop:
             if not is_roll and not await self._is_player_message(inner):
                 return
 
+            # Reject a stray completion before it interrupts the table's audio.
+            # Ownership is checked again under the turn lock in case initiative changes.
+            if (self._END_TURN.fullmatch(content.strip())
+                    and self.state_tracker.state.mode == "combat"
+                    and self._combat_loop and self._combat_loop.is_running
+                    and not self._owns_current_turn(inner)):
+                logger.info("Ignoring out-of-turn completion from %s", speaker)
+                return
+
             prologue_interrupt = getattr(self.foundry, "_prologue_interrupt_event", None)
             if isinstance(prologue_interrupt, asyncio.Event) and not prologue_interrupt.is_set():
                 prologue_interrupt.set()

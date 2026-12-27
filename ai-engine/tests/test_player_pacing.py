@@ -317,3 +317,44 @@ def test_a_real_scene_change_is_still_a_scene_change():
 
     listener.state_tracker.set_scene.assert_awaited_once_with("The Gatehouse")
     listener._note_player_activity.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_non_owner_done_does_not_interrupt_table_audio(monkeypatch):
+    listener, loop = _combat_listener()
+    listener.state_tracker.state.mode = "combat"
+    listener._is_player_message = AsyncMock(return_value=True)
+    listener.foundry._prologue_interrupt_event = asyncio.Event()
+    stop = AsyncMock()
+    monkeypatch.setattr(playback, "stop_playback", stop)
+    await listener.handle_message({"content": "Done.", "speaker": {"alias": "Sara"}, "author": {"id": "u-sara"}})
+    listener._is_player_message.assert_awaited_once()
+    stop.assert_not_awaited()
+    assert not listener.foundry._prologue_interrupt_event.is_set()
+    loop.advance_pc_turn.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content,owner,processed", [
+    ("Done", True, True),
+    ("Pass", False, False),
+    ("I cast Shield. Done", False, True),
+])
+async def test_combat_audio_interruption_respects_owner_and_reactions(monkeypatch, content, owner, processed):
+    listener, loop = _combat_listener(awaiting=owner)
+    loop.reaction_window_open = not owner
+    listener.state_tracker.state.mode = "combat"
+    listener._is_player_message = AsyncMock(return_value=True)
+    listener._run_turn = AsyncMock()
+    listener._reset_idle_timer = MagicMock()
+    stop = AsyncMock()
+    monkeypatch.setattr(playback, "stop_playback", stop)
+    await listener.handle_message({"content": content, "speaker": {"alias": "Chris"}, "author": {"id": "u-chris"}})
+    assert loop.reaction_declared is (processed and not owner)
+    if processed:
+        stop.assert_awaited_once()
+        listener._run_turn.assert_awaited_once()
+        assert listener._run_turn.await_args.kwargs.get("owner", True) is owner
+    else:
+        stop.assert_not_awaited()
+        listener._run_turn.assert_not_awaited()

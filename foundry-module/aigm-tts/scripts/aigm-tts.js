@@ -133,12 +133,18 @@ function _speak(payload) {
   }
 }
 
+let voiceGeneration = 0;
+const browserVoices = new Set();
+const isVoice = src => /^(https?:\/\/[^/]+)?\/audio\/(narr|npc)_/.test(src);
+
 function _stop() {
+  voiceGeneration++;
+  for (const audio of browserVoices) audio.pause();
+  browserVoices.clear();
   try { window.speechSynthesis?.cancel?.(); } catch (e) { /* ignore */ }
   // The engine's voice clips, which it serves from /audio/. Music and other sounds play on.
-  // ponytail: a clip still loading is not in this list and plays its one sentence.
   for (const sound of game.audio?.playing?.values() ?? []) {
-    if (/^(https?:\/\/[^/]+)?\/audio\/(narr|npc)_/.test(sound.src)) sound.stop();
+    if (isVoice(sound.src)) sound.stop();
   }
 }
 
@@ -162,14 +168,26 @@ function _playUrl(payload) {
     const AH = globalThis.foundry?.audio?.AudioHelper
       ?? (typeof AudioHelper !== "undefined" ? AudioHelper : null);
     if (AH) {
-      AH.play({ src: payload.url, volume: vol, loop: false }, false);
+      // A clip still loading at stop time is absent from game.audio.playing.
+      const generation = voiceGeneration;
+      Promise.resolve(AH.play({ src: payload.url, volume: vol, loop: false }, false))
+        .then(sound => {
+          if (generation !== voiceGeneration && isVoice(payload.url)) return sound?.stop?.();
+        })
+        .catch(error => console.warn("[aigm-tts] audio playback failed", error));
       return;
     }
     const a = new Audio(payload.url);
     a.volume = vol;
+    const forget = () => browserVoices.delete(a);
+    if (isVoice(payload.url)) {
+      browserVoices.add(a);
+      a.addEventListener("ended", forget, { once: true });
+      a.addEventListener("error", forget, { once: true });
+    }
     // Console log only; a stray % in the text can at most garble the message.
     // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
-    a.play().catch((e) => console.warn(`[${MODULE_ID}] audio play blocked`, e));
+    a.play().catch((e) => { forget(); console.warn("[aigm-tts] audio play blocked", e); });
   } catch (e) {
     // Console log only; a stray % in the text can at most garble the message.
     // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
@@ -235,6 +253,7 @@ Hooks.once("socketlib.ready", () => {
     speakLocal: (payload) => _speak(payload),
     /** Play a pre-generated audio URL on every client (server-TTS path). */
     playUrlAll: (payload) => socket.executeForEveryone("playUrl", payload),
+    tracksPendingVoice: true,
     /** Cancel any in-progress speech everywhere. */
     stopAll: () => socket.executeForEveryone("stop"),
     /** Refresh and return the local browser voice list (for debugging). */

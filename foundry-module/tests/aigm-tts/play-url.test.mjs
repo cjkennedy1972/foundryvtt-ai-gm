@@ -17,7 +17,11 @@ globalThis.game = {
   },
 };
 globalThis.foundry = { audio: { AudioHelper: { play: (o) => played.push(o.src) } } };
-globalThis.socketlib = { registerModule: () => ({ register: (n, fn) => { registered[n] = fn; } }) };
+const broadcasts = [];
+globalThis.socketlib = { registerModule: () => ({
+  register: (n, fn) => { registered[n] = fn; },
+  executeForEveryone: (...args) => broadcasts.push(["everyone", ...args]),
+}) };
 await import("../../aigm-tts/scripts/aigm-tts.js");
 hooks.init();
 hooks["socketlib.ready"]();
@@ -58,4 +62,50 @@ test("stop ends the engine's voice clips and leaves other sounds playing", () =>
   ].map((src, i) => [i, sound(src)])) };
   registered.stop.call({ socketdata: { userId: "gm" } });
   assert.deepEqual(stopped, ["http://localhost:18080/audio/narr_1.wav", "https://gm.example/audio/npc_Elf_2.wav"]);
+});
+
+test("stop silences a late voice load but leaves the next line and ambient audio alone", async (t) => {
+  const stopped = [];
+  const pending = [];
+  game.audio = { playing: new Map() };
+  t.mock.method(foundry.audio.AudioHelper, "play", ({ src }) =>
+    new Promise(resolve => pending.push(() => resolve({ stop: () => stopped.push(src) }))));
+  play("/audio/narr_old.wav");
+  play("/audio/ambient.ogg");
+  registered.stop.call({ socketdata: { userId: "gm" } });
+  play("/audio/npc_next.wav");
+  pending.reverse().forEach(resolve => resolve());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(stopped, ["/audio/narr_old.wav"]);
+});
+
+test("stop pauses pending browser voice audio once and ignores completed clips", () => {
+  const helper = foundry.audio.AudioHelper;
+  const original = globalThis.Audio;
+  const clips = [];
+  try {
+    foundry.audio.AudioHelper = null;
+    globalThis.Audio = class extends EventTarget {
+      constructor() { super(); this.pauses = 0; clips.push(this); }
+      play() { return Promise.resolve(); }
+      pause() { this.pauses++; }
+    };
+    play("/audio/npc_done.wav");
+    clips[0].dispatchEvent(new Event("ended"));
+    play("/audio/narr_pending.wav");
+    play("/audio/ambient.ogg");
+    for (let i = 0; i < 2; i++) registered.stop.call({ socketdata: { userId: "gm" } });
+    assert.deepEqual(clips.map(clip => clip.pauses), [0, 1, 0]);
+  } finally {
+    foundry.audio.AudioHelper = helper;
+    globalThis.Audio = original;
+  }
+});
+
+test("the module advertises pending voice cancellation for public clips", () => {
+  const api = game.modules.get("aigm-tts").api;
+  assert.equal(api.tracksPendingVoice, true);
+  const payload = { url: "/audio/npc_message.wav" };
+  api.playUrlAll(payload);
+  assert.deepEqual(broadcasts, [["everyone", "playUrl", payload]]);
 });
