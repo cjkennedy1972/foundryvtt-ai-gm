@@ -389,9 +389,17 @@ async def shutdown(state) -> None:
             logger.exception("Error closing %s during shutdown", label)
 
     if getattr(state, "chat_listener", None):
+        # Latch the one-way closing flag synchronously, before any await, so a
+        # Foundry unpause hook, GM resume, or new turn cannot restart work while
+        # pause() is draining in-flight tasks against dependencies being closed.
+        state.chat_listener.begin_shutdown()
+        # Pause first so in-flight turns and compaction are cancelled/drained
+        # before any dependency they may touch (notably the DB) is closed.
+        # stop() then handles idle-timer/listener cleanup.
+        await _close("chat listener pause", state.chat_listener.pause)
         await _close("chat listener", state.chat_listener.stop)
     if getattr(state, "combat_loop", None):
-        await _close("combat loop", state.combat_loop.stop)
+        await _close("combat loop", state.combat_loop.shutdown)
     if getattr(state, "reinforcement_mgr", None):
         await _close("reinforcement manager", state.reinforcement_mgr.stop)
     if getattr(state, "foundry_client", None):

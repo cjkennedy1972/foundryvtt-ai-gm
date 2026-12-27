@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from datetime import datetime, timezone
@@ -534,10 +535,46 @@ async def push_canon_fact_live(campaign_folder: Path, text: str, llm_manager) ->
     return canon_file
 
 
+# One lock per Journal/ folder serializes recap target selection, the same
+# read-modify-write hazard _get_canon_lock guards for Canon.md: two sessions
+# ending the same day must not both claim the dated legacy filename.
+_recap_file_locks: Dict[str, asyncio.Lock] = {}
+
+_SESSION_ID_RE = re.compile(r"^session_id:\s*`([^`]+)`", re.MULTILINE)
+_RECAP_DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+
+def _get_recap_lock(journal_dir: Path) -> asyncio.Lock:
+    key = str(journal_dir)
+    lock = _recap_file_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _recap_file_locks[key] = lock
+    return lock
+
+
+def _recap_session_id(content: str) -> Optional[str]:
+    match = _SESSION_ID_RE.search(content or "")
+    return match.group(1) if match else None
+
+
+def _safe_session_slug(session_id: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", (session_id or "").strip()).strip("-._")
+    return slug[:80] or "session"
+
+
 async def save_session_recap(campaign_folder: Path, session_id: str, summary_text: str) -> Path:
     """Write a session-end recap to the vault as its own dated journal file,
     mirroring save_journal_entries()'s Journal/ folder but as a fresh file per
     session rather than a regenerate-from-campaign_data entry.
+
+    Same-day sessions each keep their own file: the first session of a day
+    uses the legacy ``Session Recap - <date>.md`` name, and a later distinct
+    session that day gets ``Session Recap - <date> - <session_id>.md`` so an
+    empty recap can never overwrite a full one. Re-exporting the same
+    session updates its existing file in place (matched by the embedded
+    ``session_id:`` line, including a legacy dated note), so repeated
+    exports are idempotent and legacy dated notes are never clobbered.
 
     Args:
         campaign_folder: Path to the campaign folder.
@@ -551,15 +588,39 @@ async def save_session_recap(campaign_folder: Path, session_id: str, summary_tex
     journal_dir.mkdir(parents=True, exist_ok=True)
 
     date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    recap_file = journal_dir / f"Session Recap - {date_str}.md"
 
-    content = f"""# Session Recap — {date_str}
+    def _write() -> Path:
+        legacy_file = journal_dir / f"Session Recap - {date_str}.md"
+        target: Optional[Path] = None
+        if session_id:
+            for candidate in sorted(journal_dir.glob("Session Recap*.md")):
+                try:
+                    existing = candidate.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if _recap_session_id(existing) == session_id:
+                    target = candidate
+                    break
+        if target is None:
+            if not session_id or not legacy_file.exists():
+                target = legacy_file
+            else:
+                candidate = journal_dir / f"Session Recap - {date_str} - {_safe_session_slug(session_id)}.md"
+                counter = 2
+                while candidate.exists():
+                    candidate = journal_dir / f"Session Recap - {date_str} - {_safe_session_slug(session_id)}-{counter}.md"
+                    counter += 1
+                target = candidate
+        heading_date = date_str
+        date_match = _RECAP_DATE_RE.search(target.name)
+        if date_match:
+            heading_date = date_match.group(1)
+        content = f"# Session Recap — {heading_date}\n\nsession_id: `{session_id}`\n\n{summary_text}\n"
+        target.write_text(content, encoding="utf-8")
+        return target
 
-session_id: `{session_id}`
-
-{summary_text}
-"""
-    await asyncio.to_thread(recap_file.write_text, content, encoding="utf-8")
+    async with _get_recap_lock(journal_dir):
+        recap_file = await asyncio.to_thread(_write)
     logger.info(f"Saved session recap to {recap_file}")
 
     return recap_file

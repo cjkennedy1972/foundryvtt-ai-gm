@@ -299,10 +299,21 @@
       return (game.scenes?.get(scene.id) ?? scene).toObject();
     },
     getScene: (d) => {
-      if (d.all) return (game.scenes?.contents ?? []).map(s => s.toObject(true));
+      const serializeScene = (scene) => {
+        const obj = scene.toObject(true);
+        if (Array.isArray(obj.tokens) && scene.tokens) {
+          obj.tokens = obj.tokens.map(tok => {
+            const actor = scene.tokens.get?.(tok._id ?? tok.id)?.actor;
+            if (!actor) return tok;
+            return {...tok, actorName: actor.name, actorType: actor.type, hasPlayerOwner: actor.hasPlayerOwner};
+          });
+        }
+        return obj;
+      };
+      if (d.all) return (game.scenes?.contents ?? []).map(serializeScene);
       const scene = d.name ? game.scenes?.find(s => s.name.toLowerCase() === d.name.toLowerCase()) : sceneFor(d);
       if (!scene) throw new Error("Scene not found");
-      return scene.toObject(true);
+      return serializeScene(scene);
     },
     getCanvasDocuments: (d) => {
       const scene = requireScene(d);

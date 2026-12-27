@@ -819,11 +819,42 @@ def _combat(quiet, owner=True, content="I swing", **kw):
     loop = MagicMock()
     loop.is_running = True
     loop.reaction_declared = False
+    loop.reaction_window_open = False
     ll = make(combat_loop=loop)
+    ll.state_tracker.state.mode = "combat"
     ll._process_player_input = AsyncMock(return_value=([], []))
     ll._record_exchange = AsyncMock()
     ll._schedule_turn_end = MagicMock()
     return ll, loop
+
+
+def test_out_of_turn_done_is_ignored_but_reaction_window_input_is_processed():
+    ll, loop = _combat(8.0)
+    asyncio.run(ll._process_combat_input("Done", "Biti", "S", "C", owner=False))
+    ll._process_player_input.assert_not_awaited()
+    ll._record_exchange.assert_not_awaited()
+
+    loop.reaction_window_open = True
+    asyncio.run(ll._process_combat_input("Done.", "Biti", "S", "C", owner=False))
+    ll._process_player_input.assert_not_awaited()
+    asyncio.run(ll._process_combat_input("I use my reaction", "Biti", "S", "C", owner=False))
+    ll._process_player_input.assert_awaited_once()
+    assert ll._process_player_input.await_args.kwargs["advance_turn"] is False
+
+
+def test_player_scene_changes_are_blocked_during_combat():
+    ll, loop = _combat(8.0)
+    actions = [
+        {"type": "switch_scene", "scene_name": "Map 2.2"},
+        {"type": "setup_scene", "scene_name": "Map 2.2"},
+        {"type": "generate_map"},
+        {"type": "generate_map", "switch_to_scene": False},
+        {"type": "roll", "speaker": "Grazen"},
+    ]
+    assert ll._without_combat_scene_changes(actions) == actions[3:]
+
+    loop.is_running = False
+    assert ll._without_combat_scene_changes(actions) == actions
 
 
 def test_combat_input_end_turn_phrase_advances_and_plain_message_schedules_quiet_timer(monkeypatch):

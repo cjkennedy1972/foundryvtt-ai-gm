@@ -288,6 +288,13 @@ class FoundryChatTransport:
 class GameLoop:
     """Transport-neutral game loop that routes normalized messages to the AI."""
 
+    # During shutdown, let an in-flight turn finish briefly so actions that
+    # already completed can be recorded, then cancel whatever is still stuck.
+    _SHUTDOWN_TURN_GRACE = 2.0
+    # Bound stop_playback separately: a wedged Foundry broadcast or a playback
+    # task that ignores cancellation must not hold up draining the DB.
+    _SHUTDOWN_PLAYBACK_TIMEOUT = 2.0
+
     def __init__(
         self,
         foundry: Any,
@@ -364,6 +371,10 @@ class GameLoop:
         self._effects_manager = effects_manager
         self._vision_manager = vision_manager
         self._running = False
+        # One-way shutdown latch. Normal pause/resume is reversible, but once
+        # shutdown begins no hook, GM command, or timer may restart work that
+        # would touch dependencies being closed (especially the DB).
+        self._closing = False
         self._last_turn_token: Optional[str] = None
         self.preparing_session = False
         self._turn_epoch = 0
@@ -436,6 +447,8 @@ class GameLoop:
 
     async def start(self):
         """Start listening for chat messages from Foundry."""
+        if self._closing:
+            return
         self._running = True
 
         # Subscribe to chat events
@@ -485,12 +498,25 @@ class GameLoop:
         finally:
             self._active_work = None
 
+    def begin_shutdown(self) -> None:
+        """Latch the one-way shutdown flag before any await in shutdown.
+
+        Normal pause/resume is reversible; once shutdown starts, no hook, GM
+        command, or timer may restart work that could touch closing dependencies.
+        Setting _running/_turn_epoch here also invalidates work already scheduled
+        for the next event-loop tick before pause() drains it.
+        """
+        self._closing = True
+        self._running = False
+        self._turn_epoch += 1
+
     async def pause(self) -> None:
         """Pause the chat listener and AI narration.
         
         Called when admin panel requests pause via /api/ws pause message.
         Uses lock to synchronize with active narration.
         """
+        closing = self._closing
         async with self._running_lock:
             self._running = False
             self._turn_epoch += 1
@@ -498,22 +524,51 @@ class GameLoop:
             self._pending_batch_inputs.clear()
             active = self._active_work
         if active and active is not asyncio.current_task():
-            active.cancel()
+            if closing and not active.done():
+                # A concurrent pause may already be cancelling this turn.
+                # wait() observes completion without propagating its cancellation.
+                await asyncio.wait({active}, timeout=self._SHUTDOWN_TURN_GRACE)
+            if not active.done() and not active.cancelling():
+                active.cancel()
             await asyncio.gather(active, return_exceptions=True)
+        if closing:
+            # Batch and idle tasks may be awaiting the turn. Cancelling them
+            # earlier would pass cancellation through the grace period.
+            pending = {task for task in (self._input_batch_task, self._idle_timer_task, self._compaction)
+                       if task and task is not asyncio.current_task() and not task.done()}
+            self._input_batch_task = self._idle_timer_task = None
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
         # A debounced turn may already have committed and be waiting for the
         # turn lock. It must re-check this flag after acquiring the lock.
         prologue_interrupt = getattr(self.foundry, "_prologue_interrupt_event", None)
         if isinstance(prologue_interrupt, asyncio.Event):
             prologue_interrupt.set()
-        await playback.stop_playback(self.foundry)
+        if not closing:
+            await playback.stop_playback(self.foundry)
+            logger.info("Chat listener paused")
+            return
+        stop_task = asyncio.create_task(playback.stop_playback(self.foundry))
+        stop_task.add_done_callback(
+            lambda t: t.exception() if not t.cancelled() else None
+        )
+        done, _ = await asyncio.wait({stop_task}, timeout=self._SHUTDOWN_PLAYBACK_TIMEOUT)
+        if not done:
+            stop_task.cancel()
+            logger.warning("[Shutdown] stop_playback timed out; continuing shutdown")
+        elif not stop_task.cancelled() and stop_task.exception():
+            logger.warning("[Shutdown] stop_playback failed", exc_info=stop_task.exception())
         logger.info("Chat listener paused")
 
     async def resume(self) -> None:
         """Resume the chat listener and AI narration.
-        
+
         Called when admin panel requests resume via /api/ws resume message.
         Uses lock to synchronize with active narration.
         """
+        if self._closing:
+            return
         async with self._running_lock:
             self._running = True
         logger.info("Chat listener resumed")
@@ -855,7 +910,7 @@ class GameLoop:
 
     async def handle_message(self, inner: dict):
         """Process a normalized chat message supplied by any transport."""
-        if self.preparing_session:
+        if self.preparing_session or self._closing:
             return
         try:
             content = _plain_text(inner.get("content", inner.get("message", "")))
@@ -1188,6 +1243,7 @@ class GameLoop:
             if not resolving:
                 await deliver(actions)
             mechanical = [a for a in actions if a.get("type") not in ("narrate", "speak")]
+            mechanical = self._without_combat_scene_changes(mechanical)
             if resolving:
                 for action in mechanical:
                     action.pop("narrate", None)
@@ -1690,6 +1746,14 @@ class GameLoop:
         """
         loop = self._combat_loop
         quiet = getattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+        # A non-owner may still contribute a reaction during the reaction
+        # window, but their completion command must not consume the active
+        # PC's turn. Ignore bare completion commands even during that window.
+        if not owner and self._END_TURN.fullmatch(content.strip()):
+            if loop and getattr(loop, "reaction_declared", False):
+                loop.reaction_processed.set()
+            logger.info("Ignoring out-of-turn completion from %s", speaker)
+            return
         finishing = owner and (quiet <= 0 or bool(self._END_TURN.search(content.strip())))
         if owner:
             self._cancel_turn_end()
@@ -1738,29 +1802,32 @@ class GameLoop:
         self._reset_idle_timer()
         epoch = self._turn_epoch
         async with self._turn_lock:
-            if epoch != self._turn_epoch:
+            if self._closing or epoch != self._turn_epoch:
                 return
-            npc, message = parse_npc_chat(self._npc_registry, content[len("/npc"):]) if self._npc_chat else (None, "")
-            if npc is None:
-                # No roster in the hint: the registry holds NPCs the story has not introduced yet.
-                await self.narrative_sink.narration(
-                    "No one by that name answers. Talk to someone with /npc <full name>: <what you say>.",
-                    speaker="GM",
-                )
-                return
-            info = await self.db.get_active_session_info()
-            campaign = (info or {}).get("campaign") or settings.default_campaign or ""
-            try:
-                reply = await self._npc_chat.reply(campaign, npc, speaker, message)
-            except TokenBudgetExceeded:
-                return  # on_exhausted already told the table
-            except Exception:
-                logger.error(f"[NPCChat] {npc.npc_name} could not answer", exc_info=True)
-                await self.narrative_sink.narration(f"*{npc.npc_name} says nothing.*", speaker="GM")
-                return
-            if reply and epoch == self._turn_epoch:
-                await self._dispatch_narration_now({"type": "speak", "npc_name": npc.npc_name, "text": reply})
-                await self._remember_conversation(info, npc, speaker, message, reply)
+            await self._run_interruptible(self._handle_npc_chat_body(speaker, content, epoch))
+
+    async def _handle_npc_chat_body(self, speaker: str, content: str, epoch: int) -> None:
+        npc, message = parse_npc_chat(self._npc_registry, content[len("/npc"):]) if self._npc_chat else (None, "")
+        if npc is None:
+            # No roster in the hint: the registry holds NPCs the story has not introduced yet.
+            await self.narrative_sink.narration(
+                "No one by that name answers. Talk to someone with /npc <full name>: <what you say>.",
+                speaker="GM",
+            )
+            return
+        info = await self.db.get_active_session_info()
+        campaign = (info or {}).get("campaign") or settings.default_campaign or ""
+        try:
+            reply = await self._npc_chat.reply(campaign, npc, speaker, message)
+        except TokenBudgetExceeded:
+            return  # on_exhausted already told the table
+        except Exception:
+            logger.error(f"[NPCChat] {npc.npc_name} could not answer", exc_info=True)
+            await self.narrative_sink.narration(f"*{npc.npc_name} says nothing.*", speaker="GM")
+            return
+        if reply and epoch == self._turn_epoch:
+            await self._dispatch_narration_now({"type": "speak", "npc_name": npc.npc_name, "text": reply})
+            await self._remember_conversation(info, npc, speaker, message, reply)
 
     async def _remember_conversation(self, info: Optional[dict], npc, speaker: str, message: str, reply: str) -> None:
         """Write the exchange to the event log so the NPC recalls it next time, in later sessions too."""
@@ -1809,7 +1876,7 @@ class GameLoop:
             await self.pause()
             await self.narrative_sink.narration("GM: AI is paused.", speaker="GM")
         elif command == "resume ai":
-            self._running = True
+            await self.resume()
             await self.narrative_sink.narration("GM: AI is now active.", speaker="GM")
         elif command.startswith("rule ") or command.startswith("canonize "):
             await self._cmd_canonize(command)
@@ -2304,6 +2371,8 @@ class GameLoop:
 
     async def _start_combat(self):
         """Start a combat encounter."""
+        if self._closing:
+            return
         if not self._combat_loop:
             await self.narrative_sink.narration("Combat loop not available.", speaker="GM")
             return
@@ -2336,6 +2405,8 @@ class GameLoop:
 
     async def _handle_combat_event(self, data: dict):
         """Handle combat events from Foundry."""
+        if self._closing:
+            return
         try:
             combat_data = data.get("data", data)
             event_type = combat_data.get("type", data.get("type", ""))
@@ -2440,8 +2511,8 @@ class GameLoop:
                 if paused and self._running:
                     await self.pause()
                     logger.info("[Hook] Foundry paused → AI-GM suspended")
-                elif not paused and not self._running and not self.preparing_session:
-                    self._running = True
+                elif not paused and not self._closing and not self._running and not self.preparing_session:
+                    await self.resume()
                     self._reset_idle_timer()
                     logger.info("[Hook] Foundry unpaused → AI-GM resumed")
         except Exception as e:
@@ -2839,6 +2910,7 @@ class GameLoop:
                 except Exception as e:
                     logger.warning(f"[Actions] No actor list to match retry targets: {e}")
             retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed, aliases)]
+            retry_actions = self._without_combat_scene_changes(retry_actions)
             if retry_actions:
                 stamp_model_origin(retry_actions, "player_turn")
                 await self._record_actions(retry_actions)
@@ -2848,6 +2920,25 @@ class GameLoop:
         except Exception as e:
             logger.warning(f"[Actions] LLM failure feedback errored: {e}")
         return []
+
+    def _without_combat_scene_changes(self, actions: list) -> list:
+        """Prevent model actions from changing scenes during active combat.
+
+        This is used at both initial dispatch and retry boundaries; retry
+        responses are model generated too and must obey the same restriction.
+        The same scene restrictions apply during reactions.
+        """
+        loop = self._combat_loop
+        if not (self.state_tracker.state.mode == "combat" and loop and loop.is_running):
+            return actions
+        blocked = {"switch_scene", "setup_scene"}
+        kept = []
+        for action in actions:
+            if action.get("type") in blocked or (action.get("type") == "generate_map" and action.get("switch_to_scene", True)):
+                logger.warning("Blocking %s during active combat", action.get("type"))
+                continue
+            kept.append(action)
+        return kept
 
     async def _drop_redelivered(self, actions: list) -> list:
         """Strip narration the players already heard this turn.
@@ -3531,6 +3622,8 @@ class GameLoop:
 
     async def _cmd_start_session(self, campaign_name: str):
         """Handle '/gm start session [name]' — activate the AI GM for this session."""
+        if self._closing:
+            return
         import uuid
         existing = await self.db.get_active_session()
         if existing:
@@ -3549,7 +3642,7 @@ class GameLoop:
         # A prior session may have paused the listener after exhausting its
         # budget. Starting a new session is an explicit resume, so player
         # messages must be accepted as soon as the session is created.
-        self._running = True
+        await self.resume()
         self._player_message_count = 0
         self._reset_idle_timer()
         await self.prepare_session(session_id, campaign_name)

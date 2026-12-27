@@ -319,7 +319,11 @@ class TestShutdown:
     def _state(self, order, failing=()):
         mk = lambda n, meth: SimpleNamespace(**{meth: _closer(order, n, n in failing)})  # noqa: E731
         return SimpleNamespace(
-            chat_listener=mk("chat", "stop"), combat_loop=mk("combat", "stop"),
+            chat_listener=SimpleNamespace(
+                begin_shutdown=lambda: None, pause=AsyncMock(),
+                **vars(mk("chat", "stop")),
+            ),
+            combat_loop=mk("combat", "shutdown"),
             reinforcement_mgr=mk("reinforce", "stop"), foundry_client=mk("foundry", "disconnect"),
             db=mk("db", "close"), llm_manager=mk("llm", "close"), npc_llm_manager=mk("npcllm", "close"),
             tts_service=mk("tts", "close"), map_generator=mk("map", "close"))
