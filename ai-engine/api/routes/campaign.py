@@ -434,6 +434,8 @@ async def build_campaign_endpoint(request: CampaignBuildRequest, state: AppState
             return err
 
         # Build the full prompt from all user inputs
+        # An LLM prompt, not SQL. Keep the wording: build resume compares the exact text.
+        # nosemgrep: python.django.security.injection.tainted-sql-string.tainted-sql-string
         full_prompt = f"Create a D&D 5e campaign named '{request.name}'."
         if request.description:
             full_prompt += f"\n\nTheme: {request.description}"

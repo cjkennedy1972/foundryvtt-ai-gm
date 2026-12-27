@@ -336,6 +336,8 @@ class Database:
         if session_id is not None:
             where += " AND session_id = ?"
             params.append(session_id)
+        # Only fixed clauses are joined in; every value is bound with ?.
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         async with self._conn.execute(
             f"SELECT role, content, timestamp FROM ai_conversations WHERE {where} ORDER BY id DESC LIMIT ?",
             params + [limit]
@@ -454,11 +456,15 @@ class Database:
         if campaign is not None:
             clauses.append("campaign = ?"); params.append(campaign)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        # Only fixed clauses are joined in; every value is bound with ?.
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         async with self._conn.execute(
             "SELECT COALESCE(SUM(prompt_tokens),0), COALESCE(SUM(completion_tokens),0), COUNT(*) FROM llm_usage" + where,
             params,
         ) as cursor:
             row = await cursor.fetchone()
+        # Only fixed clauses are joined in; every value is bound with ?.
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         async with self._conn.execute(
             "SELECT session_id, campaign, prompt_tokens, completion_tokens, model, call_type, timestamp "
             "FROM llm_usage" + where + " ORDER BY id ASC", params,
@@ -647,14 +653,20 @@ class Database:
             for i in range(0, len(session_ids), batch_size):
                 batch = session_ids[i:i + batch_size]
                 ph = ",".join("?" * len(batch))
+                # Only a list of ? placeholders is joined in; the session ids are bound.
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                 await self._conn.execute(
                     f"DELETE FROM ai_conversations WHERE session_id IN ({ph})",
                     batch
                 )
+                # Only a list of ? placeholders is joined in; the session ids are bound.
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                 await self._conn.execute(
                     f"DELETE FROM events WHERE session_id IN ({ph})",
                     batch
                 )
+                # Only a list of ? placeholders is joined in; the session ids are bound.
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                 await self._conn.execute(
                     f"DELETE FROM session_info WHERE session_id IN ({ph})",
                     batch

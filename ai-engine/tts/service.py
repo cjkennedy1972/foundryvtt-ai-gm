@@ -274,6 +274,8 @@ class TTSService:
 
     def _filename(self, text: str, voice: str, prefix: str) -> str:
         """Stable, filesystem-safe filename based on text + voice hash."""
+        # Names cached audio files, not security. Changing it orphans the cache.
+        # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         digest = hashlib.sha1(f"{voice}:{text}".encode()).hexdigest()[:12]
         safe_prefix = re.sub(r"[^a-zA-Z0-9_]", "", prefix)
         return f"{safe_prefix}_{digest}.{self.fmt}"

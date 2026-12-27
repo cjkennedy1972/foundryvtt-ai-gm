@@ -65,6 +65,8 @@ describe('Overrides', () => {
   it('shows the websocket endpoint the panel would connect to', () => {
     seed()
 
+    // Test of the plain-HTTP case; the panel uses wss:// on HTTPS pages.
+    // nosemgrep: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
     expect(screen.getByText(`ws://${location.host}/api/ws`)).toBeInTheDocument()
   })
 

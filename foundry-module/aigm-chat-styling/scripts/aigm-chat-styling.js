@@ -44,6 +44,8 @@ async function showThinkingIndicator() {
 
       thinkingMessageId = msg.id;
     } catch (e) {
+      // Console log only; a stray % in the text can at most garble the message.
+      // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
       console.warn(`[${MODULE_ID}] Failed to create thinking indicator:`, e);
     }
   }, THINKING_DISPLAY_TIMEOUT_MS);
@@ -66,6 +68,8 @@ async function clearThinkingIndicator() {
         await msg.delete();
       }
     } catch (e) {
+      // Console log only; a stray % in the text can at most garble the message.
+      // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
       console.warn(`[${MODULE_ID}] Failed to delete thinking indicator:`, e);
     }
     thinkingMessageId = null;
@@ -143,6 +147,8 @@ function detectMessageType(message) {
         return "npc";
       }
     } catch (e) {
+      // Console log only; a stray % in the text can at most garble the message.
+      // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
       console.debug(`[${MODULE_ID}] Could not resolve actor ${actorId}:`, e);
     }
   }
@@ -156,6 +162,8 @@ function detectMessageType(message) {
         return actorByName.hasPlayerOwner ? "player" : "npc";
       }
     } catch (e) {
+      // Console log only; a stray % in the text can at most garble the message.
+      // nosemgrep: javascript.lang.security.audit.unsafe-formatstring.unsafe-formatstring
       console.debug(`[${MODULE_ID}] Could not resolve actor by name ${alias}:`, e);
     }
   }

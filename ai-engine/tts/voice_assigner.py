@@ -138,6 +138,8 @@ def _detect_gender(text: str) -> Optional[str]:
 
 def _stable_fallback(npc_name: str, gender: Optional[str]) -> str:
     """Pick a voice deterministically from the name hash."""
+    # Picks a stable voice, not security. Changing it would recast NPC voices.
+    # nosemgrep: python.lang.security.insecure-hash-algorithms-md5.insecure-hash-algorithm-md5
     h = int(hashlib.md5(npc_name.encode()).hexdigest(), 16)
     if gender == "female":
         candidates = FEMALE_VOICES
