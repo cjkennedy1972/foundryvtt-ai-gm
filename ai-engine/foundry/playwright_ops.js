@@ -61,7 +61,11 @@
     if (!entity) throw new Error("No entities found to modify");
     const current = foundry.utils.getProperty(entity, d.attribute);
     if (typeof current !== "number") throw new Error(`Attribute ${d.attribute} is not a number, found: ${typeof current}`);
-    const next = Math.max(0, current + sign * d.amount);
+    let next = Math.max(0, current + sign * d.amount);
+    if (d.attribute === "system.attributes.hp.value" && sign > 0) {
+      const max = entity.system.attributes.hp.max;
+      if (Number.isFinite(max)) next = Math.min(next, max);
+    }
     await entity.update({[d.attribute]: next});
     return {results: [{uuid: entity.uuid, attribute: d.attribute, oldValue: current, newValue: next}], success: true};
   };

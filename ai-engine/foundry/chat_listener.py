@@ -3218,19 +3218,24 @@ class GameLoop:
             # landed or may have; corrected variants, other targets and narration still go through.
             landed = _landed_actions(results)
             aliases = {}
+            hp_aliases = {}
             if landed and retry_actions:
                 try:
                     aliases = _actor_aliases(await self.foundry.get_actors())
-                    # A creature on the map can also go by its token. Match those the way update_hp does, or the
-                    # same damage aimed at the token instead of the actor would land twice.
-                    creatures = await self.foundry.get_scene_creatures()
-                    for params in [*(p for _, p in landed), *retry_actions]:
-                        for key, ref in params.items():
-                            if key.endswith("_uuid") and len(found := creatures_named(ref, creatures)) == 1:
-                                aliases[str(ref).strip().casefold()] = found[0]["uuid"].casefold()
+                    # Only HP writes redirect a world actor to its live token.
+                    hp_retries = [a for a in retry_actions if a.get("type") == "update_hp"]
+                    hp_landed = [p for kind, p in landed if kind == "update_hp"]
+                    if hp_retries and hp_landed:
+                        creatures = await self.foundry.get_scene_creatures()
+                        for params in hp_landed + hp_retries:
+                            ref = params.get("actor_uuid")
+                            if ref and len(found := creatures_named(ref, creatures)) == 1:
+                                hp_aliases[str(ref).strip().casefold()] = found[0]["uuid"].casefold()
                 except Exception as e:
                     logger.warning(f"[Actions] No actor list to match retry targets: {e}")
-            retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed, aliases)]
+            hp_aliases = {**aliases, **hp_aliases}
+            retry_actions = [a for a in retry_actions if not _repeats_landed(
+                a, landed, hp_aliases if a.get("type") == "update_hp" else aliases)]
             retry_actions = self._without_combat_scene_changes(retry_actions)
             allowed = await self._only_this_players_combat(retry_actions, landed=landed)
             if len(allowed) < len(retry_actions):

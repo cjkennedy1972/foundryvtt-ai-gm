@@ -177,3 +177,31 @@ def test_a_retry_that_renames_a_target_already_hit_does_not_hit_it_twice(again):
     asyncio.run(listener._notify_llm_of_failures([landed, failed]))
     listener.llm.generate.assert_awaited_once()
     assert table.hp("tA") == 97 and len(table.writes) == 1
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_healing_caps_at_token_max_even_after_lost_reply(lost):
+    table = Table(("tA", 98))
+    table.lose_reply = lost
+    assert table.hit(BASE, -10)["success"]
+    assert (table.hp("tA"), table.hp()) == (100, 11)
+    assert len(table.writes) == 1
+
+
+def test_mixed_retry_preserves_distinct_exhaustion_targets():
+    table = Table(("tA", 100))
+    listener = _listener(table)
+    token = OWN.format("tA")
+    landed = table.hit(BASE)
+    exhaustion = {"type": "set_exhaustion", "success": True,
+                  "_audit": {"params": json.dumps({"actor_uuid": BASE, "level": 1})}}
+    failed = {"type": "move_token", "success": False, "error": "Entity not found"}
+    listener.llm.generate = AsyncMock(return_value={"actions": [
+        {"type": "update_hp", "actor_uuid": BASE, "damage": 3},
+        {"type": "set_exhaustion", "actor_uuid": token, "level": 1},
+    ]})
+    listener._record_actions = AsyncMock()
+    listener._dispatch_player_batch = AsyncMock(return_value=([], []))
+    asyncio.run(listener._notify_llm_of_failures([landed, exhaustion, failed]))
+    actions = listener._dispatch_player_batch.await_args.args[0]
+    assert [(a["type"], a["actor_uuid"]) for a in actions] == [("set_exhaustion", token)]
