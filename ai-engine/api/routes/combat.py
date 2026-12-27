@@ -60,9 +60,19 @@ async def start_combat_endpoint(state: AppState = Depends(get_app_state)):
 @router.post("/stop", response_model=dict)
 async def stop_combat_endpoint(state: AppState = Depends(get_app_state)):
 
-    """Stop the combat loop."""
+    """Stop the combat loop and end the encounter in Foundry and the engine."""
     if state.combat_loop:
-        await state.combat_loop.stop()
+        try:
+            await state.combat_loop.stop(end_encounter=True)
+        except Exception as e:
+            return JSONResponse(
+                status_code=502,
+                content=ErrorResponse(
+                    status="error",
+                    error=f"Combat loop stopped, but the encounter could not be ended ({type(e).__name__})",
+                    code="COMBAT_STOP_FAILED"
+                ).model_dump()
+            )
         return {"status": "stopped"}
     return {"status": "not running"}
 

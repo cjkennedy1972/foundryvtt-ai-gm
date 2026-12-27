@@ -215,7 +215,9 @@ class FoundryClient:
             raise ConnectionError("Not connected to Foundry")
         timeout = _timeout if _timeout is not None else settings.relay_rpc_timeout
         try:
-            result = await asyncio.wait_for(self._pw.send(msg_type, **params), timeout=timeout)
+            # Keep cancellation on the caller when a reply races combat stop on Python 3.11.
+            async with asyncio.timeout(timeout):
+                result = await self._pw.send(msg_type, **params)
         except asyncio.TimeoutError:
             raise ConnectionError(f"RPC request {msg_type} timed out")
         if isinstance(result, dict) and result.get("error"):
@@ -727,8 +729,9 @@ class FoundryClient:
                 tokens = (data.get("tokens") if isinstance(data, dict) else None) or []
             if not tokens:
                 return []
-            return [
-                {
+            normalized = []
+            for t in tokens:
+                tok = {
                     "name": t.get("name", t.get("tname", "Unknown")),
                     "x": t.get("x", t.get("position", {}).get("x", 0)),
                     "y": t.get("y", t.get("position", {}).get("y", 0)),
@@ -747,8 +750,18 @@ class FoundryClient:
                     "disposition": t.get("disposition"),
                     "hidden": bool(t.get("hidden")),
                 }
-                for t in tokens
-            ]
+                if t.get("actorName"):
+                    tok["actorName"] = t["actorName"]
+                actor_type = t.get("actorType") if "actorType" in t else t.get("actor_type")
+                if actor_type is not None:
+                    tok["actorType"] = actor_type
+                has_player_owner = (
+                    t.get("hasPlayerOwner") if "hasPlayerOwner" in t else t.get("has_player_owner")
+                )
+                if has_player_owner is not None:
+                    tok["hasPlayerOwner"] = bool(has_player_owner)
+                normalized.append(tok)
+            return normalized
         except Exception as e:
             logger.error(f"Failed to get scene tokens: {e}", exc_info=True)
             return []

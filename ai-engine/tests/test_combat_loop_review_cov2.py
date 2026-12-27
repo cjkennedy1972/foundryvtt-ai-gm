@@ -212,7 +212,7 @@ async def test_zero_combat_timeout_means_no_timeout(monkeypatch):
     async def spy(aw, timeout):
         seen["t"] = timeout
         return await real(aw, timeout)
-    monkeypatch.setattr("combat.loop.asyncio.wait_for", spy)
+    monkeypatch.setattr("combat.loop._combat_wait", spy)
     loop = _loop()
     gob = _tok("n1", "Gob")
     loop._npc_tokens, loop._turn_order = [gob], ["n1"]
@@ -440,7 +440,7 @@ async def test_reaction_never_resolved_does_not_deadlock(monkeypatch):
     async def timed_out(aw, timeout):
         aw.close() if hasattr(aw, "close") else None
         raise asyncio.TimeoutError
-    monkeypatch.setattr("combat.loop.asyncio.wait_for", timed_out)
+    monkeypatch.setattr("combat.loop._combat_wait", timed_out)
     await loop._reaction_window("Gob", [{"type": "attack_with_item", "target_token_id": "p1"}])
     assert loop.reaction_window_open is False
 
