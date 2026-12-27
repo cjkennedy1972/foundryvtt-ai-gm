@@ -1269,3 +1269,12 @@ async def test_narrated_damage_formula_holds_for_damage():
     await ll._process_combat_input("21 (requested check: roll your attack)", "Grazen", "S", "C")
     assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
     assert not cl._requests_damage("Roll your attack. On a hit, roll damage.")
+
+
+@pytest.mark.parametrize("prompt", [
+    "Roll your hand crossbow attack, then roll damage.",
+    "Roll your **attack**. On a hit roll damage.",
+    "Make a melee attack roll and roll 1d6 damage.",
+])
+def test_combined_attack_prompt_is_not_damage_only(prompt):
+    assert not cl._requests_damage(prompt)

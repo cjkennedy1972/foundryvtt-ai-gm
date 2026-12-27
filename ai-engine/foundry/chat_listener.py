@@ -193,7 +193,11 @@ def _outcomes(results: list) -> list:
             roll = row["result"].get("data") or row["result"]
             if isinstance(roll.get("total"), (int, float)) and isinstance(row.get("dc"), (int, float)):
                 row["passed"] = bool(row.get("legendary_resistance")) or roll["total"] >= row["dc"]
-        if len(json.dumps(row, default=str)) > 800:
+        if row["type"] in ("use_save_item", "environmental_save") and row.get("results"):
+            # Keep individual saves intact so compaction can distinguish a
+            # failed NPC save from a player who has not rolled yet.
+            row = {k: row[k] for k in ("type", "item", "success", "deferred_players", "results") if k in row}
+        elif len(json.dumps(row, default=str)) > 800:
             row = {**{k: row[k] for k in ("type", "success", "deferred_to_player", "deferred_players") if k in row},
                    "summary": json.dumps(row, default=str)[:760] + "…"}
         summaries.append(row)
@@ -293,9 +297,10 @@ def _addressed_elsewhere(prefix: str, character: str, players) -> bool:
 
 def _requests_damage(text: str) -> bool:
     """Distinguish damage alone from a request to roll both attack and damage."""
+    text = re.sub(r"[*_`~]", "", text)
     return bool(
         re.search(r"\b(?:roll\b[^.!?;]*\bdamage|damage roll)\b", text, re.I)
-        and not re.search(r"\b(?:roll (?:your |an? )?attack(?! damage)|roll to hit|make (?:your |an? )?attack roll)\b", text, re.I)
+        and not re.search(r"\b(?:roll|make)\s+(?:(?!damage\b)[\w'-]+\s+){0,6}?(?:attack(?!\s+damage)|to hit)\b", text, re.I)
     )
 
 

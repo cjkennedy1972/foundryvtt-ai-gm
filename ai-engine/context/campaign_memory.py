@@ -138,6 +138,18 @@ def _render_row(row: dict) -> str:
             for result in results:
                 if not isinstance(result, dict) or result.get("success") is False:
                     label = "UNCONFIRMED ACTION"
+                elif result.get("type") in ("use_save_item", "environmental_save") and result.get("results"):
+                    for target in result["results"]:
+                        if target.get("deferred"):
+                            label = "DEFERRED PLAYER ACTION (not yet resolved)"
+                        elif "error" in target:
+                            label = "UNCONFIRMED ACTION"
+                        else:
+                            label = "MECHANICALLY RECORDED EVENT"
+                        details = {k: target[k] for k in ("targetName", "damageDealt", "success", "ability",
+                                                         "saveTotal", "resisted", "error") if k in target}
+                        lines.append(f"{label}: {json.dumps(details, ensure_ascii=False)}")
+                    continue
                 elif result.get("deferred_to_player") or result.get("deferred_players"):
                     label = "DEFERRED PLAYER ACTION (not yet resolved)"
                 else:

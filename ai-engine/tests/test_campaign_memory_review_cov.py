@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import pytest
 import time
 
 from context import campaign_memory as cm
@@ -426,4 +427,18 @@ def test_mixed_mechanical_evidence_preserves_deferrals_and_failed_updates():
     lines = _render_row({"role": "event", "content": json.dumps({"results": results})}).splitlines()
     assert lines[0].startswith("DEFERRED PLAYER ACTION")
     assert lines[1].startswith("MECHANICALLY RECORDED EVENT") and '"damage": 7' in lines[1]
+    assert lines[2].startswith("UNCONFIRMED ACTION")
+
+
+@pytest.mark.parametrize("kind", ["use_save_item", "environmental_save"])
+def test_mixed_area_save_targets(kind):
+    from foundry.chat_listener import _outcomes
+    results = _outcomes([{"type": kind, "success": True, "deferred_players": ["Grazen"],
+                          "detail": "x" * 900, "results": [
+                              {"targetName": "Bandit", "success": False, "damageDealt": 7},
+                              {"targetName": "Grazen", "deferred": True},
+                              {"targetName": "Missing", "error": "not found"}]}])
+    lines = _render_row({"role": "event", "content": json.dumps({"results": results})}).splitlines()
+    assert lines[0].startswith("MECHANICALLY RECORDED EVENT") and '"damageDealt": 7' in lines[0]
+    assert lines[1].startswith("DEFERRED PLAYER ACTION") and "Grazen" in lines[1]
     assert lines[2].startswith("UNCONFIRMED ACTION")

@@ -849,3 +849,20 @@ async def test_live_conditions_and_health_available_before_first_turn():
     await loop.start_combat_loop([{"id": "g", "name": "Goblin", "disposition": -1},
                                   {"id": "p", "name": "Aria", "disposition": 1}])
     assert "HP 5/7" in loop._build_combatant_list() and "blinded" in loop._build_combatant_list()
+
+
+@pytest.mark.asyncio
+async def test_rewards_are_saved_apart_from_model_aftermath():
+    loop = _loop()
+    loop._outcome = "victory"
+    loop._round_log.append("R1: Bandit falls")
+    loop._defeated = {"b": _tok("b", "Bandit", cr=1)}
+    loop._award_xp = AsyncMock(return_value="Awarded 50 XP.")
+    loop.llm.generate.return_value = {"actions": [
+        {"type": "narrate", "text": "Unverified story."}, {"type": "generate_treasure"}]}
+    loop._dispatch = AsyncMock(return_value=[{"success": True, "treasure": {"gold": 12}}])
+    loop.db.get_active_session_info.return_value = {"session_id": "s", "campaign": "Krynn"}
+    await loop._end_combat()
+    events = [call.args[-1] for call in loop.db.save_conversation.await_args_list]
+    assert events[1:] == ["Available to collect — 12 gp.", "Awarded 50 XP."]
+    assert "Unverified story" not in "".join(events)

@@ -1972,7 +1972,8 @@ Return an action array with `narrate` action(s) describing the lair's response
                     items.extend(item["name"] for key in ("gems", "items", "magical_items")
                                  for item in treasure.get(key, []) if item.get("name"))
                     if items:
-                        text += "\nAvailable to collect — " + ", ".join(items) + "."
+                        self._loot_offer = "Available to collect — " + ", ".join(items) + "."
+                        text += "\n" + self._loot_offer
             return text
         except Exception as e:
             logger.warning("[Combat] Could not generate aftermath: %s", e)
@@ -1993,6 +1994,7 @@ Return an action array with `narrate` action(s) describing the lair's response
         if self._defeated:
             report += "\nDefeated: " + ", ".join(
                 self._label(tid) or t.get("name", "foe") for tid, t in self._defeated.items())
+        self._loot_offer = ""
         beat = await self._aftermath(report)
         if xp_line:
             beat += "\n" + xp_line
@@ -2001,7 +2003,7 @@ Return an action array with `narrate` action(s) describing the lair's response
         # there saying a fight happened and how it went. Without this the GM
         # narrates straight past a battle it has no record of.
         try:
-            if report:
+            if report or xp_line:
                 report_text = f"Combat ended after {self._round_number} round(s). {self._outcome}\n{report}"
                 outcome = f"{report_text}\n{beat}"
                 if hasattr(self.llm, "remember_combat"):
@@ -2012,6 +2014,11 @@ Return an action array with `narrate` action(s) describing the lair's response
                     await self.db.save_conversation(
                         session_info["session_id"], session_info.get("campaign") or "", "event", report_text,
                     )
+                    for reward in (self._loot_offer, xp_line):
+                        if reward:
+                            await self.db.save_conversation(
+                                session_info["session_id"], session_info.get("campaign") or "", "event", reward,
+                            )
         except Exception as e:
             logger.warning(f"[Combat] Could not record the fight in history: {e}")
         self._round_log.clear()
