@@ -194,6 +194,9 @@ def build_tts(state) -> None:
         configure_tts(
             state.tts_service, state.npc_registry, volume=settings.tts_volume, engine="server"
         )
+        # Its stop command is what ends a clip when a player interrupts.
+        from foundry.module_deploy import deploy_aigm_tts
+        deploy_aigm_tts(settings.foundry_modules_path)
         logger.info(
             f"TTS enabled — engine=server model={settings.tts_model} "
             f"narrator_voice={settings.tts_narrator_voice}"

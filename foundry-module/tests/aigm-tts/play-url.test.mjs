@@ -48,3 +48,14 @@ test("a malformed engineOrigin falls back to same-origin only", () => {
   play("/audio/a.wav");
   assert.deepEqual(played, ["/audio/a.wav"]);
 });
+
+test("stop ends the engine's voice clips and leaves other sounds playing", () => {
+  const stopped = [];
+  const sound = (src) => ({ src, stop: () => stopped.push(src) });
+  game.audio = { playing: new Map([
+    "http://localhost:18080/audio/narr_1.wav", "https://gm.example/audio/npc_Elf_2.wav",
+    "worlds/krynn/audio/narr_theme.ogg", "modules/x/audio/npc_growl.ogg", "music/temple.ogg",
+  ].map((src, i) => [i, sound(src)])) };
+  registered.stop.call({ socketdata: { userId: "gm" } });
+  assert.deepEqual(stopped, ["http://localhost:18080/audio/narr_1.wav", "https://gm.example/audio/npc_Elf_2.wav"]);
+});

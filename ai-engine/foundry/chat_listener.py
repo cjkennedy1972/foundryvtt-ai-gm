@@ -874,6 +874,7 @@ class GameLoop:
             logger.info(f"Chat message from {speaker}: {content[:100]}")
 
             if not is_roll and (content.startswith("/npc ") or content.strip() == "/npc"):
+                await playback.stop_playback(self.foundry)
                 await self._handle_npc_chat(speaker, content)
                 self._reset_idle_timer()     # the quiet starts when the NPC has finished answering
                 return

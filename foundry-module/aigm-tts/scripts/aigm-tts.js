@@ -135,6 +135,11 @@ function _speak(payload) {
 
 function _stop() {
   try { window.speechSynthesis?.cancel?.(); } catch (e) { /* ignore */ }
+  // The engine's voice clips, which it serves from /audio/. Music and other sounds play on.
+  // ponytail: a clip still loading is not in this list and plays its one sentence.
+  for (const sound of game.audio?.playing?.values() ?? []) {
+    if (/^(https?:\/\/[^/]+)?\/audio\/(narr|npc)_/.test(sound.src)) sound.stop();
+  }
 }
 
 // Play a pre-generated audio URL (e.g. from a server TTS model) locally on
