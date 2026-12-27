@@ -263,23 +263,26 @@ def _awaiting_player_roll(actions: list, results: list, character: str, user_id:
             return True
         if character in (result.get("deferred_players") or []):
             return True
-    # Narration and referee results interleave with dispatch, so pair whispers
-    # in prompt order rather than indexing into the entire result list.
-    prompts = iter(r for r in results if isinstance(r, dict) and r.get("type") == "prompt_player")
-    for action in actions:
-        if not isinstance(action, dict):
+    # Corrective retries return their results without the original action list.
+    # Use each delivered whisper's own recipient and question, falling back to
+    # the initial action only for dispatchers without audit metadata.
+    prompts = iter(a for a in actions if isinstance(a, dict) and a.get("type") == "prompt_player")
+    messages = [a.get("text") for a in actions if isinstance(a, dict) and a.get("type") in ("narrate", "speak")]
+    for result in results:
+        if not isinstance(result, dict) or result.get("type") != "prompt_player":
             continue
-        if action.get("type") == "prompt_player":
-            delivery = next(prompts, None)
-            if not delivery or not delivery.get("success"):
-                continue
-            if user_id and action.get("player_id") not in (None, user_id):
-                continue
-            text = action.get("question")
-        elif action.get("type") in ("narrate", "speak"):
-            text = action.get("text")
-        else:
+        original = next(prompts, {})
+        if not result.get("success"):
             continue
+        try:
+            params = json.loads((result.get("_audit") or {}).get("params") or "{}")
+        except (ValueError, TypeError):
+            params = {}
+        prompt = params if isinstance(params, dict) and "question" in params else original
+        recipient = result.get("player_id") or prompt.get("player_id")
+        if not user_id or recipient in (None, user_id):
+            messages.append(prompt.get("question"))
+    for text in messages:
         line = str(text or "").strip().replace("*", "")
         for match in _ROLL_REQUEST.finditer(line):
             if _addressed_elsewhere(line[:match.start()], character, players):

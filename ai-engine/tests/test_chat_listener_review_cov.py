@@ -1070,3 +1070,24 @@ async def test_failed_whisper_does_not_hold_initiative(monkeypatch):
     ll._schedule_turn_end.assert_called_once_with(8.0)
     assert ll._pending_roll_turn is None
     assert cl._awaiting_player_roll([prompt, prompt], [failed, dict(failed, success=True)], "Biti", "s")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recipient,question,hold", [
+    ("s", "Roll your attack.", True), ("c", "Roll your attack.", False),
+    ("s", "Which door?", False), ("s", None, False)])
+async def test_retry_whisper_uses_delivered_question_and_recipient(monkeypatch, recipient, question, hold):
+    import json
+
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 8.0)
+    ll, loop = _combat(8.0)
+    loop.awaiting_pc = {"name": "Biti"}
+    ll.state_tracker.state.player_actors = {"Biti": "s", "Grazen": "c"}
+    prompt = {"type": "prompt_player", "player_id": "Biti", "question": "Roll your attack."}
+    failed = {"type": "prompt_player", "success": False, "error": "invalid user"}
+    params = json.dumps({"player_id": recipient, "question": question}) if question else "truncated…"
+    retry = {"type": "prompt_player", "player_id": recipient, "success": True, "_audit": {"params": params}}
+    ll._process_player_input.return_value = ([prompt], [failed, retry])
+    await ll._process_combat_input("I shoot", "Biti", "S", "C")
+    assert (ll._pending_roll_turn == ll._turn_identity()) is hold
+    assert ll._schedule_turn_end.called is not hold
