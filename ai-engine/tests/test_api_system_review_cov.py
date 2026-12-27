@@ -36,11 +36,13 @@ class TestRootAndStatus:
     def test_status_reads_live_components(self, state):
         state.foundry_client = SimpleNamespace(is_connected=True)
         state.chat_listener = SimpleNamespace(_running=True)
+        state.campaign_loader = SimpleNamespace(index_status="partial")
         state.llm_manager = SimpleNamespace(model="m-1", conversation_history=[1, 2, 3])
         state.state_tracker = SimpleNamespace(state=SimpleNamespace(
             campaign="Krynn", session_number=4, current_scene="Crypt", mode=SimpleNamespace(value="combat")))
         state.reinforcement_mgr = SimpleNamespace(_turn_count=7, _running=True)
         body = _client(state).get("/api/status").json()
+        assert body["lore_status"] == "partial"
         assert body["connected"] and body["ai_running"] and body["model"] == "m-1"
         assert (body["campaign"], body["session"], body["scene"], body["mode"]) == ("Krynn", 4, "Crypt", "combat")
         assert body["conversation_length"] == 3 and body["reinforcement_turns"] == 7

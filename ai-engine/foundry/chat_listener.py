@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, List, Optional
 
 from llm.manager import LLMManager
+from actions.audit import CONSEQUENTIAL_ACTIONS
 from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
 from actions.executors import _extract_token_id, _is_player_character
@@ -192,11 +193,29 @@ def _recorded_actions(actions: list, results: list) -> list:
     return [*actions, {"results": summaries}] if summaries else actions
 
 
+# Fields that describe an action without changing what it does to the game.
+_RETRY_COSMETIC_FIELDS = frozenset({"type", "source", "reason", "duration", "advantage", "disadvantage"})
+_RETRY_NUMERIC_FIELDS = frozenset({"damage", "delta", "x", "y", "spell_level"})
+# start_encounter is left out: its failure already suppresses the whole retry.
+_UNSAFE_TO_REPLAY = (CONSEQUENTIAL_ACTIONS | {"move_token", "place_token"}) - {"start_encounter"}
+_UNCERTAIN_ERRORS = ("timed out", "changed by an unexpected amount", "failed transiently; not retried.")
+
+
+def _outcome_unknown(result: dict) -> bool:
+    """True if a failed change may have reached Foundry anyway."""
+    error = str(result.get("error") or "")
+    return (
+        not result.get("success")
+        and result.get("type") in _UNSAFE_TO_REPLAY
+        and any(marker in error for marker in _UNCERTAIN_ERRORS)
+    )
+
+
 def _landed_actions(results: list) -> list:
-    """(type, params) of each action that succeeded, read from the audit record the dispatcher attaches."""
+    """(type, params) of each action that succeeded or may have, read from the dispatcher's audit record."""
     landed = []
     for r in results:
-        if not r.get("success") or r.get("type") in ("narrate", "speak"):
+        if r.get("type") in ("narrate", "speak") or not (r.get("success") or _outcome_unknown(r)):
             continue
         try:
             params = json.loads((r.get("_audit") or {}).get("params") or "")
@@ -207,13 +226,38 @@ def _landed_actions(results: list) -> list:
     return landed
 
 
-def _repeats_landed(action: dict, landed: list) -> bool:
-    """True if `action` re-issues one that already succeeded: same type, every given field equal."""
+def _actor_aliases(actors: list) -> dict:
+    """Every way an actor can be named -> its uuid, in the order the executors resolve them."""
+    rows = [(a["uuid"].casefold(), (a.get("name") or "").casefold()) for a in actors if a.get("uuid")]
+    aliases = {uuid: uuid for uuid, _ in rows}
+    for uuid, name in rows:
+        aliases.setdefault(name, uuid)
+    for uuid, _ in rows:
+        aliases.setdefault(uuid.split(".")[-1], uuid)
+    return aliases
+
+
+def _comparable(key: str, value: Any, aliases: dict) -> Any:
+    if key in _RETRY_NUMERIC_FIELDS:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return value
+    if isinstance(value, str):
+        value = value.strip().casefold()
+        return aliases.get(value, value) if key.endswith("_uuid") else value
+    return value
+
+
+def _repeats_landed(action: dict, landed: list, aliases: Optional[dict] = None) -> bool:
+    """True if `action` re-issues a landed one: same type and every effective field equal."""
     if action.get("type") in ("narrate", "speak"):
         return False  # _drop_redelivered owns narration
-    fields = {k: v for k, v in action.items() if k not in ("type", "source")}
+    aliases = aliases or {}
+    fields = {k: v for k, v in action.items() if k not in _RETRY_COSMETIC_FIELDS}
     return any(
-        t == action.get("type") and all(k in p and p[k] == v for k, v in fields.items())
+        t == action.get("type")
+        and all(k in p and _comparable(k, p[k], aliases) == _comparable(k, v, aliases) for k, v in fields.items())
         for t, p in landed
     )
 
@@ -321,6 +365,9 @@ class GameLoop:
         self._vision_manager = vision_manager
         self._running = False
         self._last_turn_token: Optional[str] = None
+        self.preparing_session = False
+        self._turn_epoch = 0
+        self._active_work = None
         self._running_lock = asyncio.Lock()  # Protects _running state for pause/resume
         self.reset_ai_speakers()
         # Recently sent message texts — used to suppress echoes of our own output.
@@ -427,6 +474,17 @@ class GameLoop:
             await self._combat_loop.stop()
         logger.info("Chat listener stopped")
 
+    async def _run_interruptible(self, work):
+        """Run under the turn lock without cancelling the transport on pause."""
+        task = self._active_work = asyncio.create_task(work)
+        try:
+            await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        finally:
+            self._active_work = None
+
     async def pause(self) -> None:
         """Pause the chat listener and AI narration.
         
@@ -435,6 +493,19 @@ class GameLoop:
         """
         async with self._running_lock:
             self._running = False
+            self._turn_epoch += 1
+            self._cancel_turn_end()
+            self._pending_batch_inputs.clear()
+            active = self._active_work
+        if active and active is not asyncio.current_task():
+            active.cancel()
+            await asyncio.gather(active, return_exceptions=True)
+        # A debounced turn may already have committed and be waiting for the
+        # turn lock. It must re-check this flag after acquiring the lock.
+        prologue_interrupt = getattr(self.foundry, "_prologue_interrupt_event", None)
+        if isinstance(prologue_interrupt, asyncio.Event):
+            prologue_interrupt.set()
+        await playback.stop_playback(self.foundry)
         logger.info("Chat listener paused")
 
     async def resume(self) -> None:
@@ -784,6 +855,8 @@ class GameLoop:
 
     async def handle_message(self, inner: dict):
         """Process a normalized chat message supplied by any transport."""
+        if self.preparing_session:
+            return
         try:
             content = _plain_text(inner.get("content", inner.get("message", "")))
             speaker = self._speaker_name(inner)
@@ -849,6 +922,7 @@ class GameLoop:
             if isinstance(prologue_interrupt, asyncio.Event) and not prologue_interrupt.is_set():
                 prologue_interrupt.set()
 
+            epoch = self._turn_epoch
             # Respect the pause flag for normal player messages
             if not self._running:
                 return
@@ -875,6 +949,8 @@ class GameLoop:
 
             if not is_roll and (content.startswith("/npc ") or content.strip() == "/npc"):
                 await playback.stop_playback(self.foundry)
+                if epoch != self._turn_epoch:
+                    return
                 await self._handle_npc_chat(speaker, content)
                 self._reset_idle_timer()     # the quiet starts when the NPC has finished answering
                 return
@@ -886,6 +962,8 @@ class GameLoop:
             # Also cancel any in-progress TTS playback (barge-in).
             self._reset_idle_timer()
             await playback.stop_playback(self.foundry)
+            if epoch != self._turn_epoch:
+                return
             self._player_message_count += 1
 
             # Multi-player input batching: debounce simultaneous messages into
@@ -899,12 +977,11 @@ class GameLoop:
             )
             debounce_seconds = settings.input_batch_debounce_seconds
             active_players = self._track_active_speaker(speaker)
-            owner = self._owns_current_turn(inner) if in_combat else True
             if in_combat and getattr(self._combat_loop, "reaction_window_open", False):
                 self._combat_loop.reaction_declared = True       # a player spoke up before an NPC attack landed
 
             if debounce_seconds > 0 and not in_combat and active_players > 1:
-                self._pending_batch_inputs.append((speaker, content))
+                self._pending_batch_inputs.append((speaker, content, inner))
                 # Only cancel a pending flush that hasn't committed yet — a
                 # committed one already popped its own batch and is safe to
                 # let keep running; this message gets a fresh task instead.
@@ -919,7 +996,14 @@ class GameLoop:
                 return
 
             async with self._turn_lock:
-                await self._run_turn(content, speaker, **({} if owner else {"owner": False}))
+                if not self._running or epoch != self._turn_epoch:
+                    return
+                current_combat = (self.state_tracker.state.mode == "combat" and self._combat_loop and self._combat_loop.is_running)
+                current_owner = self._owns_current_turn(inner) if current_combat else True
+                if current_combat and not current_owner:
+                    await self._run_interruptible(self._run_turn(content, speaker, owner=False))
+                else:
+                    await self._run_interruptible(self._run_turn(content, speaker))
             # The table's quiet starts when the GM has finished, not when the player spoke.
             self._reset_idle_timer()
 
@@ -977,6 +1061,7 @@ class GameLoop:
         """Wait out the debounce window, then run one combined turn for
         everything that arrived. Cancelled (not run) if a newer message
         rescheduled the batch — that newer task is the one that flushes."""
+        epoch = self._turn_epoch
         try:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
@@ -991,15 +1076,28 @@ class GameLoop:
         # cancellation past the pop used to silently drop `pending`.
         self._batch_committed = True
 
+        # Re-evaluate ownership only after acquiring the turn lock. Combat may
+        # have started, or initiative may have changed during the debounce.
         if len(pending) == 1:
-            speaker, content = pending[0]
+            speaker, content, message = pending[0]
         else:
             speaker = "Table"
-            content = "\n".join(f"{s}: {c}" for s, c in pending)
+            content = "\n".join(f"{s}: {c}" for s, c, _ in pending)
+            message = {}
 
         try:
             async with self._turn_lock:
-                await self._run_turn(content, speaker)
+                if epoch != self._turn_epoch or not self._running or not await self.db.get_active_session():
+                    logger.info("Dropping batched turn because the listener or session stopped")
+                    return
+                in_combat = (self.state_tracker.state.mode == "combat" and self._combat_loop and self._combat_loop.is_running)
+                # A combined table message has no single owner. A singleton
+                # retains its Foundry author and is checked against live initiative.
+                owner = self._owns_current_turn(message) if in_combat and len(pending) == 1 else not in_combat
+                if in_combat and not owner:
+                    await self._run_interruptible(self._run_turn(content, speaker, owner=False))
+                else:
+                    await self._run_interruptible(self._run_turn(content, speaker))
         except Exception:
             # The batch was already popped; log it instead of dying as an unretrieved task exception.
             logger.error(f"Batched turn from {speaker} failed", exc_info=True)
@@ -1544,9 +1642,7 @@ class GameLoop:
         r"|\bthat(?:'s| is)\s+(?:it|all|my\s+turn))\W*$", re.IGNORECASE)
 
     def _owns_current_turn(self, inner: dict) -> bool:
-        """Is this message from the player whose turn it is? During an NPC's turn nobody owns it; when
-        ownership cannot be established (no character mapping) the message is treated as theirs, so a
-        missing mapping can never leave a fight waiting."""
+        """Is this message from the player whose turn it is? Unknown authors cannot advance initiative."""
         loop = self._combat_loop
         token = getattr(loop, "awaiting_pc", None) if loop else None
         if not token:
@@ -1554,9 +1650,9 @@ class GameLoop:
         owner_id = self.state_tracker.state.player_actors.get(token.get("name", ""))
         author = inner.get("author") or inner.get("user") or {}
         author_id = author.get("id") if isinstance(author, dict) else (author if isinstance(author, str) else None)
-        if owner_id and author_id:
-            return author_id == owner_id
-        return True
+        if not owner_id or not author_id:
+            return False
+        return author_id == owner_id
 
     def _cancel_turn_end(self) -> None:
         if self._turn_end_task and not self._turn_end_task.done():
@@ -1640,7 +1736,10 @@ class GameLoop:
         if self._degraded_mode_active and not await self._is_budget_available():
             return
         self._reset_idle_timer()
+        epoch = self._turn_epoch
         async with self._turn_lock:
+            if epoch != self._turn_epoch:
+                return
             npc, message = parse_npc_chat(self._npc_registry, content[len("/npc"):]) if self._npc_chat else (None, "")
             if npc is None:
                 # No roster in the hint: the registry holds NPCs the story has not introduced yet.
@@ -1659,7 +1758,7 @@ class GameLoop:
                 logger.error(f"[NPCChat] {npc.npc_name} could not answer", exc_info=True)
                 await self.narrative_sink.narration(f"*{npc.npc_name} says nothing.*", speaker="GM")
                 return
-            if reply:
+            if reply and epoch == self._turn_epoch:
                 await self._dispatch_narration_now({"type": "speak", "npc_name": npc.npc_name, "text": reply})
                 await self._remember_conversation(info, npc, speaker, message, reply)
 
@@ -1707,7 +1806,7 @@ class GameLoop:
                 await self._combat_loop.stop()
             await self.narrative_sink.narration("Combat loop stopped.", speaker="GM")
         elif command == "pause ai":
-            self._running = False
+            await self.pause()
             await self.narrative_sink.narration("GM: AI is paused.", speaker="GM")
         elif command == "resume ai":
             self._running = True
@@ -1959,6 +2058,15 @@ class GameLoop:
         """Summarise the session into campaign memory, export its recap and
         close it. Returns the recap ("" when nothing was played)."""
         recap = ""
+        # Prevent queued/debounced input and prologue playback from crossing
+        # the session boundary. Cancel timers before the recap is collected.
+        await self.pause()
+        batch_task = self._input_batch_task
+        if batch_task and batch_task is not asyncio.current_task() and not batch_task.done():
+            batch_task.cancel()
+            await asyncio.gather(batch_task, return_exceptions=True)
+        self._pending_batch_inputs.clear()
+        self._cancel_turn_end()
         try:
             if self._memory:
                 recap = await self._memory.close_session(campaign_name, session_id)
@@ -2330,9 +2438,9 @@ class GameLoop:
             if hook == "pauseGame":
                 paused = data.get("data", {}).get("paused", True)
                 if paused and self._running:
-                    self._running = False
+                    await self.pause()
                     logger.info("[Hook] Foundry paused → AI-GM suspended")
-                elif not paused and not self._running:
+                elif not paused and not self._running and not self.preparing_session:
                     self._running = True
                     self._reset_idle_timer()
                     logger.info("[Hook] Foundry unpaused → AI-GM resumed")
@@ -2662,7 +2770,7 @@ class GameLoop:
         failed = [
             {"type": r.get("type"), "error": r.get("error")}
             for r in results
-            if not r.get("success") and r.get("error")
+            if not r.get("success") and r.get("error") and not _outcome_unknown(r)
         ]
         if not failed:
             return []
@@ -2721,10 +2829,16 @@ class GameLoop:
             # so drop any narrate/speak whose text was already delivered.
             retry_actions = await self._drop_redelivered(retry_result.get("actions", []))
             # The model also re-emits mechanical actions that already landed, so an
-            # update_hp would apply twice. Drop exact repeats of actions that succeeded
-            # this turn; corrected variants, other targets and narration still go through.
+            # update_hp would apply twice. Drop repeats, however reworded, of actions that
+            # landed or may have; corrected variants, other targets and narration still go through.
             landed = _landed_actions(results)
-            retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed)]
+            aliases = {}
+            if landed and retry_actions:
+                try:
+                    aliases = _actor_aliases(await self.foundry.get_actors())
+                except Exception as e:
+                    logger.warning(f"[Actions] No actor list to match retry targets: {e}")
+            retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed, aliases)]
             if retry_actions:
                 stamp_model_origin(retry_actions, "player_turn")
                 await self._record_actions(retry_actions)
@@ -3050,11 +3164,12 @@ class GameLoop:
         async with self._turn_lock:
             if (self._running and self._exploration.pending and not self._degraded_mode_active
                     and self.state_tracker.state.mode != "combat" and await self.db.get_active_session()):
-                await self._run_proactive_action("exploration")
+                await self._run_interruptible(self._run_proactive_action("exploration"))
                 self._last_proactive_beat_at = time.monotonic()
 
     async def _process_proactive_action(self, reason: str = "idle"):
         """Ask the LLM to advance the scene without waiting for a player message."""
+        epoch = self._turn_epoch
         # Self-initiated beats must never overlap a turn that is already running
         # (a player response or another beat) — that is what produced duplicate
         # narrations. An idle nudge is pointless if a turn is already underway,
@@ -3073,7 +3188,9 @@ class GameLoop:
                 logger.debug(f"[Pacing] Skipping {reason} beat — another fired {since_last:.0f}s ago")
                 return
         async with self._turn_lock:
-            await self._run_proactive_action(reason)
+            if epoch != self._turn_epoch or not self._running:
+                return
+            await self._run_interruptible(self._run_proactive_action(reason))
             self._last_proactive_beat_at = time.monotonic()
 
     async def _run_proactive_action(self, reason: str, _retried: bool = False):
@@ -3107,6 +3224,9 @@ class GameLoop:
                     finally:
                         if getattr(self.foundry, "_prologue_interrupt_event", None) is interrupt_event:
                             delattr(self.foundry, "_prologue_interrupt_event")
+
+                    if interrupt_event.is_set():
+                        return  # Yield the lock to the player who interrupted.
 
                 # Pull live world data so the LLM knows the active scene and
                 # which player actors to place. Failures are non-fatal.

@@ -33,6 +33,11 @@ beforeEach(() => {
 afterEach(resetStore)
 
 describe('Dashboard', () => {
+  it('shows incomplete lore while the session is playable', () => {
+    seed({ engineStatus: { ...STATUS, lore_status: 'partial' } })
+    expect(screen.getByText('Campaign lore · partial')).toBeInTheDocument()
+  })
+
   it('waits rather than rendering a dashboard of blanks before the first status', () => {
     seed({ engineStatus: null })
 

@@ -459,7 +459,7 @@ def test_simultaneous_players_are_merged_into_one_table_turn(monkeypatch):
 
 def test_flush_input_batch_single_message_keeps_speaker_and_cancel_drops_nothing():
     ll = _wired(make())
-    ll._pending_batch_inputs = [("A", "only")]
+    ll._pending_batch_inputs = [("A", "only", {})]
 
     async def run():
         await ll._flush_input_batch(0)
@@ -469,7 +469,7 @@ def test_flush_input_batch_single_message_keeps_speaker_and_cancel_drops_nothing
     ll._run_turn.assert_awaited_once_with("only", "A")
 
     ll = _wired(make())
-    ll._pending_batch_inputs = [("A", "keep me")]
+    ll._pending_batch_inputs = [("A", "keep me", {})]
 
     async def cancelled():
         t = asyncio.create_task(ll._flush_input_batch(5))
@@ -478,7 +478,7 @@ def test_flush_input_batch_single_message_keeps_speaker_and_cancel_drops_nothing
         await t
 
     asyncio.run(cancelled())
-    assert ll._pending_batch_inputs == [("A", "keep me")]      # a cancelled flush must not pop
+    assert ll._pending_batch_inputs == [("A", "keep me", {})]      # a cancelled flush must not pop
     ll._run_turn.assert_not_awaited()
 
 
@@ -784,7 +784,7 @@ def test_owns_current_turn():
     assert ll._owns_current_turn({"author": {"id": "u1"}}) is True
     assert ll._owns_current_turn({"author": {"id": "u2"}}) is False
     assert ll._owns_current_turn({"author": "u1"}) is True
-    assert ll._owns_current_turn({}) is True            # unknown author: never wedge the fight
+    assert ll._owns_current_turn({}) is False           # unknown author cannot advance a PC turn
     loop.awaiting_pc = None
     assert ll._owns_current_turn({"author": {"id": "u1"}}) is False   # NPC turn: nobody owns it
     ll._combat_loop = None
@@ -874,3 +874,42 @@ def test_combat_input_notifies_results_callback():
     ll._process_player_input = AsyncMock(return_value=([], [{"r": 1}]))
     asyncio.run(ll._process_combat_input("go", "A", "S", "C"))
     ll._on_results_callback.assert_awaited_once_with([{"r": 1}])
+
+
+@pytest.mark.asyncio
+async def test_pause_prevents_late_opening_and_batch_after_resume(monkeypatch):
+    ll = _wired(make())
+    monkeypatch.setattr(cl.playback, "stop_playback", AsyncMock())
+    started = asyncio.Event()
+    release = asyncio.Event()
+    dispatched = []
+
+    async def opening(reason):
+        started.set()
+        await release.wait()
+        dispatched.append(reason)
+
+    ll._run_proactive_action = opening
+    task = asyncio.create_task(ll._process_proactive_action("session_start"))
+    await started.wait()
+    ll._pending_batch_inputs = [("A", "one", {}), ("B", "two", {})]
+    batch = asyncio.create_task(ll._flush_input_batch(0))
+    await asyncio.sleep(0)
+    await ll.pause()
+    await ll.resume()
+    release.set()
+    await asyncio.gather(task, batch)
+    assert not dispatched
+    ll._run_turn.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_table_batch_cannot_end_new_combat_turn():
+    ll = _wired(make())
+    ll._pending_batch_inputs = [("A", "one", {"author": "1"}), ("B", "done", {"author": "2"})]
+    ll._combat_loop = SimpleNamespace(is_running=True, awaiting_pc={"name": "A"})
+    ll.state_tracker.state.mode = "combat"
+    ll.state_tracker.state.player_actors = {"A": "1"}
+    await ll._flush_input_batch(0)
+    ll._run_turn.assert_awaited_once_with("A: one\nB: done", "Table", owner=False)
+    ll._cancel_idle_timer()

@@ -310,7 +310,7 @@ describe('on error', () => {
 })
 
 describe('pauseAI / resumeAI', () => {
-  it('sends pause over the socket and flips the flag', () => {
+  it('waits for confirmation before showing paused', () => {
     store().connectWS()
     FakeWebSocket.last.simulateOpen()
     useStore.setState({ aiRunning: true })
@@ -318,25 +318,31 @@ describe('pauseAI / resumeAI', () => {
     store().pauseAI()
 
     expect(FakeWebSocket.last.sentJson).toEqual([{ type: 'pause' }])
+    expect(store().aiRunning).toBe(true)
+    FakeWebSocket.last.simulateMessage({ type: 'ai_paused' })
     expect(store().aiRunning).toBe(false)
   })
 
-  it('sends resume over the socket and flips the flag', () => {
+  it('waits for confirmation before showing resumed', () => {
     store().connectWS()
     FakeWebSocket.last.simulateOpen()
 
     store().resumeAI()
 
     expect(FakeWebSocket.last.sentJson).toEqual([{ type: 'resume' }])
+    expect(store().aiRunning).toBe(false)
+    FakeWebSocket.last.simulateMessage({ type: 'resume_failed', error: 'Disconnected' })
+    expect(store().statusMessage).toBe('Disconnected')
+    FakeWebSocket.last.simulateMessage({ type: 'ai_resumed' })
     expect(store().aiRunning).toBe(true)
   })
 
-  it('still updates the flag optimistically with no socket', () => {
+  it('retains the last confirmed state with no socket', () => {
     useStore.setState({ aiRunning: true })
 
     store().pauseAI()
 
-    expect(store().aiRunning).toBe(false)
+    expect(store().aiRunning).toBe(true)
   })
 })
 

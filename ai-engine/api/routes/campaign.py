@@ -902,45 +902,128 @@ class CampaignRestartRequest(BaseModel):
 
 @router.post("/api/campaign/restart", response_model=dict)
 async def restart_campaign_endpoint(request: CampaignRestartRequest, state: AppState = Depends(get_app_state)):
+    if state.session_transition.locked():
+        raise ApiError("A session change is in progress.", "SESSION_BUSY", 409)
+    async with state.session_transition:
+        return await _restart_campaign(request, state)
+
+
+async def _restart_campaign(request, state):
     """Completely restart a campaign from the beginning.
 
-    Wipes all session history (conversations, events, sessions) for the
-    campaign, removes its content from the FoundryVTT world, resets the game
-    state tracker, and redeploys everything fresh from the vault. Use
-    /api/campaign/start afterwards to begin the new first session.
+    Removes the campaign's content from the FoundryVTT world and redeploys it
+    fresh from the vault, then wipes what play recorded (sessions, conversations,
+    events, NPC goals) and resets the game state. Use /api/campaign/start
+    afterwards to begin the new first session.
+
+    Nothing is touched until the campaign is known to load and its world
+    documents are backed up. History is wiped last, so a failed restart puts the
+    world back and leaves the old game playable.
     """
     from campaign.orchestrator import CampaignOrchestrator
+    from campaign.restart_backup import deploy_failures, discard_backup, restore_backup, take_backup
 
+    name = request.campaign_name
+    if name in _deploys_in_progress:
+        raise ApiError(f"A deploy or restart of '{name}' is already running. Wait for it to finish.",
+                       "DEPLOY_IN_PROGRESS", 409)
+    _deploys_in_progress.add(name)
     try:
-        world_error = await _select_campaign_world(request.campaign_name, state)
+        world_error = await _select_campaign_world(name, state)
         if world_error:
             return JSONResponse(
                 status_code=503,
                 content=ErrorResponse(status="error", error=world_error, code="FOUNDRY_UNAVAILABLE").model_dump(),
             )
         require_foundry(state)
-        logger.info(f"Restarting campaign from scratch: {request.campaign_name}")
 
-        # 1. Stop the AI listener and close any active session
-        if state.chat_listener and state.chat_listener._running:
-            state.chat_listener._running = False
-        active = await state.db.get_active_session()
-        if active:
-            await state.db.close_session(active)
+        # 1. Prove the campaign can be redeployed, and save what is about to go
+        store = CampaignStore(name)
+        campaign_data = await store.load()
+        if not campaign_data.get("scenes") and not campaign_data.get("npcs"):
+            raise ApiError(f"Campaign '{name}' has no scenes or NPCs to redeploy.", "CAMPAIGN_INVALID", 422)
+        # Flag-based teardown acts on the whole world. Never run it when
+        # another campaign is registered against the same Foundry world.
+        from campaign.obsidian_sync import list_campaigns
+        world = state.connected_world or {}
+        for other in list_campaigns():
+            if other.get("name") == name:
+                continue
+            shared = (other["world_id"] == world.get("id") if other.get("world_id") else
+                      other.get("world_name") and other["world_name"] == world.get("title"))
+            if shared:
+                raise ApiError("Another campaign shares this world. Restart requires a dedicated world.",
+                               "SHARED_WORLD", 409)
 
-        # 2. Wipe all session history for this campaign
-        sessions_deleted = await state.db.delete_campaign_history(request.campaign_name)
+        listener_was_running = bool(state.chat_listener and state.chat_listener._running)
+        if listener_was_running:
+            await state.chat_listener.pause()
+        try:
+            backup = await take_backup(store, state.foundry_client)
+        except Exception:
+            if listener_was_running:
+                await state.chat_listener.resume()
+            raise
+        logger.info(f"Restarting campaign from scratch: {name}")
 
-        # 3. Reset persisted game state (scene, combat, contexts)
-        if state.state_tracker:
-            await state.state_tracker.reset(campaign=request.campaign_name)
+        tracker = state.state_tracker
+        prior_state = None
+        try:
+            # 3. Replace the world content (assets restored, walls placed)
+            teardown = await CampaignOrchestrator().teardown_campaign(name, state.foundry_client)
+            if teardown.get("errors"):
+                raise RuntimeError(f"Teardown incomplete: {teardown['errors']}")
+            deployment = await _deploy_campaign_to_world(name, state)
+            failed = deploy_failures(deployment)
+            if failed:
+                raise RuntimeError(f"Deploy incomplete: {failed}")
 
-        # 4. Remove existing world content
-        orch = CampaignOrchestrator()
-        teardown = await orch.teardown_campaign(request.campaign_name, state.foundry_client)
+            # 4. Reset game state. Switching campaign first files another
+            # campaign's live state away instead of overwriting it.
+            if tracker:
+                prior_state = tracker.state
+                if prior_state.campaign and prior_state.campaign != name:
+                    await tracker.set_campaign(name)
+                await tracker.reset(campaign=name)
 
-        # 5. Redeploy fresh (assets restored, walls placed)
-        deployment = await _deploy_campaign_to_world(request.campaign_name, state)
+            # 5. Wipe the history. Last, because it is the one step with no undo.
+            active = await state.db.get_active_session()
+            sessions_deleted = await state.db.delete_campaign_history(name)
+        except Exception as e:
+            logger.exception(f"Campaign restart failed, rolling back: {name}")
+            try:
+                await restore_backup(backup, state.foundry_client)
+                if prior_state is not None:
+                    tracker._state = prior_state
+                    await tracker.save()
+            except Exception:
+                logger.exception(f"[Restart] Rollback failed; backup kept at {backup['path']}")
+                outcome = (f"The previous world could not be fully restored; its backup is "
+                           f"{backup['path'].name} in the campaign's assets folder. Session history was kept.")
+            else:
+                discard_backup(backup)
+                if listener_was_running:
+                    await state.chat_listener.resume()
+                outcome = "The previous game was restored."
+            return JSONResponse(
+                status_code=500,
+                content=ErrorResponse(
+                    status="error", error=f"Restart failed ({type(e).__name__}). {outcome}", code="RESTART_FAILED",
+                ).model_dump(),
+            )
+
+        # The restart is done; nothing below may undo it or report it as failed.
+        discard_backup(backup)
+        try:
+            if active:
+                await state.db.close_session(active)
+            if state.npc_registry:
+                # "/gm start session" reuses the live registry, old goals included.
+                state.npc_registry.clear()
+                if state.campaign_loader and state.campaign_loader.current_campaign_name == name:
+                    state.campaign_loader.register_vault_npcs(state.npc_registry)
+        except Exception:
+            logger.exception(f"[Restart] Could not clear the old session of '{name}' from memory")
 
         # Reset the prologue replay flag on the freshly deployed journal so a
         # restarted campaign can replay its introduction from the beginning.
@@ -953,12 +1036,12 @@ async def restart_campaign_endpoint(request: CampaignRestartRequest, state: AppS
 
         await broadcast_state_update({
             "type": "campaign_restarted",
-            "campaign_name": request.campaign_name,
+            "campaign_name": name,
         })
 
         return {
             "status": "restarted",
-            "campaign_name": request.campaign_name,
+            "campaign_name": name,
             "sessions_deleted": sessions_deleted,
             "teardown": teardown.get("deleted", {}),
             "scenes_deployed": len(deployment.get("scenes", [])),
@@ -976,21 +1059,40 @@ async def restart_campaign_endpoint(request: CampaignRestartRequest, state: AppS
         # reporting a disconnected Foundry as RESTART_FAILED (500).
         raise
     except Exception as e:
-        logger.exception(f"Campaign restart failed: {request.campaign_name}")
+        logger.exception(f"Campaign restart failed: {name}")
         return JSONResponse(
             status_code=500,
             content=ErrorResponse(status="error", error=type(e).__name__, code="RESTART_FAILED").model_dump(),
         )
+    finally:
+        _deploys_in_progress.discard(name)
 
 
 @router.post("/api/campaign/start", response_model=CampaignStartResponse)
 async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState = Depends(get_app_state)):
+    if state.session_transition.locked() or request.campaign_name in _deploys_in_progress:
+        raise ApiError("Wait for the current campaign change to finish.", "SESSION_BUSY", 409)
+    async with state.session_transition:
+        listener = state.chat_listener
+        if listener:
+            listener.preparing_session = True
+        try:
+            return await _start_campaign(request, state)
+        finally:
+            if listener:
+                listener.preparing_session = False
+
+
+async def _start_campaign(request, state):
 
     """Start (or continue) a campaign session.
 
     If continue_from_last is True, loads the previous session's state.
     Otherwise, creates a fresh session and loads the campaign context.
     """
+    from api.world_pause import set_world_pause
+
+    created = None
     try:
         world_error = await _select_campaign_world(request.campaign_name, state)
         if world_error:
@@ -1028,6 +1130,10 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
                     raise
                 logger.debug(f"[WorldMatch] Could not link world to campaign: {_le}")
 
+        # Stop pending turns before swapping campaign context.
+        if state.chat_listener and state.chat_listener._running:
+            await state.chat_listener.pause()
+        await set_world_pause(state.foundry_client, False)
         # Get active session
         active = await state.db.get_active_session_info()
 
@@ -1039,11 +1145,13 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
             # Create new session
             session_id = str(uuid.uuid4())[:8]
             await state.db.create_session(session_id, request.campaign_name)
+            created = session_id
             logger.info(f"Created new session: {session_id}")
 
         # Update state tracker
         await state.state_tracker.set_campaign(request.campaign_name)
-        await state.state_tracker.set_mode(GameMode.EXPLORATION)
+        if created:
+            await state.state_tracker.set_mode(GameMode.EXPLORATION)
         await state.state_tracker.save()
 
         # Load campaign vault files into the AI context
@@ -1072,17 +1180,6 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
         if state.llm_manager and hasattr(state.llm_manager, 'invalidate_system_prompt'):
             state.llm_manager.invalidate_system_prompt()
 
-        # Ensure the world is unpaused and the AI is running before the opening
-        # narration fires. A world left paused from a previous session would
-        # otherwise trigger our pauseGame hook and suppress the session_start.
-        if state.foundry_client:
-            try:
-                await state.foundry_client.execute_js(
-                    "if(game.paused){game.togglePause(false,true);}"
-                )
-            except Exception as _pe:
-                logger.warning(f"Could not unpause Foundry on campaign start: {_pe}")
-
         # Reset idle timer and fire a session_start opening so the AI sets up
         # the scene and places tokens rather than waiting for the first player message.
         if state.chat_listener:
@@ -1096,7 +1193,8 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
             await state.chat_listener.prepare_session(session_id, request.campaign_name)
             await state.chat_listener.sync_active_scene()
             state.chat_listener._reset_idle_timer()
-            spawn(state.chat_listener._process_proactive_action(reason="session_start"))
+            if created:
+                spawn(state.chat_listener._process_proactive_action(reason="session_start"))
 
         # Broadcast session start so dashboard updates
         await broadcast_state_update({
@@ -1120,6 +1218,10 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
         raise
     except Exception as e:
         logger.exception("Failed to start campaign")
+        if state.chat_listener:
+            state.chat_listener._running = False
+        if created:
+            await state.db.close_session(created)
         return CampaignStartResponse(
             status="error",
             session_id="",
@@ -1130,6 +1232,11 @@ async def start_campaign_endpoint(request: CampaignStartRequest, state: AppState
 
 @router.post("/api/session/end", response_model=SessionEndResponse)
 async def end_session_endpoint(request: SessionEndRequest, state: AppState = Depends(get_app_state)):
+    async with state.session_transition:
+        return await _end_session(request, state)
+
+
+async def _end_session(request, state):
 
     """End the current session prematurely.
 

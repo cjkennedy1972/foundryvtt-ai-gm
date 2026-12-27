@@ -230,22 +230,23 @@ async def present_prologue(
     if not prologue or not prologue.get("uuid") or prologue.get("shown"):
         return False
 
-    if not await _set_prologue_shown(foundry, prologue["uuid"], True):
-        logger.warning("Could not mark prologue as shown before playback")
-        return False
-
     event = interrupt_event or getattr(foundry, "_prologue_interrupt_event", None)
+    if not isinstance(event, asyncio.Event):
+        event = None
     pages = prologue.get("pages") or []
     if not pages:
-        return True
+        return await _set_prologue_shown(foundry, prologue["uuid"], True)
 
     staged = None
     if cinema is not None and await cinema.available():
         saved = await cinema.scene_flags()
         if saved is not None and await cinema.set_scene(active=True, dim=0.0):
             staged = saved
+    completed = False
     try:
-        await _play_pages(foundry, narrate_fn, prologue, pages, event, cinema if staged is not None else None, voice)
+        completed = await _play_pages(foundry, narrate_fn, prologue, pages, event, cinema if staged is not None else None, voice)
+        if completed:
+            completed = await _set_prologue_shown(foundry, prologue["uuid"], True)
     finally:
         if staged is not None:
             try:
@@ -253,11 +254,14 @@ async def present_prologue(
                 await cinema.restore_scene(None, staged)
             except Exception as exc:
                 logger.warning("Could not restore the scene after the prologue: %s", exc)
-    return True
+    return completed
 
 
-async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice) -> None:
+async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice) -> bool:
+    delivered = True
     for page in pages:
+        if event and event.is_set():
+            return False
         if not isinstance(page, dict):
             continue
 
@@ -284,6 +288,7 @@ async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice
         try:
             await _call_narrate(narrate_fn, text)
         except Exception as exc:
+            delivered = False
             logger.warning("Prologue narration failed: %s", exc)
             continue
 
@@ -296,4 +301,9 @@ async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice
         except Exception as exc:
             logger.warning("Prologue dwell failed: %s", exc)
         if reading:
-            await asyncio.wait({reading})     # a player's message cancels the reading, which ends the wait
+            if event and event.is_set() and not reading.done():
+                reading.cancel()
+            await asyncio.gather(reading, return_exceptions=True)
+        if event and event.is_set():
+            return False
+    return delivered

@@ -124,10 +124,10 @@ def test_only_the_turns_owner_owns_it():
     assert _combat_listener(awaiting=False)[0]._owns_current_turn({"author": {"id": "u-chris"}}) is False   # an NPC's turn
 
 
-def test_an_unmappable_author_is_treated_as_the_owner_so_a_fight_never_stalls():
+def test_an_unmappable_author_cannot_end_another_players_turn():
     listener, _ = _combat_listener()
     listener.state_tracker.state.player_actors = {}
-    assert listener._owns_current_turn({"author": {"id": "anyone"}}) is True
+    assert listener._owns_current_turn({"author": {"id": "anyone"}}) is False
 
 
 async def _process(listener, content, owner=True, results_ok=True):

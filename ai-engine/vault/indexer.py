@@ -98,6 +98,14 @@ class SemanticIndexer:
         self.embeddings: List[List[float]] = []
         self.index = None
         self._norms: List[float] = []
+        # Exact text -> vector from hidden or unfinished snapshots. Only ever
+        # saves re-embedding; query() never sees it.
+        self._reusable: Dict[str, List[float]] = {}
+        # Bumped whenever the visible lore changes hands, so work that began
+        # before the change can tell it is stale.
+        self._revision = 0
+        self._save_lock = threading.Lock()
+        self._saved_revision = 0
 
         # Query result cache
         self.cache = QueryCache(max_size=cache_size, ttl_seconds=cache_ttl_seconds) if cache_enabled else None
@@ -230,6 +238,16 @@ class SemanticIndexer:
         await asyncio.to_thread(self._save_index)  # a full JSON dump of every vector must not block the loop
         logger.info(f"Indexed {len(texts)} chunks (total: {len(self.chunks)})")
 
+    def hide(self) -> None:
+        """Stop serving the current lore at once, keeping its vectors for exact
+        reuse. The disk copy is left alone: it is the warm cache."""
+        self._revision += 1
+        self._reusable.update(zip(self.chunks, self.embeddings))
+        self.chunks, self.metadata, self.embeddings = [], [], []
+        self._build_hnsw_index()
+        if self.cache:
+            self.cache.clear()
+
     async def replace_chunks(self, texts: List[str], sources: List[str], batch_size: int = 64):
         """Make the index hold exactly these chunks. add_chunks only ever
         appends, so a second campaign's lore sat beside the first's and an
@@ -237,7 +255,10 @@ class SemanticIndexer:
         disk cache makes texts it has seen before free."""
         # Index paths are per embedding model. Reuse only exact text matches,
         # assigning the current campaign's sources even when a note moved.
-        vectors = dict(zip(self.chunks, self.embeddings))
+        self._revision += 1
+        revision = self._revision
+        vectors = self._reusable
+        vectors.update(zip(self.chunks, self.embeddings))
         pending = [text for text in texts if text not in vectors]
         offset = 0
         singleton_timeout = False
@@ -258,16 +279,25 @@ class SemanticIndexer:
                 logger.warning("Embedding timed out. Retrying with batches of %d", batch_size)
                 continue
             singleton_timeout = False
-            vectors.update(zip(batch, results))
+            vectors.update((t, v) for t, v in zip(batch, results) if v)
             offset += len(batch)
+        if revision != self._revision:
+            return  # hidden or replaced meanwhile; this lore is stale
         kept = [(t, s, vectors[t]) for t, s in zip(texts, sources) if vectors.get(t)]
+        self._revision += 1
         self.chunks = [t for t, _, _ in kept]
         self.metadata = [{"source": s} for _, s, _ in kept]
         self.embeddings = [e for _, _, e in kept]
         self._build_hnsw_index()
-        await asyncio.to_thread(self._save_index)  # a full JSON dump of every vector must not block the loop
         if self.cache:
             self.cache.clear()
+        if len(kept) == len(texts):
+            self._reusable = {}
+        if kept or not texts:  # a failed embed must not wipe the warm cache
+            # The snapshot is taken here: the thread outlives a cancelled task,
+            # and by then hide() may have emptied the live lists.
+            await asyncio.to_thread(  # a full JSON dump of every vector must not block the loop
+                self._save_index, (self.chunks, self.metadata, self.embeddings), self._revision)
         logger.info(f"Index now holds {len(self.chunks)} chunks")
 
     async def query(self, query_text: str, top_k: int = 5) -> List[RetrievalResult]:
@@ -286,6 +316,8 @@ class SemanticIndexer:
                 logger.debug(f"Cache hit: {query_text[:50]}")
                 return cached
 
+        revision = self._revision
+
         # Embed query
         embeddings = await self.provider.embed([query_text])
         if not embeddings or not embeddings[0]:
@@ -302,6 +334,9 @@ class SemanticIndexer:
             # delaying the turn's first narration. ponytail: install hnswlib
             # (or vectorise with numpy) if that latency itself starts to matter.
             results = await asyncio.to_thread(self._search_linear, query_embedding, top_k)
+
+        if revision != self._revision:
+            return []  # the lore changed mid-query; these may be another campaign's
 
         # Cache results
         if self.cache:
@@ -342,9 +377,11 @@ class SemanticIndexer:
         norm_q = math.sqrt(sum(map(mul, query_embedding, query_embedding)))
         if not norm_q:
             return []
+        # Runs in a thread: hold these lists, hide() may swap them mid-search.
+        chunks, metadata, embeddings, norms = self.chunks, self.metadata, self.embeddings, self._norms
         dim = len(query_embedding)
         scores = []
-        for i, (embedding, norm_e) in enumerate(zip(self.embeddings, self._norms)):
+        for i, (embedding, norm_e) in enumerate(zip(embeddings, norms)):
             if norm_e and len(embedding) == dim:
                 cosine = sum(map(mul, query_embedding, embedding)) / (norm_q * norm_e)
                 scores.append((i, (cosine + 1) / 2))  # reported in [0, 1]
@@ -352,30 +389,35 @@ class SemanticIndexer:
         scores.sort(key=lambda x: x[1], reverse=True)
         return [
             RetrievalResult(
-                text=self.chunks[idx],
-                source=self.metadata[idx].get("source", "unknown"),
-                embedding=self.embeddings[idx],
+                text=chunks[idx],
+                source=metadata[idx].get("source", "unknown"),
+                embedding=embeddings[idx],
                 score=max(0, min(1, score)),
             )
             for idx, score in scores[:top_k]
         ]
 
-    def _save_index(self):
-        """Persist index to disk."""
+    def _save_index(self, snapshot=None, revision: Optional[int] = None):
+        """Persist one consistent snapshot; an older one never lands on a newer."""
+        chunks, metadata, embeddings = snapshot or (self.chunks, self.metadata, self.embeddings)
+        revision = self._revision if revision is None else revision
         try:
-            chunks_file = self.index_path / "chunks.json"
-            embeddings_file = self.index_path / "embeddings.json"
-
-            with open(chunks_file, "w") as f:
-                json.dump({
-                    "chunks": self.chunks,
-                    "metadata": self.metadata
-                }, f)
-
-            with open(embeddings_file, "w") as f:
-                json.dump(self.embeddings, f)
-
-            logger.info(f"Saved index with {len(self.chunks)} chunks")
+            with self._save_lock:
+                if revision < self._saved_revision:
+                    return
+                chunks_file = self.index_path / "chunks.json"
+                embeddings_file = self.index_path / "embeddings.json"
+                chunks_tmp = chunks_file.with_suffix(".json.tmp")
+                embeddings_tmp = embeddings_file.with_suffix(".json.tmp")
+                chunks_tmp.write_text(json.dumps({"chunks": chunks, "metadata": metadata}))
+                embeddings_tmp.write_text(json.dumps(embeddings))
+                # Without chunks.json the index loads as empty, so a crash
+                # between the renames cannot pair texts with the wrong vectors.
+                chunks_file.unlink(missing_ok=True)
+                embeddings_tmp.replace(embeddings_file)
+                chunks_tmp.replace(chunks_file)
+                self._saved_revision = revision
+            logger.info(f"Saved index with {len(chunks)} chunks")
         except Exception as e:
             logger.error(f"Failed to save index: {e}")
 

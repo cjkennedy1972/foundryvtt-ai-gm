@@ -103,7 +103,7 @@ def test_reset_prologue_shown_flow():
     assert run(pro.reset_prologue_shown(f)) is False and f.execute_js.await_count == 1
     f = foundry({"result": {"uuid": "J.9"}}, {"result": True})
     assert run(pro.reset_prologue_shown(f, "J.9")) is True
-    assert "shown" in f.execute_js.await_args_list[1].args[0] and "J.9" in f.execute_js.await_args_list[1].args[0]
+    assert "shown" in f.execute_js.await_args_list[0].args[0] and "J.9" in f.execute_js.await_args_list[0].args[0]
     assert "!j.flags" not in f.execute_js.await_args_list[0].args[0]     # include_shown=True
 
 
@@ -156,9 +156,9 @@ def test_present_skips_when_missing_shown_or_unmarkable(sleeps):
     assert run(pro.present_prologue(f, narr, "J")) is False
     assert run(pro.present_prologue(foundry(), narr, "J", entry={"uuid": "J", "shown": True})) is False
     assert run(pro.present_prologue(foundry(), narr, "J", entry={"title": "no uuid"})) is False
-    f = foundry({"result": False})                       # could not set shown flag
+    f = foundry({"result": True}, {"result": False})  # completion flag failed
     assert run(pro.present_prologue(f, narr, "J", entry=dict(ENTRY))) is False
-    narr.assert_not_called()
+    assert narr.call_count == 2
 
 
 def test_present_without_pages_marks_shown_only(sleeps):
@@ -172,7 +172,7 @@ def test_present_plain_flow_shares_image_and_narrates(sleeps):
     spoken = []
     assert run(pro.present_prologue(f, spoken.append, "J", entry=dict(ENTRY))) is True
     assert spoken == ["Frame", "Body"]
-    share = f.execute_js.await_args_list[1].args[0]
+    share = f.execute_js.await_args_list[0].args[0]
     assert '"a.png"' in share and '"Img"' in share
     # frame page dwells 1 s; body "Body" = 4.27 s -> 1.0 | 1,1,1,1,0.27
     assert sleeps[0] == 1.0 and sum(sleeps[1:]) == pytest.approx(4 + 4 / 15)
@@ -184,18 +184,18 @@ def test_present_uses_interrupt_event_from_foundry(sleeps):
     ev.set()
     f._prologue_interrupt_event = ev
     run(pro.present_prologue(f, lambda t: None, "J", entry=dict(ENTRY)))
-    assert set(sleeps) == {1}            # interrupted dwell: a single 1 s beat per text page
+    assert not sleeps and not f.execute_js.called
 
 
 def test_present_survives_image_and_narration_failures(sleeps):
-    f = foundry({"result": True}, RuntimeError("popout"))
+    f = foundry(RuntimeError("popout"))
     calls = []
 
     def narr(t):
         calls.append(t)
         if t == "Frame":
             raise RuntimeError("tts down")
-    assert run(pro.present_prologue(f, narr, "J", entry=dict(ENTRY))) is True
+    assert run(pro.present_prologue(f, narr, "J", entry=dict(ENTRY))) is False
     assert calls == ["Frame", "Body"]
     # failed narration skips its dwell: only Body dwelled
     assert sum(sleeps) == pytest.approx(4 + 4 / 15)
@@ -238,7 +238,7 @@ def test_present_cinema_unusable_falls_back_to_popouts(sleeps, kw):
     f = foundry({"result": True}, {"result": True})
     c = _cinema(**kw)
     run(pro.present_prologue(f, lambda t: None, "J", entry=dict(ENTRY), cinema=c))
-    assert "ImagePopout" in f.execute_js.await_args_list[1].args[0]
+    assert "ImagePopout" in f.execute_js.await_args_list[0].args[0]
     c.say.assert_not_awaited()
     c.restore_scene.assert_not_awaited()
 

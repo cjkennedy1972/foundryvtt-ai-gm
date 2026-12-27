@@ -1573,9 +1573,23 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             ":{ok:false,id:tok.id,name:tok.name,error:'Foundry did not move the token (blocked by scene bounds or walls)'};"
         )
         try:
-            res = await self.execute_js(js)
+            try:
+                res, lost_reply = await self.execute_js(js), False
+            except ConnectionError as e:
+                if "timed out" not in str(e):
+                    raise
+                # The move may have landed. The target is absolute, so running the
+                # script again is safe and reports where the token is.
+                try:
+                    res, lost_reply = await self.execute_js(js), True
+                except ConnectionError as again:
+                    return {"ok": False, "error": f"move_token timed out; the token may have moved ({again})"}
             r = res.get("result") if isinstance(res, dict) else None
             if isinstance(r, dict) and r.get("ok"):
+                if lost_reply and (r.get("fromX"), r.get("fromY")) == (r.get("x"), r.get("y")):
+                    # The first attempt moved it, so its origin is unknown: nothing to undo to.
+                    r = {k: v for k, v in r.items() if k not in ("fromX", "fromY")}
+                    r["verified_after_lost_reply"] = True
                 return r
             # r=None means the JS itself errored (no "result" in the reply) —
             # log the raw reply so the actual Foundry-side error is visible.
@@ -1583,7 +1597,9 @@ return {{ok:true,created:true,uuid:actor.uuid,actorId:actor.id,name:actor.name,u
             return r if isinstance(r, dict) else {"ok": False, "error": "move failed"}
         except Exception as e:
             logger.warning(f"move_token via execute-js failed ({e}); falling back to the move-token message")
-            return await self._send("move-token", tokenId=token_id, x=x, y=y)
+            res = await self._send("move-token", tokenId=token_id, x=x, y=y)
+            # The page op throws unless the token moved, so its reply is a success.
+            return {**res, "ok": True} if isinstance(res, dict) and res.get("tokenUuid") else res
 
     async def _scene_geometry(self) -> dict:
         """Live grid size + map-image rect (sceneRect) for snapping/clamping."""

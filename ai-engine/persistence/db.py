@@ -614,68 +614,84 @@ class Database:
             return [row[0] async for row in cursor]
 
     async def delete_campaign_history(self, campaign: str) -> int:
-        """Delete all sessions, events, and conversations for a campaign.
+        """Delete everything play recorded for a campaign: sessions, events,
+        conversations, derived memory, faction plans and NPC records.
 
         Used by campaign restart so the AI starts with no memory of prior play.
+        All or nothing: a failure rolls back and leaves the history as it was.
         Returns the number of sessions removed.
         """
         async with self._write_lock:
-            await self._conn.execute("DELETE FROM game_state WHERE key = ?", ("faction_plans:" + campaign,))
-            # canon_proposals is keyed directly by campaign, not session_id —
-            # clear it unconditionally so a restart doesn't leave orphaned
-            # pending proposals behind even if session_info is already empty.
-            await self._conn.execute("DELETE FROM canon_proposals WHERE campaign = ?", (campaign,))
-            # Derived memory is keyed by campaign too, and must not outlive
-            # the raw rows it was compacted from.
-            await self._conn.execute("DELETE FROM memory_facts WHERE campaign = ?", (campaign,))
-            await self._conn.execute("DELETE FROM memory_nodes WHERE campaign = ?", (campaign,))
-            # Raw rows carry the campaign too. A session created without one
-            # (create_session's default) has session_info.campaign == '' and is
-            # never found below, so its conversation and events survived a
-            # restart and campaign memory rebuilt the old story from them.
-            await self._conn.execute("DELETE FROM ai_conversations WHERE campaign = ?", (campaign,))
-            await self._conn.execute("DELETE FROM events WHERE campaign = ?", (campaign,))
-
-            async with self._conn.execute(
-                "SELECT session_id FROM session_info WHERE campaign = ?", (campaign,)
-            ) as cursor:
-                session_ids = [row[0] async for row in cursor]
-            if not session_ids:
+            try:
+                deleted = await self._delete_campaign_rows(campaign)
                 await self._conn.commit()
-                return 0
+            except BaseException:
+                # Every writer shares this connection, so an open transaction
+                # would be committed by whichever one came next.
+                await self._conn.rollback()
+                raise
+        logger.info(f"Deleted {deleted} session(s) of history for campaign '{campaign}'")
+        return deleted
 
-            # Batch deletes to prevent unbounded query construction.
-            # Each batch respects SQLite's variable limit (max ~32766)
-            # and caps the query length for defense-in-depth.
-            batch_size = 1000
-            total_deleted = 0
+    async def _delete_campaign_rows(self, campaign: str) -> int:
+        """The deletes behind delete_campaign_history, which holds the lock and commits."""
+        await self._conn.execute("DELETE FROM game_state WHERE key IN (?, ?)",
+                                 ("faction_plans:" + campaign, "campaign_state:" + campaign))
+        # What NPCs acquired in play: goals, relationships, voices. The authored NPCs live in
+        # campaign.json; left behind, these rows were rehydrated over them at the next start.
+        await self._conn.execute("DELETE FROM npc_records WHERE campaign = ?", (campaign,))
+        # canon_proposals is keyed directly by campaign, not session_id —
+        # clear it unconditionally so a restart doesn't leave orphaned
+        # pending proposals behind even if session_info is already empty.
+        await self._conn.execute("DELETE FROM canon_proposals WHERE campaign = ?", (campaign,))
+        # Derived memory is keyed by campaign too, and must not outlive
+        # the raw rows it was compacted from.
+        await self._conn.execute("DELETE FROM memory_facts WHERE campaign = ?", (campaign,))
+        await self._conn.execute("DELETE FROM memory_nodes WHERE campaign = ?", (campaign,))
+        # Raw rows carry the campaign too. A session created without one
+        # (create_session's default) has session_info.campaign == '' and is
+        # never found below, so its conversation and events survived a
+        # restart and campaign memory rebuilt the old story from them.
+        await self._conn.execute("DELETE FROM ai_conversations WHERE campaign = ?", (campaign,))
+        await self._conn.execute("DELETE FROM events WHERE campaign = ?", (campaign,))
 
-            for i in range(0, len(session_ids), batch_size):
-                batch = session_ids[i:i + batch_size]
-                ph = ",".join("?" * len(batch))
-                # Only a list of ? placeholders is joined in; the session ids are bound.
-                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
-                await self._conn.execute(
-                    f"DELETE FROM ai_conversations WHERE session_id IN ({ph})",
-                    batch
-                )
-                # Only a list of ? placeholders is joined in; the session ids are bound.
-                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
-                await self._conn.execute(
-                    f"DELETE FROM events WHERE session_id IN ({ph})",
-                    batch
-                )
-                # Only a list of ? placeholders is joined in; the session ids are bound.
-                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
-                await self._conn.execute(
-                    f"DELETE FROM session_info WHERE session_id IN ({ph})",
-                    batch
-                )
-                total_deleted += len(batch)
+        async with self._conn.execute(
+            "SELECT session_id FROM session_info WHERE campaign = ?", (campaign,)
+        ) as cursor:
+            session_ids = [row[0] async for row in cursor]
+        if not session_ids:
+            return 0
 
-            await self._conn.commit()
-            logger.info(f"Deleted {total_deleted} session(s) of history for campaign '{campaign}'")
-            return total_deleted
+        # Batch deletes to prevent unbounded query construction.
+        # Each batch respects SQLite's variable limit (max ~32766)
+        # and caps the query length for defense-in-depth.
+        batch_size = 1000
+        total_deleted = 0
+
+        for i in range(0, len(session_ids), batch_size):
+            batch = session_ids[i:i + batch_size]
+            ph = ",".join("?" * len(batch))
+            # Only a list of ? placeholders is joined in; the session ids are bound.
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+            await self._conn.execute(
+                f"DELETE FROM ai_conversations WHERE session_id IN ({ph})",
+                batch
+            )
+            # Only a list of ? placeholders is joined in; the session ids are bound.
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+            await self._conn.execute(
+                f"DELETE FROM events WHERE session_id IN ({ph})",
+                batch
+            )
+            # Only a list of ? placeholders is joined in; the session ids are bound.
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+            await self._conn.execute(
+                f"DELETE FROM session_info WHERE session_id IN ({ph})",
+                batch
+            )
+            total_deleted += len(batch)
+
+        return total_deleted
 
     async def upsert_npc_record(self, npc_id: str, campaign: str, data: dict) -> None:
         """Insert or update one NPC's full record (personality, relationships,

@@ -1,7 +1,6 @@
 """Session/settings/chat endpoints: state, settings, sessions, GM chat, dice, execute_js."""
 
 import logging
-import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -220,9 +219,12 @@ async def create_session(campaign: str = None, state: AppState = Depends(get_app
     """Create a new game session."""
     if campaign is None:
         campaign = settings.default_campaign
-    session_id = str(uuid.uuid4())[:8]
-    await state.db.create_session(session_id, campaign)
-    await state.state_tracker.set_campaign(campaign)
+    from api.routes.campaign import CampaignStartRequest, start_campaign_endpoint
+
+    result = await start_campaign_endpoint(CampaignStartRequest(campaign_name=campaign), state)
+    if result.status != "started":
+        raise HTTPException(status_code=503, detail=result.error)
+    session_id = result.session_id
     return SessionInfo(
         session_id=session_id,
         campaign=campaign,

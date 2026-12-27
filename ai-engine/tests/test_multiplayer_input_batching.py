@@ -91,7 +91,7 @@ def test_combat_bypasses_debounce_even_with_multiple_active_players():
         await _send(listener, "Alice", "I attack the goblin.")
 
         # Must run immediately — no waiting for a debounce window in combat.
-        listener._run_turn.assert_called_once_with("I attack the goblin.", "Alice")
+        listener._run_turn.assert_called_once_with("I attack the goblin.", "Alice", owner=False)
 
     asyncio.run(scenario())
 

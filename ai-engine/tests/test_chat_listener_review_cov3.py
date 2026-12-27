@@ -278,6 +278,7 @@ def test_pacing_beat_prompt_counts_exchanges_and_results_reach_dispatcher_and_ca
 
 def test_idle_beats_are_dropped_while_a_turn_runs_or_right_after_another_beat():
     ll = _proactive()
+    ll._running = True
     ll._run_proactive_action = AsyncMock()
 
     async def locked():
@@ -406,3 +407,17 @@ def test_session_opening_is_not_rerun_when_failure_comes_after_dispatch(monkeypa
     ll._record_action_resolved_events = AsyncMock(side_effect=RuntimeError("audit down"))
     run(ll._run_proactive_action("session_start"))
     assert ll.dispatcher.execute_batch.await_count == 1
+
+
+def test_interrupted_opening_yields_to_player(monkeypatch):
+    ll = _proactive()
+    monkeypatch.setattr(cl, "load_prologue_entry", AsyncMock(return_value={"uuid": "J"}))
+
+    async def interrupt(*args, interrupt_event, **kwargs):
+        interrupt_event.set()
+
+    monkeypatch.setattr(cl, "present_prologue", interrupt)
+    _opening(ll, scenes=[], scene_js=None)
+    run(ll._run_proactive_action("session_start"))
+    ll.llm.generate.assert_not_awaited()
+    assert not isinstance(getattr(ll.foundry, "_prologue_interrupt_event", None), asyncio.Event)

@@ -351,8 +351,12 @@
         await token.update({x: wp.x, y: wp.y, ...level}, {animate});
         if (animate) await new Promise(r => setTimeout(r, 300));
       }
+      // v14 vetoes a disallowed move by leaving the token in place; update() still resolves.
+      const {x: ox, y: oy} = token._source;
       await token.update({x, y, ...level}, {animate});
-      return {tokenUuid: token.uuid, name: token.name, x, y, sceneId: scene.id};
+      if ((ox !== x || oy !== y) && token._source.x === ox && token._source.y === oy)
+        throw new Error("Foundry did not move the token (blocked by scene bounds or walls)");
+      return {tokenUuid: token.uuid, name: token.name, x: token._source.x, y: token._source.y, sceneId: scene.id};
     },
     removeEffect: async (d) => {
       const document = await fromUuid(d.uuid);
