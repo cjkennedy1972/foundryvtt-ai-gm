@@ -121,6 +121,13 @@ class CampaignLoader:
         "Dungeons_and_Dragons.md",
     ]
 
+    # Class-level so a loader built with __new__ has them too.
+    _semantic_indexer = None
+    _index_task: Optional[asyncio.Task] = None
+    _index_generation = 0
+    _index_status = "idle"
+    _index_error: Optional[str] = None
+
     def __init__(self, vault_path: str = None, semantic_indexer=None):
         self.vault_path = vault_path or settings.campaign_vault_path
         self._data: Dict[str, str] = {}
@@ -135,7 +142,12 @@ class CampaignLoader:
         # dedicated search_srd() path for rules lookups.
         self._vault_chunks: List[Tuple[str, str]] = []
         self._semantic_indexer = semantic_indexer
-        self._index_task: Optional[asyncio.Task] = None
+
+    @property
+    def index_status(self) -> str:
+        """Semantic lore index: "idle", "indexing", "ready" (every chunk is
+        searchable), "partial" (some could not be embedded) or "error"."""
+        return self._index_status
 
     @property
     def campaign_scenes(self) -> List[Dict[str, Any]]:
@@ -171,7 +183,10 @@ class CampaignLoader:
         that (a mid-session enrichment) got no scene briefing or NPCs.
         """
         fresh = CampaignLoader(self.vault_path)
-        await fresh.load(self._loaded_campaign)
+        campaign = self._loaded_campaign
+        await fresh.load(campaign)
+        if self._loaded_campaign != campaign:
+            return self._data  # another campaign was loaded meanwhile
         (self._data, self._campaign_data, self._srd_chunks, self._vault_chunks, self._loaded_campaign) = (
             fresh._data, fresh._campaign_data, fresh._srd_chunks, fresh._vault_chunks, fresh._loaded_campaign)
         await self._index_in_background()
@@ -186,9 +201,14 @@ class CampaignLoader:
         if campaign_name and campaign_name == self._loaded_campaign and self._data:
             return self._data
 
-        self._data = {}
+        # Held locally: a load that overlaps this one swaps in its own dict.
+        data = self._data = {}
         self._campaign_data = {}
         self._loaded_campaign = campaign_name
+        # Before the first await, so no turn can look up the last campaign's lore.
+        self._cancel_indexing()
+        if self._semantic_indexer:
+            self._semantic_indexer.hide()
         vault_path = self.resolve_path()
         if not vault_path.exists():
             logger.warning(f"Vault path not found: {vault_path}")
@@ -200,7 +220,7 @@ class CampaignLoader:
             if file_path.exists():
                 content = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
                 key = filename.split("/")[-1].replace(".md", "").replace(".txt", "")
-                self._data[key] = content
+                data[key] = content
                 if "SRD" in filename:
                     self._srd_chunks = self._chunk_text(content)
 
@@ -232,7 +252,7 @@ class CampaignLoader:
                     # files with the same stem in different subfolders (e.g.
                     # NPCs/Index.md vs Quests/Index.md) don't clobber each other.
                     rel = file_path.relative_to(campaign_dir).with_suffix("")
-                    self._data[str(rel)] = content
+                    data[str(rel)] = content
                     campaign_files += 1
 
                 manifest = campaign_dir / "campaign.json"
@@ -240,7 +260,7 @@ class CampaignLoader:
                     try:
                         raw = await asyncio.to_thread(manifest.read_text, encoding="utf-8")
                         loaded = json.loads(raw)
-                        if isinstance(loaded, dict):
+                        if isinstance(loaded, dict) and self._data is data:
                             self._campaign_data = loaded
                     except (json.JSONDecodeError, OSError) as manifest_err:
                         logger.warning(f"Could not read {manifest}: {manifest_err}")
@@ -251,25 +271,34 @@ class CampaignLoader:
                     f"{vault_path / campaign_name}"
                 )
 
+        if self._data is not data:
+            return self._data  # superseded by a newer load
         logger.info(
-            f"Loaded {len(self._data)} files for campaign={campaign_name!r} "
+            f"Loaded {len(data)} files for campaign={campaign_name!r} "
             f"({campaign_files} campaign-specific) from {vault_path}"
         )
         self._build_vault_index()
-        await self._index_in_background(clear=True)
+        await self._index_in_background()
         return self._data
 
-    async def _index_in_background(self, clear: bool = False) -> None:
-        """Embed the lore without making the caller wait: a big vault on a slow
-        embedding host takes many minutes, and a campaign start that waited for
-        it left the game paused with no opening. `clear` drops the previous
-        campaign's lore first; lookups find nothing until indexing is done."""
-        if not self._semantic_indexer:
-            return
+    def _cancel_indexing(self) -> None:
+        """Stop the running index task and disown whatever it still reports."""
         if self._index_task:
             self._index_task.cancel()
-        if clear and self._semantic_indexer.chunks:
-            await self._semantic_indexer.replace_chunks([], [])
+        self._index_generation += 1
+        self._index_status = "idle"
+        self._index_error = None
+
+    async def _index_in_background(self) -> None:
+        """Embed the lore without making the caller wait: a big vault on a slow
+        embedding host takes many minutes, and a campaign start that waited for
+        it left the game paused with no opening. load() has already hidden the
+        previous campaign's lore; a reload keeps serving its own until the new
+        snapshot is published."""
+        if not self._semantic_indexer:
+            return
+        self._cancel_indexing()
+        self._index_status = "indexing"
         self._index_task = spawn(self._index_semantic())
 
     async def _index_semantic(self) -> None:
@@ -279,23 +308,32 @@ class CampaignLoader:
         Each chunk is embedded under its note's title: a section is often
         just "## Description" and a line, which says nothing about what it
         describes, so it matched any query equally badly."""
-        if not self._semantic_indexer:
-            return
+        generation = self._index_generation
         texts, sources = [], []
         for source, chunk in self._vault_chunks:
             title = self._note_title(source)
             first_line = chunk.split("\n", 1)[0]
             texts.append(chunk if title.lower() in first_line.lower() else f"# {title}\n{chunk}")
             sources.append(source)
-        if texts == self._semantic_indexer.chunks:
-            return
-        try:
-            await self._semantic_indexer.replace_chunks(texts, sources)
-        except Exception as e:
-            # Empty, not stale: the index still holds the previous campaign,
-            # and no lore is better than another campaign's lore.
-            logger.warning(f"Semantic indexing of campaign lore failed; lore lookup is off until the next load: {e}")
-            await self._semantic_indexer.replace_chunks([], [])
+        error = None
+        if texts != self._semantic_indexer.chunks:
+            try:
+                await self._semantic_indexer.replace_chunks(texts, sources)
+            except Exception as e:
+                logger.warning(f"Semantic indexing of campaign lore failed; lore lookup is off until the next load: {e}")
+                error = type(e).__name__
+        if generation != self._index_generation:
+            return  # a newer load owns the index and its status
+        if error:
+            # Hidden, not stale: no lore is better than another campaign's.
+            self._semantic_indexer.hide()
+        elif texts and not self._semantic_indexer.chunks:
+            error = "NoEmbeddings"
+        self._index_error = error
+        if error:
+            self._index_status = "error"
+        else:
+            self._index_status = "ready" if texts == self._semantic_indexer.chunks else "partial"
 
     def _build_vault_index(self) -> None:
         """Chunk every loaded campaign-lore file for search_vault().

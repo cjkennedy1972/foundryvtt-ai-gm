@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from api.world_pause import set_world_pause
 from api.deps import AppState, broadcast_state_update, get_app_state
 
 logger = logging.getLogger("ai-gm")
@@ -37,14 +38,11 @@ async def admin_pause(state: AppState = Depends(get_app_state)):
             status_code=503,
             content={"error": "Chat listener not initialized"}
         )
-    state.chat_listener._running = False
-    if state.foundry_client:
-        try:
-            await state.foundry_client.execute_js(
-                "if(!game.paused){game.togglePause(true,true);}"
-            )
-        except Exception as e:
-            logger.error(f"Admin pause: Foundry togglePause failed: {e}", exc_info=True)
+    await state.chat_listener.pause()
+    try:
+        await set_world_pause(state.foundry_client, True)
+    except Exception:
+        logger.warning("AI paused locally, but Foundry did not confirm pause", exc_info=True)
     await broadcast_state_update({"type": "ai_paused"})
     return {"status": "paused", "ai_running": False}
 
@@ -58,16 +56,15 @@ async def admin_resume(state: AppState = Depends(get_app_state)):
             status_code=503,
             content={"error": "Chat listener not initialized"}
         )
-    state.chat_listener._running = True
-    if state.foundry_client:
-        try:
-            await state.foundry_client.execute_js(
-                "if(game.paused){game.togglePause(false,true);}"
-            )
-        except Exception as e:
-            logger.error(f"Admin resume: Foundry togglePause failed: {e}", exc_info=True)
-    if state.chat_listener:
-        state.chat_listener._reset_idle_timer()
+    try:
+        await set_world_pause(state.foundry_client, False)
+    except Exception:
+        logger.warning("Foundry did not confirm resume", exc_info=True)
+        message = "Could not resume. Check the Foundry connection and try again."
+        await broadcast_state_update({"type": "resume_failed", "error": message})
+        return JSONResponse(status_code=503, content={"error": message})
+    await state.chat_listener.resume()
+    state.chat_listener._reset_idle_timer()
     await broadcast_state_update({"type": "ai_resumed"})
     return {"status": "resumed", "ai_running": True}
 

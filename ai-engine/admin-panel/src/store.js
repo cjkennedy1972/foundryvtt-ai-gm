@@ -451,6 +451,7 @@ export const useStore = create(
         try {
           const msg = JSON.parse(evt.data)
           if (msg.type === 'ai_paused')        set({ aiRunning: false })
+          else if (msg.type === 'resume_failed') set({ statusMessage: msg.error })
           else if (msg.type === 'ai_resumed')  set({ aiRunning: true })
           else if (msg.type === 'session_started') {
             set((s) => ({
@@ -961,10 +962,7 @@ export const useStore = create(
 
     async createSession() {
       try {
-        await safeFetch('/session/new', {
-          method: 'POST',
-          body: { campaign: 'Aethelwyrd' }
-        })
+        await safeFetch('/session/new', { method: 'POST' })
         await get().fetchStatus()
         await get().fetchEvents()
       } catch (e) {
@@ -990,12 +988,10 @@ export const useStore = create(
 
     pauseAI() {
       get().sendWS('pause')
-      set({ aiRunning: false })
     },
 
     resumeAI() {
       get().sendWS('resume')
-      set({ aiRunning: true })
     },
 
     // ── Direct GM Chat ────────────────────────────────────────────────────

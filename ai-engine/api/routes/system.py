@@ -33,7 +33,9 @@ async def get_status(state: AppState = Depends(get_app_state)):
         tracker = None
     return {
         "connected": state.foundry_client.is_connected if state.foundry_client else False,
-        "ai_running": state.chat_listener._running if state.chat_listener else False,
+        "ai_running": bool(connected and state.chat_listener and state.chat_listener._running
+                           and not state.session_transition.locked()),
+        "lore_status": state.campaign_loader.index_status if state.campaign_loader else "idle",
         "model": state.llm_manager.model if state.llm_manager else settings.model,
         "world": state.connected_world if connected else {},
         "campaign": (active or {}).get("campaign") or (tracker.state.campaign if tracker else

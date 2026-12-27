@@ -122,7 +122,8 @@ def test_describe_rolls_handles_initiative_damage_and_deduplicated_natural_rolls
 
 def test_flush_batches_multiple_inputs_and_logs_turn_failure():
     ll = make()
-    ll._pending_batch_inputs = [("Aria", "go north"), ("Borin", "I follow")]
+    ll._running = True
+    ll._pending_batch_inputs = [("Aria", "go north", {}), ("Borin", "I follow", {})]
     ll._run_turn = AsyncMock()
     ll._reset_idle_timer = MagicMock()
     run(ll._flush_input_batch(0))
@@ -130,7 +131,7 @@ def test_flush_batches_multiple_inputs_and_logs_turn_failure():
     assert ll._batch_committed
     ll._reset_idle_timer.assert_called_once()
 
-    ll._pending_batch_inputs = [("Aria", "again")]
+    ll._pending_batch_inputs = [("Aria", "again", {})]
     ll._run_turn.side_effect = RuntimeError("turn failed")
     run(ll._flush_input_batch(0))
     assert ll._pending_batch_inputs == []

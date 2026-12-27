@@ -198,6 +198,8 @@ class TestSpatialRelationships:
 class TestControl:
     def _state(self, state):
         state.chat_listener = MagicMock()
+        state.chat_listener.pause = AsyncMock(side_effect=lambda: setattr(state.chat_listener, "_running", False))
+        state.chat_listener.resume = AsyncMock(side_effect=lambda: setattr(state.chat_listener, "_running", True))
         state.chat_listener._running = True
         return state
 
@@ -234,11 +236,24 @@ class TestControl:
         assert "togglePause(false" in state.foundry_client.execute_js.await_args.args[0]
         bc.assert_awaited_once_with({"type": "ai_resumed"})
 
+    @pytest.mark.parametrize("connected", [True, False])
+    def test_no_resume_without_world_confirmation(self, state, connected):
+        self._state(state)
+        state.chat_listener._running = False
+        if connected:
+            state.foundry_client.execute_js.return_value = {"result": False}
+        else:
+            state.foundry_client = None
+        response = _client(state, control_routes).post("/api/admin/resume")
+        assert response.status_code == 503
+        state.chat_listener.resume.assert_not_awaited()
+
     def test_resume_survives_foundry_failure(self, state):
         self._state(state)
         state.foundry_client.execute_js.side_effect = RuntimeError("down")
         with patch("api.routes.control.broadcast_state_update", AsyncMock()):
-            assert _client(state, control_routes).post("/api/admin/resume").status_code == 200
+            assert _client(state, control_routes).post("/api/admin/resume").status_code == 503
+            state.chat_listener.resume.assert_not_awaited()
 
     @pytest.mark.parametrize("text", ["", "   \n"])
     def test_narrate_rejects_blank(self, state, text):

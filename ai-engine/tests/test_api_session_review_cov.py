@@ -164,6 +164,12 @@ class TestSessionsAndUsage:
         monkeypatch.setattr(settings, "default_campaign", "Default")
         state.state_tracker = AsyncMock()
         c = _client(state)
+        assert c.post("/api/session/new").status_code == 503
+        state.db.create_session.assert_not_awaited()
+        state.foundry_client = AsyncMock()
+        state.foundry_client.is_connected = True
+        state.foundry_client.execute_js.return_value = {"result": {"title": "Demo", "id": "id"}}
+        monkeypatch.setattr("campaign.obsidian_sync.get_campaign_world", lambda name: {"world_id": "id"})
         body = c.post("/api/session/new").json()
         assert body["campaign"] == "Default" and len(body["session_id"]) == 8
         state.db.create_session.assert_awaited_once_with(body["session_id"], "Default")

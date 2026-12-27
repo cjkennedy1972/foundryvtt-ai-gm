@@ -8,6 +8,7 @@ of from main, so routes can move into api/routes/*.py without a circular
 import back to main.
 """
 
+import asyncio
 import json
 import logging
 from typing import Any, Dict, List, Optional
@@ -61,6 +62,7 @@ class AppState:
     """Encapsulates all application state and component instances."""
 
     def __init__(self):
+        self.session_transition = asyncio.Lock()
         self.connected_world = {}
         self.linked_campaign = ""
         self.db: Optional[Database] = None

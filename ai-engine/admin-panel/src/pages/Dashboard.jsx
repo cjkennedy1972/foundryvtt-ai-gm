@@ -62,6 +62,10 @@ const Dashboard = () => {
         </div>
       </div>
 
+      {engineStatus.lore_status && engineStatus.lore_status !== 'idle' && (
+        <p role="status">Campaign lore · {engineStatus.lore_status}</p>
+      )}
+
       <div className="stats-grid">
         <div className="stat-card">
           <div className="label">AI Model</div>

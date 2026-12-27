@@ -187,6 +187,15 @@ class TestRegenerateAssets:
 # ----------------------------------------------------------------- restart
 
 class TestRestart:
+    @pytest.fixture(autouse=True)
+    def _stored(self, tmp_path):
+        """A loadable campaign and a backup; test_campaign_restart_recovery.py covers both for real."""
+        backup = {"path": tmp_path / "restart_backup.json"}
+        with patch.object(routes, "CampaignStore", return_value=_store(tmp_path, {"scenes": [{"name": "S"}]})), \
+             patch("campaign.restart_backup.take_backup", AsyncMock(return_value=backup)), \
+             patch("campaign.restart_backup.restore_backup", AsyncMock()):
+            yield
+
     def _post(self, client, orch=None, deploy=None):
         orch = orch or _orch(teardown_campaign={"deleted": {"scenes": 4}})
         dep = deploy if deploy is not None else {"scenes": [1], "npcs": [1, 2], "scene_enrichment": {"enriched": 1}}
@@ -206,6 +215,8 @@ class TestRestart:
 
     def test_wipes_history_resets_state_and_redeploys_in_order(self, client, state, world_ok, no_broadcast):
         state.chat_listener = SimpleNamespace(_running=True)
+        state.chat_listener.pause = AsyncMock(side_effect=lambda: setattr(state.chat_listener, "_running", False))
+        state.chat_listener.resume = AsyncMock(side_effect=lambda: setattr(state.chat_listener, "_running", True))
         state.db.get_active_session.return_value = "s1"
         state.db.delete_campaign_history.return_value = 5
         with patch("campaign.prologue.reset_prologue_shown", AsyncMock()) as reset:
@@ -229,7 +240,8 @@ class TestRestart:
         state.db.close_session.assert_not_awaited()
 
     def test_missing_campaign_is_404_and_other_errors_500(self, client, state, world_ok, no_broadcast):
-        r, _ = self._post(client, deploy=FileNotFoundError("/v/secret"))
+        with patch.object(routes, "CampaignStore", side_effect=FileNotFoundError("/v/secret")):
+            r, _ = self._post(client)
         assert r.status_code == 404 and r.json()["code"] == "CAMPAIGN_NOT_FOUND" and "secret" not in r.text
         r, _ = self._post(client, deploy=RuntimeError("/v/secret"))
         assert r.status_code == 500 and r.json()["code"] == "RESTART_FAILED" and "secret" not in r.text
@@ -308,6 +320,7 @@ class TestStartCampaign:
         with patch("campaign.obsidian_sync.get_campaign_world", return_value=None):
             r = self._post(client, continue_from_last=True)
         assert r.json()["session_id"] == "live1"
+        state.state_tracker.set_mode.assert_not_awaited()
         state.db.create_session.assert_not_awaited()
 
     def test_continue_without_active_session_creates_one(self, client, state, world_ok, no_broadcast):

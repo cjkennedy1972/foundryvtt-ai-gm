@@ -54,7 +54,7 @@ def test_build_prologue_pages_alternates_and_captions():
     assert all(page["name"] != "Epilogue" for page in pages)
 
 
-def test_present_prologue_marks_shown_and_shortens_dwell(monkeypatch):
+def test_present_prologue_marks_shown_after_dwell(monkeypatch):
     foundry = StubFoundry()
     interrupt = asyncio.Event()
     narrated = []
@@ -62,7 +62,6 @@ def test_present_prologue_marks_shown_and_shortens_dwell(monkeypatch):
 
     async def narrate(text: str):
         narrated.append(text)
-        interrupt.set()
 
     async def fake_sleep(delay: float):
         sleep_calls.append(delay)
@@ -101,7 +100,7 @@ def test_present_prologue_marks_shown_and_shortens_dwell(monkeypatch):
 
     assert ok is True
     assert narrated == ["The Age of Concord The realms stood whole."]
-    assert sleep_calls == [1.0]
+    assert sleep_calls and all(0 < delay <= 1.0 for delay in sleep_calls)
     assert any("flags.ai-gm.shown" in call and "true" in call for call in foundry.calls)
     assert any("ImagePopout" in call for call in foundry.calls)
 
@@ -167,7 +166,24 @@ def test_present_prologue_reads_each_page_aloud_until_a_player_interrupts(monkey
             interrupt.set()
 
     pages = [{"name": t, "type": "text", "content": f"<p>{t}</p>"} for t in ("One", "Two", "Three")]
+    foundry = StubFoundry([{"result": True}] * 9)
     assert asyncio.run(prologue.present_prologue(
-        StubFoundry([{"result": True}] * 9), lambda text: log.append(f"chat {text}"), "J", interrupt_event=interrupt,
-        entry={"uuid": "J", "pages": pages}, voice=voice)) is True
-    assert log == ["chat One", "start One", "end One", "chat Two", "start Two", "end Two", "chat Three"]
+        foundry, lambda text: log.append(f"chat {text}"), "J", interrupt_event=interrupt,
+        entry={"uuid": "J", "pages": pages}, voice=voice)) is False
+    assert log == ["chat One", "start One", "end One", "chat Two", "start Two", "end Two"]
+    assert not any("flags.ai-gm.shown" in call and "true" in call for call in foundry.calls)
+
+
+def test_prologue_exception_does_not_mark_shown_and_can_retry(monkeypatch):
+    foundry = StubFoundry()
+    pages = [{"name": "First", "type": "text", "content": "<p>First</p>"}]
+    entry = {"uuid": "J", "pages": pages}
+    async def fail(_):
+        raise RuntimeError("temporary disconnect")
+    assert asyncio.run(prologue.present_prologue(foundry, fail, "J", entry=entry)) is False
+    assert not foundry.calls
+    monkeypatch.setattr(prologue, "_dwell", AsyncMock())
+    spoken = []
+    assert asyncio.run(prologue.present_prologue(foundry, spoken.append, "J", entry=entry)) is True
+    assert spoken == ["First"]
+    assert any("flags.ai-gm.shown" in call and "true" in call for call in foundry.calls)

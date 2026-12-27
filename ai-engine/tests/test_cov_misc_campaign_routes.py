@@ -125,7 +125,7 @@ def test_build_prompt_carries_every_user_input():
 
 # ---------------------------------------------------------------------- restart
 
-def test_restart_without_active_session_or_connected_foundry_still_resets():
+def test_restart_without_active_session_or_connected_foundry_still_resets(tmp_path):
     s = _state()
     s.foundry_client.is_connected = True
     s.chat_listener = MagicMock(_running=False)
@@ -138,7 +138,10 @@ def test_restart_without_active_session_or_connected_foundry_still_resets():
         st.foundry_client.is_connected = False        # Foundry drops during the redeploy
         return {"status": "deployed"}
 
+    store = MagicMock(load=AsyncMock(return_value={"scenes": [{"name": "S"}]}))
     with patch("campaign.orchestrator.CampaignOrchestrator", return_value=orch), \
+         patch.object(cr, "CampaignStore", return_value=store), \
+         patch("campaign.restart_backup.take_backup", AsyncMock(return_value={"path": tmp_path / "b.json"})), \
          patch.object(cr, "_deploy_campaign_to_world", fake_deploy), \
          patch("api.routes.campaign.broadcast_state_update", new=AsyncMock()):
         resp = _client(s).post("/api/campaign/restart", json={"campaign_name": "C"})
@@ -200,7 +203,7 @@ def test_start_resets_previous_campaign_llm_state():
     s.llm_manager.reset_campaign_state.assert_called_once()
 
 
-def test_start_unpause_failure_is_tolerated_and_listener_is_started():
+def test_start_unpause_failure_prevents_opening():
     s = _state()
     real = s.foundry_client.execute_js
 
@@ -215,12 +218,20 @@ def test_start_unpause_failure_is_tolerated_and_listener_is_started():
     listener._process_proactive_action = MagicMock()
     s.chat_listener = listener
     resp, _, spawn = _start(s)
-    assert resp.json()["status"] == "started"
-    listener.start.assert_awaited_once()
-    assert listener._running is True
-    listener.prepare_session.assert_awaited_once()
-    listener._reset_idle_timer.assert_called_once()
-    spawn.assert_called_once()
+    assert resp.json()["status"] == "error"
+    listener.start.assert_not_awaited()
+    s.db.create_session.assert_not_awaited()
+    spawn.assert_not_called()
+
+
+def test_preparation_failure_closes_new_session():
+    s = _state()
+    s.campaign_loader = AsyncMock()
+    s.campaign_loader.load.side_effect = RuntimeError("vault unavailable")
+    resp, _, spawn = _start(s)
+    assert resp.json()["status"] == "error"
+    s.db.close_session.assert_awaited_once_with(s.db.create_session.await_args.args[0])
+    spawn.assert_not_called()
 
 
 def test_start_loader_without_registry_or_listener():
@@ -265,3 +276,11 @@ def test_enrich_reloads_loader_without_llm_manager():
         resp = _client(s).post("/api/campaign/enrich", json={"campaign_name": "C", "source_path": __file__})
     assert resp.json()["reloaded"] is True
     s.campaign_loader.reload.assert_awaited_once()
+
+
+def test_start_during_deployment_is_rejected():
+    s = _state()
+    with patch.object(cr, "_deploys_in_progress", {"C"}):
+        response, _, _ = _start(s)
+    assert response.status_code == 409
+    s.db.create_session.assert_not_awaited()

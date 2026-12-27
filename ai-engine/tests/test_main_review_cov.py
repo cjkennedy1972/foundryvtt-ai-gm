@@ -262,10 +262,10 @@ def test_ws_pause_resume_survive_foundry_js_failure(ws_client):
         time.sleep(0.25)
         ws.send_text(json.dumps({"type": "ping"}))
         frames = [json.loads(ws.receive_text())["type"] for _ in range(3)]
-        assert frames == ["ai_paused", "ai_resumed", "pong"]  # broadcasts still went out; still connected
+        assert frames == ["ai_paused", "resume_failed", "pong"]  # broadcasts still went out; still connected
     ws_client.app.state.chat_listener.pause.assert_awaited_once()
-    ws_client.app.state.chat_listener.resume.assert_awaited_once()
-    ws_client.app.state.chat_listener._reset_idle_timer.assert_called_once()
+    ws_client.app.state.chat_listener.resume.assert_not_awaited()
+    ws_client.app.state.chat_listener._reset_idle_timer.assert_not_called()
 
 
 def test_ws_roll_command_forwards_and_defaults(ws_client):

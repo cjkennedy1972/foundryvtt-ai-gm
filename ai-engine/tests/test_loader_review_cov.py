@@ -116,6 +116,9 @@ class _Indexer:
     def __init__(self, fail=False):
         self.chunks, self.calls, self.fail = [], [], fail
 
+    def hide(self):
+        self.chunks = []
+
     async def replace_chunks(self, texts, sources):
         self.calls.append((list(texts), list(sources)))
         if self.fail and texts:
@@ -149,6 +152,8 @@ async def test_semantic_index_failure_empties_index_not_stale(vault):
     await loader.load("C")
     await loader._index_task
     assert idx.chunks == []
+    assert loader.index_status == "error"
+    assert loader._index_error == "RuntimeError"
 
 
 def test_note_title_variants():
@@ -399,8 +404,10 @@ async def test_load_does_not_wait_for_a_slow_embedding_host(vault):
     loader = CampaignLoader(vault_path=str(vault), semantic_indexer=idx)
     await asyncio.wait_for(loader.load("A"), 5)
     assert idx.chunks == []  # never the previous campaign's lore meanwhile
+    assert loader.index_status == "indexing"
     first = loader._index_task
     await asyncio.wait_for(loader.load("B"), 5)
     gate.set()
     await loader._index_task
     assert first.cancelled() and idx.chunks == ["## Tavern\nsmoky B"]
+    assert loader.index_status == "ready" and loader._index_error is None
