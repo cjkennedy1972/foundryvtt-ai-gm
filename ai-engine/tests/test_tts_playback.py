@@ -731,3 +731,43 @@ async def test_speak_browser_cancelled_mid_sentence_wait_via_stop_playback(monke
 
     assert task.done()
     assert playback._active_playback_task is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("only", [None, ["elf"], []])
+@pytest.mark.parametrize("origin", ["", "http://localhost:18080", "https://other.example"])
+async def test_server_voice_uses_cancellable_module_without_widening_recipients(only, origin):
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    client = AsyncMock()
+    url = origin + "/audio/narr_test.wav"
+    await playback._play_tts(url, client, only)
+    script = client.execute_js.await_args.args[0]
+    harness = """
+    const window = {location:new URL("http://localhost:30000/game")};
+    const calls = [];
+    const api = {
+      playUrlAll: p => calls.push(["all", p.url]),
+      tracksPendingVoice: true
+    };
+    const game = {modules:new Map([["aigm-tts",{api}]]), settings:{get:()=>"http://localhost:18080"}};
+    const AudioHelper = {play:(opts,push)=>calls.push(["native",push])};
+    const send = async () => {
+    """ + script + """
+    };
+    (async () => {
+      await send();
+      delete api.tracksPendingVoice;
+      await send();
+      console.log(JSON.stringify(calls));
+    })();
+    """
+    calls = json.loads(subprocess.check_output([node, "-e", harness], text=True))
+    native = ["native", True if only is None else {"recipients": only}]
+    use_module = only is None and origin != "https://other.example"
+    assert calls == [["all", url] if use_module else native, native]

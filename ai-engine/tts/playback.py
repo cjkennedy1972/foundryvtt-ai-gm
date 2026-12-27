@@ -7,6 +7,7 @@ audio gets to the client, not *when* an action fires it.
 """
 
 import asyncio
+from functools import wraps
 import logging
 import re
 import wave as _wave
@@ -27,6 +28,7 @@ _voice_assigner: Optional[Any] = None    # VoiceAssigner (browser mode)
 # The GM's lines play one after another: each waits for the one queued before it.
 # Player input or the stop control cancels them all.
 _active_playback_task: Optional[asyncio.Task] = None  # the newest line, playing or waiting
+_voice_generation = 0
 _queued_tasks: set[asyncio.Task] = set()              # every line playing or waiting
 _playback_lock = asyncio.Lock()          # Protects _active_playback_task
 
@@ -66,7 +68,8 @@ def set_chat_listener(listener) -> None:
 
 async def stop_playback(foundry: Optional[FoundryClient] = None) -> None:
     """Cancel the playing TTS line and any waiting behind it, and broadcast stop to all clients."""
-    global _active_playback_task
+    global _active_playback_task, _voice_generation
+    _voice_generation += 1
     async with _playback_lock:
         tasks = {_active_playback_task, *_queued_tasks} - {None, asyncio.current_task()}
         _active_playback_task = None
@@ -175,12 +178,20 @@ async def _play_tts(audio_url: str, foundry: FoundryClient, only: Optional[list]
     """Trigger Foundry to play a TTS audio URL for all clients, or for the user ids in `only`."""
     import json as _json
     push = "true" if only is None else _json.dumps({"recipients": only})
-    # Broadcast playback to all clients via Foundry's native AudioHelper
-    # (v13: foundry.audio.AudioHelper; v11-12: global). The second arg `true`
-    # pushes to every connected client. The engine serves the audio with CORS
-    # headers so Foundry's Web Audio decoding works cross-origin.
+    # Foundry filters recipients server-side. Socketlib would send the URL
+    # to every client even when only one player should hear the line.
+    public = "true" if only is None else "false"
     js = (
-        f"const url={audio_url!r}, vol={_tts_volume};"
+        f"const url={_json.dumps(audio_url)}, vol={_tts_volume};"
+        f"const api={public} && game.modules.get('aigm-tts')?.api;"
+        "if(api?.tracksPendingVoice && api.playUrlAll){"
+        "const origin=new URL(url,window.location.href).origin;"
+        "let engineOrigin=null;"
+        "try{engineOrigin=new URL(game.settings.get('aigm-tts','engineOrigin')).origin;}catch{}"
+        "if(origin===window.location.origin || origin===engineOrigin){"
+        "const payload={url,volume:vol};"
+        "await api.playUrlAll(payload);return{ok:true};}"
+        "console.warn('[aigm-tts] Set engineOrigin to the TTS host to cancel loading clips.');}"
         f"const AH=(globalThis.foundry?.audio?.AudioHelper)??(typeof AudioHelper!=='undefined'?AudioHelper:null);"
         f"if(!AH)return{{ok:false,error:'no AudioHelper'}};"
         f"AH.play({{src:url,volume:vol,loop:false}},{push});return{{ok:true}};"
@@ -205,6 +216,22 @@ async def _wait_turn() -> None:
         await asyncio.wait({previous})  # not `await previous`: cancelling this line must not be swallowed by that one
 
 
+def _voice_line(play):
+    """Capture the generation at call time, before a spawned coroutine starts."""
+    @wraps(play)
+    def schedule(*args, **kwargs):
+        generation = _voice_generation
+
+        async def run():
+            if generation == _voice_generation:
+                await play(*args, **kwargs)
+
+        return run()
+
+    return schedule
+
+
+@_voice_line
 async def narrate(text: str, foundry: FoundryClient):
     """Play narrator TTS for a `narrate` action. Fire-and-forget (spawn this).
 
@@ -299,6 +326,7 @@ async def _narrate_server(text: str, foundry: FoundryClient):
         _chat_listener._reset_idle_timer(_escalate=True)
 
 
+@_voice_line
 async def speak(text: str, npc_name: str, npc_record, foundry: FoundryClient, only: Optional[list] = None):
     """Play NPC TTS for a `speak` action, to everyone or the user ids in `only`. Fire-and-forget (spawn this).
 

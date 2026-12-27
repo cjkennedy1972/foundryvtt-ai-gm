@@ -80,6 +80,59 @@ _HARMFUL_CONDITIONS = frozenset({
 })
 
 
+_ACTION_CONSUMING_TYPES = frozenset({
+    "attack_with_item",
+    "use_save_item",
+    "cast_spell",
+    "grapple",
+    "apply_condition",
+    "opportunity_attack",
+    "roll",
+    "skill_check",
+    "saving_throw",
+    "environmental_save",
+    "update_hp",
+})
+
+_MISSING_ITEM_ERROR_MARKERS = (
+    "item not found",
+    "item has no usable attack",
+    "no usable attack",
+)
+
+
+def _normalize_attack_items(raw_items: Any) -> Optional[List[str]]:
+    """Return deduplicated validated attack item names, or None when unavailable."""
+    if not isinstance(raw_items, list):
+        return None
+    seen: set[str] = set()
+    items: List[str] = []
+    for entry in raw_items:
+        if not isinstance(entry, str):
+            continue
+        name = entry.strip()
+        if not name:
+            continue
+        key = name.casefold()
+        if key not in seen:
+            seen.add(key)
+            items.append(name)
+    return items
+
+
+def _is_definitive_missing_item_error(result: Any) -> bool:
+    """True only when attack_with_item failed before rolling due to a missing/unusable item."""
+    if not isinstance(result, dict) or result.get("success") is not False:
+        return False
+    error = str(result.get("error") or "").strip().casefold()
+    return bool(error) and any(marker in error for marker in _MISSING_ITEM_ERROR_MARKERS)
+
+
+def _dodge_fallback_action(actor_uuid: str) -> Dict[str, Any]:
+    """Apply the same one-round effect used for a player's Dodge."""
+    return {"type": "apply_condition", "actor_uuid": actor_uuid, "condition": "dodging", "duration": "1 round"}
+
+
 def _limit_multiattack_actions(actions: List[Dict[str, Any]], attack_limit: int) -> List[Dict[str, Any]]:
     """Keep at most ``attack_limit`` attack actions in an NPC turn."""
     remaining = max(1, int(attack_limit))
@@ -790,15 +843,14 @@ class CombatLoop:
         # Real weapon/spell items this NPC can attack_with_item — without this
         # the LLM has no way to know a valid item_name to pass.
         attack_items_block = ""
-        if actor_uuid:
-            try:
-                from foundry import scripts
-                items_res = await self.foundry.execute_js(scripts.get_attack_items(actor_uuid))
-                item_names = items_res.get("result") if isinstance(items_res, dict) else None
-                if isinstance(item_names, list) and item_names:
-                    attack_items_block = f"\n## YOUR ATTACK ITEMS\n{', '.join(item_names)}"
-            except Exception as _ie:
-                logger.debug(f"[Combat] Could not fetch attack items for {actor_name}: {_ie}")
+        available_attack_items = await self._fetch_validated_attack_items(actor_uuid, actor_name)
+        if available_attack_items:
+            attack_items_block = f"\n## YOUR ATTACK ITEMS\n{', '.join(available_attack_items)}"
+        elif available_attack_items == []:
+            attack_items_block = (
+                "\n## YOUR ATTACK ITEMS\nNone — do not use `attack_with_item`; "
+                "use another valid action or take the Dodge action."
+            )
 
         # Real remaining spell slots (including Pact Magic) — read live
         # from the sheet, not a static per-class table, so the LLM knows
@@ -926,12 +978,19 @@ You may issue up to 2-3 actions for this turn. Use:
 
             await self._reaction_window(actor_name, actions)
 
-            # Execute NPC actions
+            # Execute NPC actions and recover on definitive missing-item failures.
             results = await self._dispatch(stamp_model_origin(actions))
+            actions, results = await self._recover_missing_item_attacks(
+                token, actions, results
+            )
             # Impact cues only now: visuals sync to confirmed outcomes.
             if not token.get("hidden"):
                 await self._choreographer().outcomes(actor_name, actions, results, self._name_by_id(), self._max_hp_by_id())
-            logger.info(f"[Combat] NPC {actor_name} took {len(actions)} actions")
+            succeeded_count = sum(
+                1 for r in results
+                if not isinstance(r, dict) or r.get("success", True)
+            )
+            logger.info(f"[Combat] NPC {actor_name} took {succeeded_count}/{len(actions)} actions")
 
             # Track multiattack usage: count how many attack_with_item actions were used
             attack_count = sum(
@@ -998,6 +1057,50 @@ You may issue up to 2-3 actions for this turn. Use:
                     "round": self._round_number,
                     "turn": self._current_turn_index + 1
                 })
+
+    async def _fetch_validated_attack_items(
+        self, actor_uuid: str, actor_name: str
+    ) -> Optional[List[str]]:
+        """Read validated attack-capable item names from Foundry, or None if unavailable."""
+        if not actor_uuid:
+            return None
+        try:
+            from foundry import scripts
+            items_res = await self.foundry.execute_js(scripts.get_attack_items(actor_uuid))
+            raw = items_res.get("result") if isinstance(items_res, dict) else None
+            return _normalize_attack_items(raw)
+        except Exception as e:
+            logger.debug(f"[Combat] Could not fetch attack items for {actor_name}: {e}")
+            return None
+
+    async def _recover_missing_item_attacks(self, token, actions, results):
+        """Dodge only if every attack definitively failed before rolling.
+
+        The prompt's equipment list is advisory. Foundry can also resolve attack
+        activities on feats and consumables. Never substitute a different attack
+        without knowing its range, cost or whether another action already landed.
+        """
+        actor_uuid = token.get("actorUuid")
+        if not actor_uuid or len(actions) != len(results):
+            return actions, results
+        missing = []
+        for index, (action, result) in enumerate(zip(actions, results)):
+            kind = action.get("type")
+            if kind == "attack_with_item":
+                if (action.get("attacker_uuid") or actor_uuid) != actor_uuid or not _is_definitive_missing_item_error(result):
+                    return actions, results
+                missing.append(index)
+            elif kind in _ACTION_CONSUMING_TYPES:
+                return actions, results
+        if not missing:
+            return actions, results
+
+        dodge = _dodge_fallback_action(actor_uuid)
+        outcome = await self._dispatch(stamp_model_origin([dodge]))
+        if not outcome:
+            return actions, results
+        kept = [(a, r) for i, (a, r) in enumerate(zip(actions, results)) if i not in missing]
+        return [a for a, _ in kept] + [dodge], [r for _, r in kept] + [outcome[0]]
 
     async def _generic_npc_behavior(self, token: Dict[str, Any], combat_context: str) -> List[dict]:
         """Fallback NPC behavior when LLM is unresponsive.
@@ -1890,6 +1993,8 @@ Return an action array with `narrate` action(s) describing the lair's response
         """Record one line for what an NPC just did, for the next NPC to read."""
         for action, result in zip(actions or [], results or []):
             kind = action.get("type", "acted") if isinstance(action, dict) else "acted"
+            if kind == "apply_condition" and action.get("condition") == "dodging":
+                kind = "dodge"
             detail = ""
             if isinstance(result, dict):
                 if result.get("success") is False:
@@ -2396,6 +2501,10 @@ Return an action array with `narrate` action(s) describing the lair's response
         state = self.state_tracker.state
         if state.mode != "combat" and (self._ended or not (state.combat.in_combat or self._encounter_id)):
             return
+        # Only an explicit, non-idle stop should silence the table. Do it
+        # before waiting for Foundry to acknowledge encounter teardown.
+        from tts import playback
+        await playback.stop_playback(self.foundry)
         try:
             # Once _ended, the id belongs to a finished fight; end whichever encounter is current.
             await self.foundry.end_encounter(None if self._ended else self._encounter_id or None)
