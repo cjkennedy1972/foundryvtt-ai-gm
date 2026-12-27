@@ -488,3 +488,32 @@ def test_only_executed_or_uncertain_reactions_are_spent(table):
         else:
             table._note_combat_costs(batch, [{"success": True}, {"type": "cast_spell", "success": False, "error": error}])
     assert table.fight.spent_npc_reactions == {"tm"}
+
+
+@pytest.mark.parametrize("damage", [True, "inf", "nan"])
+def test_invalid_numeric_damage_cannot_provoke_rebuke(table, damage):
+    hit = {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": damage}
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    assert table.say("I strike", hit, response) == [hit]
+
+
+@pytest.mark.parametrize("kind", ["attack", "spell", "save"])
+def test_dodge_blocks_detached_enemy_harm_before_reactions(table, kind):
+    assert table.say("I Dodge") == [DODGE]
+    strike = {"attack": attack("Actor.grazen", "tm"),
+              "spell": {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": "Fireball", "spell_level": 3},
+              "save": {"type": "use_save_item", "caster_uuid": "Actor.grazen", "target_token_ids": ["tm"]}}[kind]
+    hit = {"type": "update_hp", "actor_uuid": MAGE["actorUuid"], "damage": 6}
+    harm = {**DODGE, "actor_uuid": "tm", "condition": "poisoned"}
+    response = {"type": "cast_spell", "actor_uuid": MAGE["actorUuid"], "spell_name": "Hellish Rebuke", "spell_level": 1}
+    assert table.say("I strike", hit, strike, harm, response) == []
+    assert not table.fight.spent_npc_reactions
+
+
+def test_rejected_attack_does_not_cancel_independent_enemy_damage(table):
+    own = attack("Actor.grazen", "t1")
+    hit = {"type": "update_hp", "actor_uuid": BANDIT["actorUuid"], "damage": 4}
+    other = attack("Actor.biti", "tm")
+    invalid = {**hit, "actor_uuid": MAGE["actorUuid"]}
+    heal = {**invalid, "damage": -2}
+    assert table.say("I strike", own, hit, other, invalid, heal) == [own, hit, heal]

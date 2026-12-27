@@ -7,6 +7,7 @@ import asyncio
 import collections
 import json
 import logging
+import math
 import random
 import re
 import time
@@ -239,8 +240,10 @@ def _is_dodge(action: dict) -> bool:
 
 def _is_damage(action: dict, *, unknown: bool = True) -> bool:
     try:
-        return float(action.get("damage")) > 0
-    except (TypeError, ValueError):
+        raw = action.get("damage")
+        damage = float(raw)
+        return damage > 0 if math.isfinite(damage) and not isinstance(raw, bool) else unknown
+    except (TypeError, ValueError, OverflowError):
         return unknown
 
 
@@ -3203,6 +3206,31 @@ class GameLoop:
                 blocked = True
                 logger.warning("[Combat] Blocked %s from a player turn: %s is not acting", kind,
                                action.get(_ATTACKER_FIELDS.get(kind, "speaker")))
+        # Match detached effects by combatant, not by position in the model's batch.
+        # A blocked spell or roll may omit its target. In that case require independent
+        # evidence for outgoing harm. Filter before damage can trigger a reaction.
+        if blocked:
+            def targets(action):
+                refs = action.get("target_token_ids") or [action.get("target_token_id") or action.get("target_uuid")]
+                return [t for ref in refs for t in _combatants_named(ref, everyone)]
+
+            rejected = [targets(a) for i, a in enumerate(actions)
+                        if i not in accepted and a.get("type") in (*_ATTACKER_FIELDS, "roll")]
+            denied = [t for group in rejected for t in group]
+            independent = [t for a in kept if a.get("type") in _ATTACKER_FIELDS for t in targets(a)]
+
+            def rejected_effect(action):
+                if not ((action.get("type") == "apply_condition" and CombatLoop._is_harmful_condition(action.get("condition")))
+                        or (action.get("type") == "update_hp" and _is_damage(action))):
+                    return False
+                ref = action.get("actor_uuid")
+                if among(ref, independent):
+                    return False
+                return (any(not group for group in rejected) or among(ref, party)
+                        or any(t in denied for t in _combatants_named(ref, everyone)))
+
+            accepted = {i for i in accepted if not rejected_effect(actions[i])}
+            kept = [a for i, a in enumerate(actions) if i in accepted]
         # Validate against admitted actions regardless of model order, then restore dispatch order.
         if pending_reactions:
             for index, attacker, spell in pending_reactions:
