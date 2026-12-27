@@ -261,3 +261,37 @@ def test_attacks_on_a_dodging_character_have_disadvantage(statuses, expected):
     """.replace("STATUSES", json.dumps(statuses)).replace("SCRIPT", scripts.resolve_item_attack("Actor.b", "Scimitar", "tg"))
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=10)
     assert out.stdout.strip() == str(expected).lower(), out.stderr
+
+
+def test_dodge_spends_action_across_messages_but_preserves_reactions(table):
+    assert table.say("I Dodge") == [DODGE]
+    strike = attack("Actor.grazen", "t1")
+    assert table.say("I attack", strike) == []
+    spell = {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": "Fireball", "spell_level": 3}
+    assert table.say("I cast Fireball", spell) == []
+    shield = {**spell, "spell_name": "Shield", "spell_level": 1}
+    assert table.say("I cast Shield", shield) == [shield]
+    table.fight.turn_key = (2, 0)
+    assert table.say("I attack", strike) == [strike]
+
+
+def test_blocked_attack_keeps_independent_buff(table):
+    spell = {"type": "cast_spell", "actor_uuid": "Actor.grazen", "spell_name": "Invisibility", "spell_level": 2}
+    buff = {**DODGE, "condition": "invisible"}
+    harm = {**DODGE, "condition": "poisoned"}
+    assert table.say("I cast Invisibility", spell, buff, attack("t1"), harm) == [spell, buff]
+
+
+def test_filtered_goal_remains_eligible(table, monkeypatch):
+    goal = SimpleNamespace(status="pending", priority=1, matches=lambda e: True)
+    npc = SimpleNamespace(npc_name="Bandit", goals=[goal])
+    table._npc_registry = SimpleNamespace(list_npcs=lambda: [npc])
+    act = AsyncMock(return_value=[SimpleNamespace(action=attack("t1"))])
+    monkeypatch.setattr("foundry.chat_listener.NPCAgent", lambda *a: SimpleNamespace(act=act))
+    table._record_action_resolved_events = AsyncMock()
+    asyncio.run(table._maybe_trigger_npc_agents("s", "", {}))
+    assert goal.status == "active"
+    table._record_action_resolved_events.assert_not_awaited()
+    table.state_tracker.state.mode = "exploration"
+    asyncio.run(table._maybe_trigger_npc_agents("s", "", {}))
+    assert goal.status == "done" and len(table.sent) == 1

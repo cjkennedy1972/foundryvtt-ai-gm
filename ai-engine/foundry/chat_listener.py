@@ -19,7 +19,7 @@ from actions.audit import CONSEQUENTIAL_ACTIONS
 from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
 from actions.executors import _extract_token_id, _is_player_character
-from combat.loop import _dodge_fallback_action
+from combat.loop import CombatLoop, _dodge_fallback_action
 from llm.usage import TokenBudgetExceeded
 from referee.agent import RefereeAgent
 from events.store import EventStore
@@ -1666,13 +1666,14 @@ class GameLoop:
         rulings = await agent.act(campaign, event)
         if not rulings:
             return
-        for goal in chosen.matched_goals:
-            goal.status = "done"
-
         actions = stamp_model_origin([r.action for r in rulings])
         if self._in_live_combat():       # the combat loop gives every NPC its own turn to attack
             actions = [a for a in actions if a.get("type") not in _ATTACKER_FIELDS]
+        if not actions:
+            return  # Active goals can be reconsidered when combat no longer suppresses them.
         dispatch_results = await self.dispatcher.execute_batch(actions)
+        for goal in chosen.matched_goals:
+            goal.status = "done"
         logger.info(f"[NPCAgent] {chosen.npc.npc_name} self-initiated {len(actions)} action(s)")
         await self._record_action_resolved_events(dispatch_results, trigger_npcs=False)
 
@@ -3125,10 +3126,11 @@ class GameLoop:
                 elif kind == "cast_spell" and str(action.get("spell_name") or "").strip().lower() in _REACTION_SPELLS:
                     allowed = True
                 else:
-                    allowed = among(attacker, acting) and not dodge_only
+                    allowed = among(attacker, acting) and not (dodge_only or dodged)
             elif kind == "roll" and re.search(r"\b(?:attack|damage|to hit)\b", str(action.get("flavor") or ""), re.I):
                 who = _combatants_named(action.get("speaker"), everyone)
-                allowed = not who or among(action.get("speaker"), acting) or "sav" in action["flavor"].lower()
+                allowed = "sav" in action["flavor"].lower() or (
+                    not (dodge_only or dodged) and (not who or among(action.get("speaker"), acting)))
             if allowed:
                 kept.append(action)
             else:
@@ -3137,7 +3139,8 @@ class GameLoop:
                                action.get(_ATTACKER_FIELDS.get(kind, "speaker")))
         if blocked:
             kept = [a for a in kept if not (
-                (a.get("type") == "apply_condition" or (a.get("type") == "update_hp" and _is_damage(a)))
+                ((a.get("type") == "apply_condition" and CombatLoop._is_harmful_condition(a.get("condition")))
+                 or (a.get("type") == "update_hp" and _is_damage(a)))
                 and among(a.get("actor_uuid"), party))]
         if dodging:
             uuid = str(acting[0]["actorUuid"])
