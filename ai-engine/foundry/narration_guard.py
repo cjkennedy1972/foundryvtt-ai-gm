@@ -33,6 +33,7 @@ _DEFEAT_PATTERNS = [
     for p in (
         r"\b(?:dead|dies|died|dying|kills?|killed|killing|slays?|slain|slew|lifeless|corpse|perished)\b",
         r"\b(?:unconscious|incapacitated|defeated)\b",
+        r"(?:['’](?:s|re)|\b(?:was|are))\s+down\b|\b(?:out cold|knocked out|finishes (?:him|her|them))\b",
         r"\bcollaps\w*\b",
         r"\bcrumpl\w*\b",
         r"\blegs?\s+(?:give|gave|giving)\s+out\b",
@@ -43,7 +44,7 @@ _DEFEAT_PATTERNS = [
         r"\bdrops?\s+to\s+the\s+(?:ground|stone|floor)\b",
         r"\bfolds?\s+(?:onto|down|in\s+on)\b",
         r"\b(?:falls?|fell|falling|fallen)\s+(?:down|to\s+the\s+(?:ground|stone|floor)|backward|backwards|over|limp|still|dead)\b",
-        r"\b(?:falls?|fell)\b(?!\s+(?:silent|silence|into|asleep|behind|back)\b)",
+        r"\b(?:falls?|fell)\b(?!\s+(?:silent|silence|into|asleep|behind|back|short|onto|on)\b)",
         r"\b(?:goes|went|going|gone)\s+(?:down|limp|still)\b",
         r"\b(?:lies|lying|lay|laid)\s+(?:still|motionless|unmoving)\b",
         r"\bremains?\s+(?:down|motionless|still)\b",
@@ -89,7 +90,7 @@ def result_hp_after(result: Any) -> Optional[float]:
     if result.get("hit") is False:
         return None
     nested = result.get("result") if isinstance(result.get("result"), dict) else {}
-    if nested.get("success") is False:
+    if nested.get("success") is False or nested.get("hit") is False:
         return None
     if result.get("type") == "update_hp":
         # Foundry returns the value it wrote. A pre-read may have raced
@@ -97,6 +98,8 @@ def result_hp_after(result: Any) -> Optional[float]:
         for change in nested.get("results") or []:
             if isinstance(change, dict) and change.get("attribute") == "system.attributes.hp.value":
                 return _number(change.get("newValue"))
+            if isinstance(change, dict) and change.get("attribute") == "system.attributes.hp.temp":
+                return _number(result.get("hp_before"))
     for source in (result, nested):
         for key in ("targetHpAfter", "hp_after", "hpAfter"):
             value = _number(source.get(key))
@@ -130,7 +133,7 @@ def surviving_target_name(results: List[Dict[str, Any]]) -> Optional[str]:
             if target in seen:
                 continue
             seen.add(target)
-        if hp_after > 0:
+        if hp_after > 0 and not (_number(result.get("damage")) or 0) < 0:
             name = result.get("targetName") or result.get("target_name") or ""
             if not name and isinstance(result.get("result"), dict):
                 name = result["result"].get("targetName") or ""
@@ -156,7 +159,10 @@ def guard_narration_text(text: str, results: List[Dict[str, Any]]) -> str:
     sentences = [s.strip() for s in _SENTENCE.findall(text) if s.strip()]
     if not sentences:  # pragma: no cover - _SENTENCE always matches text
         return text
-    kept = [s for s in sentences if not implies_defeat(s)]
+    # A second creature can legitimately fall in the same volley.
+    fallen = [r.get("targetName") or r.get("target_name") for r in results if result_hp_after(r) == 0]
+    kept = [s for s in sentences if not implies_defeat(s) or any(
+        name and re.search(rf"\b{re.escape(name)}\b", s, re.I) for name in fallen)]
     if len(kept) == len(sentences):
         return text
     if kept:

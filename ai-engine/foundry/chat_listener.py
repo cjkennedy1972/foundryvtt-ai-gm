@@ -162,7 +162,7 @@ def _is_outcome_action(action: dict) -> bool:
     if action.get("type") != "update_hp":
         return False
     try:
-        return float(action.get("damage")) > 0
+        return not isinstance(action.get("damage"), bool) and float(action.get("damage")) > 0
     except (TypeError, ValueError):
         return False
 _TURN_RULES = """
@@ -1591,14 +1591,14 @@ class GameLoop:
                 if isinstance(history, list) and len(history) >= 2 and history[-2].get("content") == user_message:
                     entry = history[-1]
                     entry["content"] = json.dumps({"actions": approved_actions, "results": summary}, default=str)
-                visible = [r for r in results if _is_outcome_action(r)
+                visible = [r for r in results if (_is_outcome_action(r) or (r.get("type") == "update_hp" and r.get("success") is False))
                            and not r.get("deferred_to_player")
                            and not (r.get("type") == "passive_check" and not r.get("passed"))]
                 rows = _outcomes(visible)
                 if blocked:
                     rows += [{"type": "player_declaration", "speaker": speaker, "text": _PRIVATE_NOTE.sub("", content),
                               "applied": [a.get("condition") or a["type"] for a, r in zip(approved_actions, dispatch_results)
-                                          if r.get("success") and a.get("type") not in _OUTCOMES],
+                                          if r.get("success") and not _is_outcome_action(a)],
                               "note": "Describe only the resolved actions above." if visible else "No NPC attacked."}]
                 if rows:
                     try:
@@ -2071,7 +2071,7 @@ class GameLoop:
         else:
             # The GM can forget to ask. A d20 thrown after the player declared an attack is that attack.
             due = d20 and not asked and any(player_attack.declares_attack_roll(t) for t in self._attack_words[1][:-1])
-        due = due or bool(asked and _answers(asked[1], "attack", ""))
+        due = due or (not asked and player_attack.declares_attack_roll(content)) or bool(asked and _answers(asked[1], "attack", ""))
         return player_attack.read_attack(content, due)
 
     async def _rule_attack(self, attack: player_attack.Attack, user_id: str, active: Any) -> tuple:
@@ -2086,7 +2086,7 @@ class GameLoop:
 
     def _hit_target_note(self, key: tuple) -> str:
         """Names the token that was hit, once, for the turn that applies its damage."""
-        hit, self._attack_hit = self._attack_hit, None
+        hit = self._attack_hit
         if not hit or hit[0] != key:
             return ""
         return f" The target is {hit[1].get('name')}: use actor_uuid {hit[1].get('uuid')}."
@@ -2204,6 +2204,11 @@ class GameLoop:
             if self._turn_identity() != key:
                 logger.info("Ignoring an attack roll from %s: the turn ended while it was being checked", speaker)
                 return
+        if attack and len(targets) > 1:
+            self._attack_hit = None
+            self._pending_attack_turn = self._pending_roll_turn = key
+            await self._announce_attack("Target one creature in Foundry and repeat the attack total.", content, speaker)
+            return
         if hit is not None:
             name = targets[0].get("name") if len({t.get("name") for t in targets}) == 1 else ""
             whom = f" **{name}**" if name else ""
@@ -2275,12 +2280,17 @@ class GameLoop:
                     result.get("type") == "update_hp" and result.get("success")
                     for result in results if isinstance(result, dict)
                 ):
+                    if self._attack_hit and self._attack_hit[0] == key:
+                        self._pending_damage_turn = (key, user_id)
                     # Retrying damage blindly could apply it twice. Let the player
                     # inspect the target and finish explicitly instead.
                     self._pending_roll_turn = key
                     await self.narrative_sink.narration(
                         "I couldn't confirm the damage. Check the target's HP before continuing, "
                         "then say Done to end your turn.", speaker="GM")
+                elif damage_answer:
+                    self._attack_hit = None
+                    self._schedule_turn_end(quiet)
                 elif attack_answer and _unresolved_attack(actions):
                     from actions.executors import execute_prompt_player
                     question = "If your attack hit, roll damage now. If it missed, say Done."

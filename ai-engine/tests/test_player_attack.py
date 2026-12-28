@@ -284,3 +284,25 @@ def test_survival_requires_numeric_hp_and_preserves_neutral_prose():
     result["hp_after"] = 6
     line = "The Bandit staggers.  The blade glints."
     assert guard_narration_text(line, [result]) == line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", ["I attack the bandit. I rolled 11.", "I swing at the Bandit - 11",
+                                     "Attacking the bandit, rolled 11 for 1d20 + 5."])
+async def test_inline_miss_blocks_damage(message, monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    assert "misses" in (await ll.say(message, FABRICATED))[0]
+    assert not hp_writes(ll)
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_then_unconfirmed_damage(monkeypatch):
+    second = creature("b2")
+    ll, _ = table([creature(), second], monkeypatch=monkeypatch)
+    assert "Target one" in (await ll.say("I attack the Bandit. I rolled 15."))[0]
+    assert ll._pending_damage_turn is None
+    second["targeted"] = True
+    await ll.say("15")
+    await ll.say("7")
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    assert ll._attack_hit[1]["id"] == "b2"

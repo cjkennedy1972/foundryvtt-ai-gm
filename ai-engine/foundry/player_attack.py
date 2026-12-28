@@ -61,6 +61,8 @@ def read_attack(content: str, due: bool) -> Optional[Attack]:
         if _is_attack(label) or (due and unlabelled and ("d20" in label or not re.search(r"\dd\d", label))):
             return Attack(total, int(die) if die else natural, damage)
     typed = _TO_HIT.search(text) or _ATTACK_IS.search(text) or (_BARE.fullmatch(text) if due else None)
+    if due and not typed and declares_attack_roll(text):
+        typed = re.search(r"\s[-–—]\s*(\d{1,2})[.!]?$", text)
     if typed:
         return Attack(int(typed[1]), natural, damage)
     if natural in (1, 20) and (due or re.search(r"\battack|\bto hit\b", text, re.I)):
@@ -80,7 +82,7 @@ def only_damage(content: str) -> bool:
 
 def declares_attack_roll(text: str) -> bool:
     """Whether a player who is about to roll means their attack, with or without its damage."""
-    return bool(re.search(r"\b(?:attack|to hit|swing|shoot|fire|strike)\b", text, re.I)
+    return bool(re.search(r"\b(?:attack(?:ing)?|to hit|swing|shoot|fire|strike)\b", text, re.I)
                 and (not re.search(r"\bdamage\b", text, re.I)
                      or re.search(r"\b(?:attack|to hit)\b[^.!?\n]{0,30}?(?:\b(?:and|then|plus)\b|[&+,/])"
                                   r"[^.!?\n]{0,30}?\bdamage\b", text, re.I)))

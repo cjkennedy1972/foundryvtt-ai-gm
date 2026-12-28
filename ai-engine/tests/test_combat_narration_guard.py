@@ -234,3 +234,23 @@ def test_successive_item_hits_use_final_token_hp():
     hit = {"type": "attack_with_item", "target_token_id": "t", "targetHpAfter": 4}
     assert not confirmed_survivor([hit, dict(hit, targetHpAfter=0)])
     assert confirmed_survivor([hit, dict(hit, target_token_id="other", targetHpAfter=0)])
+
+
+def test_mixed_volley_and_temp_hp():
+    assert result_hp_after({"result": {"hit": False, "targetHpAfter": 78}}) is None
+    assert result_hp_after({"type": "update_hp", "hp_before": 5, "damage": 8,
+                            "result": {"results": [{"attribute": "system.attributes.hp.temp"}]}}) == 5
+    results = [{"targetName": "Goblin", "targetHpAfter": 0}, {"targetName": "Bandit", "targetHpAfter": 70}]
+    assert guard_narration_text("Goblin dies. Bandit is dead.", results) == "Goblin dies."
+    assert not confirmed_survivor([{"damage": -5, "hp_before": 2}])
+    assert implies_defeat("He's down!")
+    assert not implies_defeat("The bolt falls short.")
+
+
+@pytest.mark.asyncio
+async def test_rejected_damage_is_visible_to_followup():
+    listener = _player_turn("The result is uncertain.")
+    listener._referee.adjudicate_batch.side_effect = lambda batch: [
+        SimpleNamespace(approved=False, action=a, reason="Missing token") for a in batch]
+    await listener._process_player_input("8 damage", "Biti", "", "")
+    assert "Missing token" in listener.llm.generate.call_args.kwargs["user_message"]
