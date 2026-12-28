@@ -208,3 +208,25 @@ async def test_party_waits_for_distinct_authors_or_deadline(monkeypatch, second)
     content, speaker = listener._run_turn.await_args.args
     assert "Door" in content and "Carefully" in content
     assert ("Bow" in content) == second
+
+
+@pytest.mark.asyncio
+async def test_reply_during_whisper_dispatch_joins_party(monkeypatch):
+    listener = _make_listener()
+    listener.db.get_active_session_info = AsyncMock(return_value=None)
+    monkeypatch.setattr(settings, "party_response_seconds", 10)
+
+    async def reply(uid):
+        await listener._handle_chat_event({"speaker": uid, "author": {"id": uid},
+                                           "message": "Ready", "type": "general"})
+
+    async with listener._turn_lock:
+        first = asyncio.create_task(reply("a"))
+        await asyncio.sleep(0)
+        await listener._record_action_resolved_events([
+            {"type": "prompt_player", "player_id": uid, "success": True} for uid in ("a", "b")
+        ], remember=False)
+    await first
+    await reply("b")
+    await asyncio.wait_for(listener._input_batch_task, 1)
+    listener._run_turn.assert_awaited_once_with("a: Ready\nb: Ready", "Table")

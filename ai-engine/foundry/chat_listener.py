@@ -39,6 +39,8 @@ from foundry.narration_guard import guard_actions as _guard_narration_actions
 from foundry.narrative import FoundryNarrativeSink, NarrativeSink
 from campaign.prologue import (
     campaign_has_prior_play,
+    _play_pages,
+    _strip_html,
     load_session_campaign,
     describe_prologue,
     load_prologue_entry,
@@ -1342,6 +1344,14 @@ class GameLoop:
                 self.state_tracker.state.mode == "combat"
                 and self._combat_loop and self._combat_loop.is_running
             )
+            # A whisper may be answered while its dispatch is still in flight.
+            # Wait for its turn to publish recipients before deciding how to batch.
+            if (not in_combat and (inner.get("author") or inner.get("user"))
+                    and self._turn_lock.locked() and not self._party_waiting):
+                async with self._turn_lock:
+                    if epoch != self._turn_epoch or not self._running:
+                        return
+                in_combat = self.state_tracker.state.mode == "combat"
             debounce_seconds = settings.input_batch_debounce_seconds
             active_players = self._track_active_speaker(speaker)
             if in_combat and getattr(self._combat_loop, "reaction_window_open", False):
@@ -1859,7 +1869,9 @@ class GameLoop:
         just deferred, defeating "one actor per tick" the moment the chosen
         actor's own action resolves."""
         recipients = {r["player_id"] for r in current_phase_results(dispatch_results)
-                      if r.get("type") == "prompt_player" and r.get("success") and r.get("player_id")}
+                      if r.get("type") == "prompt_player" and r.get("success") and r.get("player_id")
+                      and not re.search(r"\b(roll|check|save|saving throw|dc)\b",
+                                        str((r.get("_audit") or {}).get("params", "")), re.I)}
         if (len(recipients) > 1 and settings.party_response_seconds
                 and self.state_tracker.state.mode != "combat" and not self._pending_batch_inputs):
             self._party_waiting = recipients
@@ -4336,20 +4348,30 @@ class GameLoop:
                     if interrupt_event.is_set():
                         return  # Yield the lock to the player who interrupted.
 
-                elif not _returning and not prologue_entry:
-                    # Imported campaigns can have authored panels without a deployed journal.
+                elif not _returning and not prologue_entry and not prologue_uuid:
                     manifest = getattr(self._campaign_loader, "_campaign_data", None)
                     intro = manifest.get("prologue") if isinstance(manifest, dict) else None
-                    panels = intro.get("panels") if isinstance(intro, dict) else None
-                    spoken = []
-                    for panel in panels if isinstance(panels, list) else []:
-                        body = panel.get("body") if isinstance(panel, dict) else None
-                        if isinstance(body, str) and body.strip():
-                            await self.narrative_sink.narration(body, speaker="GM")
-                            if playback.is_active():
-                                await playback.narrate(body, self.foundry)
-                            spoken.append(body)
-                    prologue_summary = "\n".join(spoken)
+                    if isinstance(intro, dict):
+                        panels = intro.get("panels")
+                        texts = [intro.get("frame_narrative")]
+                        if isinstance(panels, list):
+                            texts.extend(p.get("body") for p in panels if isinstance(p, dict))
+                        pages = [{"type": "text", "content": t} for t in texts if isinstance(t, str) and t.strip()]
+                        prologue_summary = "\n".join(_strip_html(p["content"]) for p in pages)
+                        if pages and not _retried:
+                            event = asyncio.Event()
+                            self.foundry._prologue_interrupt_event = event
+                            try:
+                                await _play_pages(
+                                    self.foundry, lambda t: self.narrative_sink.narration(t, speaker="GM"),
+                                    intro, pages, event, None,
+                                    (lambda t: playback.narrate(t, self.foundry)) if playback.is_active() else None,
+                                )
+                            finally:
+                                if getattr(self.foundry, "_prologue_interrupt_event", None) is event:
+                                    delattr(self.foundry, "_prologue_interrupt_event")
+                            if event.is_set():
+                                return
 
                 # Pull live world data so the LLM knows the active scene and
                 # which player actors to place. Failures are non-fatal.
