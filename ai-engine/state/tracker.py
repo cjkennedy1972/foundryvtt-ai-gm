@@ -15,9 +15,10 @@ class GameStateTracker:
     is one guard instead of thirteen, and the state is a single row.
     """
 
+    combat_generation = 0  # Local lifetime for pending rolls, independent of Foundry IDs.
+
     def __init__(self, db: Database):
         self.db = db
-        self.combat_generation = 0  # Local lifetime for pending rolls, independent of Foundry IDs.
         self._state: GameState = GameState()
         self._state_lock = asyncio.Lock()  # Protects _state from concurrent mutations
         self._combat_snapshot: Optional[Dict[str, Any]] = None  # Latest pre-combat snapshot
