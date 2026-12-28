@@ -360,3 +360,29 @@ async def test_miss_preserves_jump_check_without_rerolling_attack(monkeypatch):
         {"type": "roll", "speaker": "Grazen", "flavor": flavor, "formula": "1d20"}
         for flavor in ("Longsword attack", "Longsword damage", check)])
     assert [a["flavor"] for a in ll.ran if a["type"] == "roll"] == [check]
+
+
+@pytest.mark.asyncio
+async def test_dodge_blocks_attack_card_and_followup_damage(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    ll._dodged_turn = (ll._turn_identity(), "pc")
+    ll._bonus_activity = AsyncMock(return_value=False)
+    said = await ll.say("Grazen rolled 15 for Longsword attack.", FABRICATED)
+    assert "Dodge" in said[0] and ll._pending_damage_turn is None
+    ll.foundry.execute_js.assert_not_awaited()
+    await ll.say("Grazen rolled 7 for 1d8 + 2.", FABRICATED)
+    assert not hp_writes(ll)
+    ll._bonus_activity.return_value = True
+    said = await ll.say("Grazen rolled 15 for Spiritual Weapon attack.")
+    ll._bonus_activity.assert_awaited_with("Actor.pc", "spiritual weapon", activity="attack")
+    assert "roll damage" in said[0]
+
+
+@pytest.mark.asyncio
+async def test_movement_distance_does_not_pay_pending_damage(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+    await ll.say("Grazen rolled 15 for Longsword attack.")
+    await ll.say("I move 30 feet. Done.", FABRICATED)
+    assert "damage for the previous hit" not in ll.model.call_args.kwargs["user_message"]
+    assert not hp_writes(ll)
+    loop.advance_pc_turn.assert_called_once()

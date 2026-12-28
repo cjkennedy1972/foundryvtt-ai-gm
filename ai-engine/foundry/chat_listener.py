@@ -2177,7 +2177,9 @@ class GameLoop:
                 if _answers(self._pending_checks.get(recipient, ""), "attack", ""):
                     self._pending_checks.pop(recipient, None)
             self._pending_attack_turn = self._pending_roll_turn = None
-        damage_due = self._attack_hit is not None and self._attack_hit[0] == key and bool(re.search(r"\d", content))
+        awaiting_damage = self._pending_damage_turn == (key, user_id)
+        damage_due = (self._attack_hit is not None and self._attack_hit[0] == key
+                      and (player_attack.only_damage(answer) or _TYPED_ROLL.fullmatch(answer)))
         # Scope damage to the active combatant and turn. A normal Foundry
         # damage die (e.g. 1d6) deliberately bypasses the d20 check queue.
         damage_answer = (
@@ -2209,6 +2211,8 @@ class GameLoop:
         turn = self._combat_turn if owner and self._combat_turn is not None else {}
         if not owner and self._combat_turn and not getattr(loop, "reaction_window_open", False):
             self._combat_turn["unrolled_damage"] = "declared"
+        if owner and awaiting_damage and not damage_answer and not attack:
+            turn["unrolled_damage"] = "declared"
         if attack_answer or (attack and not attack.damage):
             turn["unrolled_damage"] = "answered"
         elif (owner and not attack and not damage_answer and _intends_to_roll(content)
@@ -2225,6 +2229,19 @@ class GameLoop:
             self._missed_turn = None      # they have moved on to something else
         hit = None
         if attack:
+            if isinstance(active, dict) and self._dodged_turn == (key, active.get("id")):
+                card = re.search(r"\brolled -?\d+(?: \(natural \d+\))? for ([^.\n]+?)\s+attack\b", content, re.I)
+                item = card[1].strip().lower() if card else ""
+                bonus = item and await self._bonus_activity(active.get("actorUuid"), item, activity="attack")
+                if self._turn_identity() != key:
+                    return
+                if not bonus:
+                    self._attack_hit = None
+                    self._missed_turn = key
+                    await self._announce_attack("Dodge already used your action. This attack does not apply.", content, speaker)
+                    if self._turn_identity() == key:
+                        self._after_miss(finishing, quiet)
+                    return
             hit, targets = await self._rule_attack(attack, user_id, active)
             if self._turn_identity() != key:
                 logger.info("Ignoring an attack roll from %s: the turn ended while it was being checked", speaker)
