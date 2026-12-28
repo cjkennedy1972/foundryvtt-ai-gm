@@ -181,3 +181,30 @@ def test_message_arriving_while_flush_waits_on_turn_lock_is_not_dropped():
         assert any("third" in c for c in all_content)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", [True, False])
+async def test_party_waits_for_distinct_authors_or_deadline(monkeypatch, second):
+    listener = _make_listener()
+    listener.db.get_active_session_info = AsyncMock(return_value=None)
+    monkeypatch.setattr(settings, "party_response_seconds", 0.25)
+    await listener._record_action_resolved_events([
+        {"type": "prompt_player", "player_id": uid, "success": True} for uid in ("a", "b")
+    ], remember=False)
+
+    async def answer(uid, text):
+        await listener._handle_chat_event({"speaker": uid, "author": {"id": uid},
+                                           "message": text, "type": "general"})
+
+    await answer("a", "Door")
+    await answer("a", "Carefully")
+    await asyncio.sleep(0.08)
+    listener._run_turn.assert_not_called()
+    if second:
+        await answer("b", "Bow")
+    await asyncio.wait_for(listener._input_batch_task, 0.12 if second else 0.5)
+    listener._run_turn.assert_awaited_once()
+    content, speaker = listener._run_turn.await_args.args
+    assert "Door" in content and "Carefully" in content
+    assert ("Bow" in content) == second

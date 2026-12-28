@@ -676,6 +676,8 @@ class GameLoop:
         self._dodged_turn: Optional[tuple] = None     # the turn a Dodge was last applied on, and by whom
         # Multi-player input batching: messages accumulate here while a
         # debounce window is open, and get flushed as one combined turn.
+        self._party_waiting: set[str] = set()
+        self._party_deadline = 0.0
         self._pending_batch_inputs: list = []
         self._input_batch_task: Optional[asyncio.Task] = None
         # True once self._input_batch_task has popped its batch and
@@ -777,6 +779,7 @@ class GameLoop:
             self._turn_epoch += 1
             self._cancel_turn_end()
             self._pending_batch_inputs.clear()
+            self._party_waiting.clear()
             active = self._active_work
         if active and active is not asyncio.current_task():
             if closing and not active.done():
@@ -1344,7 +1347,21 @@ class GameLoop:
             if in_combat and getattr(self._combat_loop, "reaction_window_open", False):
                 self._combat_loop.reaction_declared = True       # a player spoke up before an NPC attack landed
 
-            if debounce_seconds > 0 and not in_combat and active_players > 1:
+            if self.state_tracker.state.mode == "combat" or (
+                not self._pending_batch_inputs and time.monotonic() >= self._party_deadline
+            ):
+                self._party_waiting.clear()
+            if self._party_waiting:
+                author = inner.get("author") or inner.get("user")
+                uid = author.get("id") if isinstance(author, dict) else author
+                now = time.monotonic()
+                self._party_waiting.discard(uid)
+                debounce_seconds = max(0, self._party_deadline - now) if self._party_waiting else 0
+                self._cancel_idle_timer()
+                collect = True
+            else:
+                collect = debounce_seconds > 0 and not in_combat and active_players > 1
+            if collect:
                 self._pending_batch_inputs.append((speaker, content, inner))
                 # Only cancel a pending flush that hasn't committed yet — a
                 # committed one already popped its own batch and is safe to
@@ -1432,6 +1449,7 @@ class GameLoop:
         except asyncio.CancelledError:
             return
 
+        self._party_waiting.clear()
         pending, self._pending_batch_inputs = self._pending_batch_inputs, []
         if not pending:
             return
@@ -1840,6 +1858,12 @@ class GameLoop:
         acting would immediately wake the very candidates SceneDirector
         just deferred, defeating "one actor per tick" the moment the chosen
         actor's own action resolves."""
+        recipients = {r["player_id"] for r in current_phase_results(dispatch_results)
+                      if r.get("type") == "prompt_player" and r.get("success") and r.get("player_id")}
+        if (len(recipients) > 1 and settings.party_response_seconds
+                and self.state_tracker.state.mode != "combat" and not self._pending_batch_inputs):
+            self._party_waiting = recipients
+            self._party_deadline = time.monotonic() + settings.party_response_seconds
         if remember:
             for result in current_phase_results(dispatch_results):
                 self._remember_check(result)
@@ -2743,6 +2767,7 @@ class GameLoop:
             batch_task.cancel()
             await asyncio.gather(batch_task, return_exceptions=True)
         self._pending_batch_inputs.clear()
+        self._party_waiting.clear()
         self._cancel_turn_end()
         try:
             if self._memory:
@@ -4164,6 +4189,8 @@ class GameLoop:
         if not _escalate:
             self._consecutive_idle_beats = 0
         self._cancel_idle_timer()
+        if self._party_waiting:
+            extra_delay += max(0, self._party_deadline - time.monotonic())
         base = getattr(settings, "gm_idle_timeout", 30)
         # Back off on consecutive unanswered nudges (base, 1.6x, 2.56x, ...)
         # capped at 4x base — fast to speak up on a genuine lull, but stops

@@ -200,6 +200,7 @@ class Settings(BaseSettings):
     # into one combined GM turn instead of one turn per message. Only
     # applies outside combat and when more than one player is currently
     # active (see chat_listener's _track_active_speaker); 0 disables it.
+    party_response_seconds: float = Field(default=45.0, ge=0)  # zero disables paired whisper collection
     input_batch_debounce_seconds: float = Field(default=6.0, ge=0)
     llm_max_output_tokens: int = 2048  # output reservation; large values overflow small context windows (400)
 
