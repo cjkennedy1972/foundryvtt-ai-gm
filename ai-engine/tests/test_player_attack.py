@@ -428,3 +428,28 @@ async def test_new_target_after_hit_in_same_turn(monkeypatch):
     await ll.say("7 damage", [{"type": "update_hp", "actor_uuid": "Scene.s.Token.g", "damage": 7}])
     bandit["targeted"] = True
     assert "misses **Bandit**" in (await ll.say("Grazen rolled 15 for Longsword attack."))[0]
+
+
+@pytest.mark.parametrize("due", [False, True])
+def test_typed_natural_and_damage_reports(due):
+    assert pa.read_attack("I rolled 25 to hit (natural 20).", due) == pa.Attack(25, 20, False)
+    assert pa.read_attack("I rolled 14 to hit (natural 1).", due) == pa.Attack(14, 1, False)
+    assert pa.read_attack("I rolled 7 piercing damage.", due) is None
+
+
+@pytest.mark.asyncio
+async def test_missed_attack_rejects_typed_damage(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say("11 to hit")
+    said = await ll.say("I rolled 7 piercing damage.", FABRICATED)
+    assert "does not apply" in said[0]
+    ll.model.assert_not_called()
+    assert not hp_writes(ll)
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_item_label_is_not_a_target(declared):
+    bandit = creature(targeted=not declared)
+    words = ["I attack the Bandit."] if declared else []
+    words.append("Grazen rolled 15 for Giant Slayer attack.")
+    assert pa.pick_targets([bandit, creature("g", "Hill Giant")], words, GRAZEN) == [bandit]
