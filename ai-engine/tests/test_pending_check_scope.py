@@ -106,3 +106,22 @@ async def test_mixed_batch_keeps_only_checks_after_successful_transition():
     assert listener._event_store.append.await_count == 3
     assert "perception" not in _roll(listener)
     assert "dex saving throw" in _roll(listener, "u2")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("combat", [False, True])
+async def test_typed_result_keeps_current_prompt_across_initiative(combat):
+    listener = _exploration()
+    if combat:
+        _fight(listener)
+        listener._remember_check({"type": "use_save_item", "success": True, "deferred_players": ["Aria"],
+                                  "ability": "dex", "dc": 13})
+        listener._combat_loop.turn_key = (1, 1)
+    listener._running = True
+    listener._is_player_message = AsyncMock(return_value=True)
+    listener._run_turn = AsyncMock()
+    listener._reset_idle_timer = lambda: None
+    await listener.handle_message({"author": {"id": "u1"}, "speaker": {"alias": "Aria"}, "content": "14"})
+    expected = "dex saving throw" if combat else "perception"
+    assert f"requested check: {expected}" in listener._run_turn.await_args.args[0]
+    assert not listener._pending_checks
