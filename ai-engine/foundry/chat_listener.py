@@ -1435,8 +1435,10 @@ class GameLoop:
         if not decision and not asyncio.iscoroutinefunction(getattr(self.llm, "generate_text", None)):
             return False
         try:
+            roll = ((inner.get("flags") or {}).get("dnd5e") or {}).get("roll")
+            skill = roll.get("skillId") if is_roll and isinstance(roll, dict) else None
             kind = await deliberation.classify(
-                self.llm, content, decision, "\n".join(history), is_roll or "requested check:" in content)
+                self.llm, skill if isinstance(skill, str) and skill else content, decision, "\n".join(history), is_roll or "requested check:" in content)
         except Exception:
             logger.warning("Intent classification unavailable", exc_info=True)
             kind = "clarify"
@@ -1448,34 +1450,67 @@ class GameLoop:
                 speaker="GM", whisper=[uid])
             return True
         if kind == "observe":
-            context = await self._turn_context(content)
-            answer = await self.llm.generate_text(
-                user_message=f"{speaker}: {content}",
-                context=str(self.state_tracker.get_snapshot()) + "\n" + context,
-                system_prompt="Answer only this question from established, perceivable scene evidence. "
-                "For Perception or Investigation reveal only what the result warrants. If a roll is needed "
-                "ask for it. If unknown say what is uncertain. No hidden facts, actions, time passing, "
-                "new events, movement, consequences or next scene. Plain text only.")
-            link = roll_link(answer) if not is_roll and "requested check:" not in content else ""
-            if link:
-                self._pending_checks[uid] = answer
-            await self.narrative_sink.narration(html.escape(answer) + link, speaker="GM",
-                                                whisper=[uid] if private else None)
-            if not private and playback.is_active():
-                await playback.narrate(answer, self.foundry)
+            await self._answer_observation(inner, uid, speaker, content, private, is_roll)
             return True
-        if private:
-            return False
-        if decision:
-            combined = decision.add(uid, speaker, content, kind)
+        if decision and uid in decision.recipients:
+            if private and kind != "commit":
+                return True
+            combined = decision.add(uid, speaker, "confirmed privately" if private else content, kind)
             if combined:
                 self._decision = None
                 await self._run_turn(combined, "Table")
             return True
+        if private:
+            return False
         if kind == "discuss":
             self._table_talk.append(f"{speaker}: {content}")
             return True
         return False
+
+    async def _answer_observation(self, inner, uid, speaker, content, private, is_roll):
+        # Only public GM text, never the full GM context or another player's whisper.
+        visible = await self.foundry.execute_js(
+            "return game.messages.contents.filter(m => m.author?.isGM && !m.blind && !m.whisper?.length"
+            " && m.speaker?.scene === game.scenes.active?.id).slice(-10).map(m => m.content)")
+        lines = visible.get("result") if isinstance(visible, dict) else None
+        context = [_plain_text(line) for line in lines or [] if isinstance(line, str)]
+        rolled = is_roll or "requested check:" in content
+        if self._exploration and rolled and not private:
+            context.extend(self._exploration.search_feedback(speaker))
+        answer = await self.llm.generate_text(
+            user_message=f"{speaker}: {content}", context="\n".join(context)[-6000:],
+            system_prompt="Answer only from established visible evidence. No movement, new events or time passing. "
+            "Never reveal a DC. If uncertain, say so. If a new check is needed respond only with "
+            "CHECK perception 15 or CHECK investigation 15, using an appropriate DC. "
+            "For a completed check report only warranted findings without requesting another roll.")
+        check = re.fullmatch(r"CHECK (perception|investigation) ([1-9]|[12]\d|30)", answer.strip(), re.I)
+        if check and not rolled:
+            skill, dc = check[1].lower(), int(check[2])
+            actor = inner.get("speaker")
+            actor_id = actor.get("actor") if isinstance(actor, dict) else None
+            if actor_id and not private:
+                results = await self.dispatcher.execute_batch([{
+                    "type": "skill_check", "actor_uuid": f"Actor.{actor_id}", "skill": skill,
+                    "dc": dc, "source": "player_turn"}])
+                await self._record_action_resolved_events(results, trigger_npcs=False)
+                if results and results[0].get("success"):
+                    return
+            answer = f"Roll {skill.title()}."
+        elif check:
+            answer = "Nothing more is apparent."
+        link = roll_link(answer) if not rolled else ""
+        result = await self.narrative_sink.narration(html.escape(answer) + link, speaker="GM",
+                                                    whisper=[uid] if private else None)
+        if isinstance(result, dict) and (result.get("error") or result.get("success") is False):
+            return
+        if link:
+            self._pending_checks[uid] = f"{skill} (private DC {dc})" if check else answer
+        if not private:
+            if self._exploration and rolled:
+                self._exploration.acknowledge([{"type": "narrate", "success": True}])
+            await self._record_exchange(content, [{"type": "narrate", "text": answer}], speaker=speaker)
+            if playback.is_active():
+                spawn(playback.narrate(answer, self.foundry))
 
     async def _run_turn(self, content: str, speaker: str, owner: bool = True):
         """Body of a single AI GM turn: build context, then dispatch to
@@ -2549,7 +2584,13 @@ class GameLoop:
             # /ask prefix — 4 chars, no trailing space required
             command = content[4:].strip()
 
-        if command.startswith("start session"):
+        if command == "resolve decision":
+            async with self._turn_lock:
+                if self._decision and self._decision.replies and self.state_tracker.state.mode != "combat":
+                    text = self._decision.summary()
+                    self._decision = None
+                    await self._run_interruptible(self._run_turn(text, "Table"))
+        elif command.startswith("start session"):
             linked = getattr(self.foundry, "linked_campaign", "")
             campaign_name = (command[len("start session"):].strip() or
                              (linked if isinstance(linked, str) else "") or settings.default_campaign or "Adventure")
@@ -4281,6 +4322,9 @@ class GameLoop:
             # another window without counting a nudge.
             if playback.is_speaking():
                 self._reset_idle_timer(_escalate=True)
+                return
+            if self._table_talk and not self._decision and self.state_tracker.state.mode != "combat":
+                await self.narrative_sink.narration("Have you reached a decision, or do you need more information?", speaker="GM")
                 return
             if self._decision and self.state_tracker.state.mode != "combat":
                 waiting = self._decision.recipients - self._decision.replies.keys()

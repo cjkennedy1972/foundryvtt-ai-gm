@@ -15,7 +15,8 @@ from foundry.chat_listener import ChatListener
 ])
 async def test_prompt_audience(kind, ids, success):
     app, foundry = MagicMock(), AsyncMock()
-    app.state_tracker.state.player_actors = {"A": "a", "B": "b", "C": "c"}
+    app.state_tracker.state.player_actors = {"A": "a", "B": "b", "C": "c", "Offline": "d"}
+    foundry.execute_js.return_value = {"result": ["a", "b", "c"]}
     foundry.chat_message.return_value = {"success": True}
     payload = {"type": kind, "question": "Which way?"}
     if ids:
@@ -50,6 +51,7 @@ def table(monkeypatch):
     listener._reset_idle_timer = MagicMock()
     listener._run_turn = AsyncMock()
     listener._turn_context = AsyncMock(return_value="A wire spans the door.")
+    listener._record_exchange = AsyncMock()
     listener.llm.generate_text = AsyncMock()
     listener.state_tracker.state.mode = "exploration"
     listener.narrative_sink = AsyncMock()
@@ -87,9 +89,134 @@ async def test_choices_and_information(table):
     assert table.narrative_sink.narration.await_args.kwargs["whisper"] == ["a"]
     table._decision = Decision({"a", "b"}, "I examine the seal")
     assert await route(question, "I examine the seal.", "A", False)
-    assert await route({"author": "c"}, "Decision: enter", "C", False)
+    assert not await route({"author": "c"}, "Decision: enter", "C", False)
     table._run_turn.assert_not_called()
     assert await route({"author": "b"}, "Decision: follow A", "B", False)
     table._run_turn.assert_awaited_once()
     assert not table._decision
     assert await classify(table.llm, "Dexterity", None, "", True) == "roll"
+
+
+@pytest.mark.parametrize("text", ["Make an attack roll using Strength", "Roll damage plus your Dexterity modifier",
+                                  "Do you check the nature shrine?"])
+def test_no_misleading_buttons(text):
+    assert not roll_link(text)
+
+
+@pytest.mark.asyncio
+async def test_private_decision_and_gm_resolution(table):
+    table._decision = Decision({"a", "b"})
+    msg = {"author": "a", "whisper": ["gm"]}
+    table.llm.generate_text.return_value = "discuss"
+    assert await table._route_exploration(msg, "Maybe.", "A", False)
+    assert not table._decision.replies
+    assert await table._route_exploration(msg, "Decision: secret", "A", False)
+    table._run_turn.assert_not_called()
+    await table._handle_gm_command("GM", "/gm resolve decision")
+    table._run_turn.assert_awaited_once()
+    assert "secret" not in table._run_turn.await_args.args[0]
+    assert not await table._route_exploration(msg, "Decision: another", "A", False)
+
+
+@pytest.mark.asyncio
+async def test_compound_and_explicit_actions(table):
+    table.llm.generate_text.return_value = "commit"
+    for text in ["I examine the lever then pull it", "I look at the guard and stab him",
+                 "I read the scroll of fireball at the ogre", "Decision: I use Perception and disarm it"]:
+        assert await classify(table.llm, text, None, "") == "commit"
+    assert table.llm.generate_text.await_count == 3
+    assert await classify(table.llm, "A rolled 15 for Stealth (requested check: passive Perception)", None, "", True) == "roll"
+
+
+@pytest.mark.asyncio
+async def test_public_search_only_retires_own_find(table, monkeypatch):
+    from scene.exploration import Exploration
+    exp = table._exploration = Exploration(MagicMock(), AsyncMock())
+    exp._beats.extend(["A's search finds a wire. Tell them what gives it away.", "B's search finds treasure.",
+                       "GM EYES ONLY: ambush"])
+    table.foundry.execute_js.return_value = {"result": ["The door is oak."]}
+    table.llm.generate_text.return_value = "There is a wire."
+    monkeypatch.setattr("foundry.chat_listener.playback.is_active", lambda: True)
+    voice = AsyncMock()
+    monkeypatch.setattr("foundry.chat_listener.playback.narrate", voice)
+    await table._answer_observation({}, "a", "A", "Perception 19", False, True)
+    context = table.llm.generate_text.await_args.kwargs["context"]
+    assert "wire" in context and "treasure" not in context and "ambush" not in context
+    assert len(exp._beats) == 2
+    table._record_exchange.assert_awaited_once()
+    voice.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_checks_use_dispatcher_and_keep_dc_private(table):
+    table.llm.generate_text.return_value = "CHECK investigation 16"
+    table.dispatcher.execute_batch = AsyncMock(return_value=[{"success": True}])
+    table._record_action_resolved_events = AsyncMock()
+    await table._answer_observation({"speaker": {"actor": "abc"}}, "a", "A", "Look", False, False)
+    assert table.dispatcher.execute_batch.await_args.args[0][0]["dc"] == 16
+    table._record_action_resolved_events.assert_awaited_once()
+    await table._answer_observation({}, "a", "A", "Look", True, False)
+    assert "16" not in table.narrative_sink.narration.await_args.args[0]
+    assert "16" in table._pending_checks["a"]
+    table.narrative_sink.narration.return_value = {"success": False}
+    await table._answer_observation({}, "a", "A", "Investigation 12", False, True)
+    table._record_exchange.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_table_talk_reminder_and_failure(table):
+    table._table_talk.append("A: Shall we go?")
+    await table._process_proactive_action()
+    await table._idle_countdown(0)
+    table.narrative_sink.narration.assert_awaited_once()
+    table.llm.generate_text.side_effect = RuntimeError()
+    assert await table._route_exploration({"author": "a"}, "Perhaps", "A", False)
+    assert table.narrative_sink.narration.await_args.kwargs["whisper"] == ["a"]
+
+
+@pytest.mark.asyncio
+async def test_closed_listener_rejects_restart_and_malformed_prompts(table):
+    from foundry.chat_listener import _roll_asked_for, _is_outcome_action
+    table.begin_shutdown()
+    await table.start()
+    assert not table._running
+    assert not _is_outcome_action(None)
+    assert not _roll_asked_for([], [{"type": "prompt_player", "_audit": {"params": "{"}}])
+    assert not roll_link("Roll a d20")
+    assert not Decision({"a"}).add("b", "B", "go", "commit")
+
+
+@pytest.mark.asyncio
+async def test_unknown_roster_and_failed_check(table):
+    app = MagicMock()
+    result = await ActionDispatcher(table.foundry, app).execute({"type": "prompt_party", "question": "Go?"})
+    assert not result["success"]
+    table.llm.generate_text.return_value = "CHECK perception 13"
+    table.dispatcher.execute_batch = AsyncMock(return_value=[{"success": False}])
+    table._record_action_resolved_events = AsyncMock()
+    await table._answer_observation({"speaker": {"actor": "a"}}, "a", "A", "Look", False, False)
+    assert "13" in table._pending_checks["a"]
+    assert "13" not in table.narrative_sink.narration.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_typed_perception_and_ordinary_roll(table):
+    table._exploration = MagicMock()
+    table._exploration.searched = AsyncMock(side_effect=RuntimeError("map unavailable"))
+    table._exploration.search_feedback.return_value = []
+    table._pending_checks["a"] = "Perception (private DC 12)"
+    table.llm.generate_text.return_value = "A wire."
+    await table.handle_message({"author": "a", "speaker": {"alias": "A"}, "content": "16"})
+    table._exploration.searched.assert_awaited_once()
+    table._record_exchange.assert_awaited_once()
+    assert not await table._route_exploration({"author": "a"}, "A rolled 12 for Stealth", "A", True)
+
+
+@pytest.mark.asyncio
+async def test_commit_after_discussion_passes_context(table):
+    table._table_talk.append("A: maybe wait")
+    table._turn_context = AsyncMock(return_value="scene")
+    table._process_normal_input = AsyncMock()
+    await ChatListener._run_turn(table, "I enter", "B")
+    assert "maybe wait" in table._process_normal_input.await_args.args[-1]
+    assert not table._table_talk

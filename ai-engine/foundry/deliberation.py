@@ -2,6 +2,8 @@
 import re
 from dataclasses import dataclass, field
 
+from foundry.client import FoundryClient
+
 _LOOK = re.compile(
     r"^(?:(?:can|could|may) (?:i|we) |(?:i|we) (?:want to |would like to )?|i'd like to |i'll )?"
     r"(?:look(?:ing)? (?:at|around|over|inside|through|closer)|inspect|examine|observe|study|"
@@ -31,6 +33,9 @@ class Decision:
         self.replies[uid] = line
         if self.recipients != self.replies.keys():
             return None
+        return self.summary()
+
+    def summary(self):
         return ("[Discussion only — no actions]\n" + "\n".join(self.discussion)
                 + "\n[Committed decisions — resolve only these]\n" + "\n".join(self.replies.values()))
 
@@ -40,11 +45,16 @@ async def classify(llm, text, decision, history, roll=False):
     if decision and decision.trigger and normalize(text) == normalize(decision.trigger):
         return "commit"
     if roll:
-        return "observe" if re.search(r"\b(perception|investigation|prc|inv)\b", text, re.I) else "roll"
-    if _LOOK.match(normalize(text)) or re.search(r"\b(perception|investigation)\b", text, re.I):
-        return "observe"
-    if normalize(text).startswith(("decision:", "action:")):
+        purpose = re.split(r"requested check: | rolled -?\d+(?: \(natural \d+\))? for ", text, flags=re.I)
+        codes = FoundryClient._SKILL_ABBR
+        skill = re.search(r"\b(" + "|".join((*codes, *codes.values())) + r")\b",
+                          purpose[1] if len(purpose) > 1 else text, re.I)
+        return "observe" if skill and skill[0].lower() in {"perception", "investigation", "prc", "inv"} else "roll"
+    line = normalize(text)
+    if line.startswith(("decision:", "action:")):
         return "commit"
+    if (_LOOK.match(line) and not re.search(r"\b(and|then|before|after|scroll|while)\b|[,;]", line)):
+        return "observe"
     result = await llm.generate_text(
         user_message=text, context=history,
         system_prompt="""Classify this player's intent. Return ONLY one word.

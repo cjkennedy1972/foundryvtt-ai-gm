@@ -751,6 +751,11 @@ async def execute_prompt_group(question, player_ids, foundry, app_state, source=
 
 async def _decision_prompt(kind, question, foundry, app_state, player_ids, advance_on):
     known = _known_player_user_ids(app_state) - {None, ""}
+    online = await foundry.execute_js("return game.users.filter(u => u.active && !u.isGM).map(u => u.id)")
+    active = online.get("result") if isinstance(online, dict) else None
+    if not isinstance(active, list):
+        return {"type": kind, "success": False, "error": "Cannot verify online players"}
+    known = known.intersection(active)
     ids = set(player_ids) if player_ids is not None else known
     if not ids or not ids <= known or (player_ids is not None and len(ids) < 2):
         return {"type": kind, "success": False, "error": "Invalid decision recipients"}
