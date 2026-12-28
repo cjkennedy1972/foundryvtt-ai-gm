@@ -1298,13 +1298,11 @@ You may issue up to 2-3 actions for this turn. Use:
         return (self._round_number, self._current_turn_index)
 
     async def _turn_gap(self) -> None:
-        """Breathing room before an NPC acts: let the last narration finish playing, then pause, so players
-        can read what just happened and act on it."""
-        from tts import playback
-        waited = 0.0
-        while self._running and playback.is_speaking() and waited < 20:
-            await asyncio.sleep(0.5)
-            waited += 0.5
+        """Pace NPC turns independently of the background speech queue.
+
+        The previous turn can still be streaming many sentences. Leave playback
+        alone and give players their separate reaction window after telegraphing.
+        """
         gap = getattr(settings, "combat_turn_gap_seconds", 3.0)
         if self._running and gap > 0:
             await asyncio.sleep(gap)

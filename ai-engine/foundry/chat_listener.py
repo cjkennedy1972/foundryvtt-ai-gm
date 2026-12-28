@@ -64,6 +64,7 @@ from immersion.storyteller import book_flags
 from immersion.cinema import CinemaDirector
 
 logger = logging.getLogger(__name__)
+_LIVE_LORE_SECONDS = 2.0
 
 
 def _cinema_of(foundry):
@@ -3129,7 +3130,11 @@ class GameLoop:
         if not self._semantic_rag or not query:
             return ""
         try:
-            results = await self._semantic_rag.inject_lore(query, top_k=3)
+            async with asyncio.timeout(_LIVE_LORE_SECONDS):
+                results = await self._semantic_rag.inject_lore(query, top_k=3)
+        except TimeoutError:
+            logger.warning("Live lore lookup timed out; continuing this turn without semantic results")
+            return ""
         except Exception as e:
             logger.warning(f"Semantic RAG injection failed: {e}")
             return ""

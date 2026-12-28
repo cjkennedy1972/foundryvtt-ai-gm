@@ -356,37 +356,32 @@ async def test_a_signal_set_before_the_wait_is_not_lost_only_if_set_during_the_a
 
 
 @pytest.mark.asyncio
-async def test_turn_gap_waits_for_speech_then_pauses(monkeypatch):
-    from tts import playback
+async def test_turn_gap_is_the_total_pause(monkeypatch):
     sleeps = []
 
     async def fake_sleep(s):
         sleeps.append(s)
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-    speaking = iter([True, True, False])
-    monkeypatch.setattr(playback, "is_speaking", lambda: next(speaking))
     monkeypatch.setattr(settings, "combat_turn_gap_seconds", 3.0)
     loop = _loop()
     loop._running = True
     await loop._turn_gap()
-    assert sleeps == [0.5, 0.5, 3.0]
+    assert sleeps == [3.0]
 
 
 @pytest.mark.asyncio
-async def test_turn_gap_gives_up_on_endless_speech_and_skips_when_stopped(monkeypatch):
-    from tts import playback
+async def test_turn_gap_skips_when_zero_or_stopped(monkeypatch):
     sleeps = []
 
     async def fake_sleep(s):
         sleeps.append(s)
     monkeypatch.setattr(asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(playback, "is_speaking", lambda: True)
     monkeypatch.setattr(settings, "combat_turn_gap_seconds", 0)
     loop = _loop()
     loop._running = True
     await loop._turn_gap()
-    assert sleeps == [0.5] * 40  # capped at 20s total, and gap 0 adds nothing
-    sleeps.clear()
+    assert sleeps == []
+    monkeypatch.setattr(settings, "combat_turn_gap_seconds", 3.0)
     loop._running = False
     await loop._turn_gap()
     assert sleeps == []
