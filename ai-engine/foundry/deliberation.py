@@ -21,6 +21,7 @@ class Decision:
     trigger: str = ""
     question: str = ""
     discussion: list[str] = field(default_factory=list)
+    private: dict[str, str] = field(default_factory=dict)
     replies: dict[str, str] = field(default_factory=dict)
 
     def add(self, uid, speaker, text, kind):
@@ -47,13 +48,15 @@ async def classify(llm, text, decision, history, roll=False):
     if roll:
         purpose = re.split(r"requested check: | rolled -?\d+(?: \(natural \d+\))? for ", text, flags=re.I)
         codes = FoundryClient._SKILL_ABBR
-        skill = re.search(r"\b(" + "|".join((*codes, *codes.values())) + r")\b",
+        if text.lower() in codes.values():
+            return "observe" if text.lower() in {"inv", "prc"} else "roll"
+        skill = re.search(r"\b(" + "|".join(codes) + r")\b",
                           purpose[1] if len(purpose) > 1 else text, re.I)
         return "observe" if skill and skill[0].lower() in {"perception", "investigation", "prc", "inv"} else "roll"
     line = normalize(text)
     if line.startswith(("decision:", "action:")):
         return "commit"
-    if (_LOOK.match(line) and not re.search(r"\b(and|then|before|after|scroll|while)\b|[,;]", line)):
+    if (_LOOK.match(line) and not re.search(r"\b(and|then|before|after|scroll|while|to)\b|[,;.&!?]|\n", line)):
         return "observe"
     result = await llm.generate_text(
         user_message=text, context=history,

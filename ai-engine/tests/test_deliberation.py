@@ -233,10 +233,51 @@ async def test_plain_roll_request_typed_answer_and_public_memory(table, skill):
     actor = {"alias": "A", "actor": "pc"}
     msg = {"author": "a", "speaker": actor}
     await table.handle_message(dict(msg, content="I look at the door"))
-    assert table._pending_checks["a"] == skill.lower()
+    assert table._pending_checks["a"].startswith(skill.lower() + " for ")
     await table.handle_message(dict(msg, content="17"))
     table._exploration.searched.assert_awaited_once_with(actor, "prc" if skill == "Perception" else "inv", 17)
     await table._answer_observation(msg, "a", "A", "A secret?", True, False)
     assert len(table.llm._conversation_history) == 4
     assert "brass latch" in table.llm._conversation_history[-1]["content"]
     assert table._record_exchange.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_private_choice_reaches_only_gm_context(table):
+    table._decision = Decision({"a", "b"})
+    await table._route_exploration({"author": "a", "whisper": ["gm"]}, "Decision: hide", "A", False)
+    assert table.narrative_sink.narration.await_args.kwargs["whisper"] == ["a"]
+    await table._route_exploration({"author": "b"}, "Decision: enter", "B", False)
+    args, kwargs = table._run_turn.await_args
+    assert "hide" not in args[0]
+    table._process_normal_input = AsyncMock()
+    await ChatListener._run_turn(table, *args, **kwargs)
+    assert "hide" in table._process_normal_input.await_args.args[-1]
+    await table._handle_gm_command("GM", "/gm resolve decision")
+    assert "No commitments" in table.narrative_sink.narration.await_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("score", [8, 18])
+async def test_check_objective_only_available_on_success(table, score):
+    table.llm.generate_text.side_effect = ["CHECK investigation 15. Roll now.", "Dust."]
+    await table._answer_observation({}, "a", "A", "Look at the altar", False, False)
+    assert "15" not in table.narrative_sink.narration.await_args.args[0]
+    request = table._pending_checks["a"]
+    assert "altar" in request
+    await table._answer_observation({}, "a", "A", f"A rolled {score} (requested check: {request})", False, True)
+    assert ("altar" in table.llm.generate_text.await_args.kwargs["context"]) == (score >= 15)
+    assert "15" not in table.llm.generate_text.await_args.kwargs["user_message"]
+
+
+@pytest.mark.asyncio
+async def test_compound_look_and_skill_phrasing(table):
+    table.llm.generate_text.return_value = "commit"
+    for text in ("I look at him. I stab him.", "I examine it & pull it", "I look inside to grab the gem"):
+        assert await classify(table.llm, text, None, "") == "commit"
+    for text in ("Make a Perception (Wisdom) check", "Roll **Perception**", "Roll for Perception"):
+        assert "skill=prc" in roll_link(text)
+    assert await classify(table.llm, "What is in his hand? Roll Perception", None, "", True) == "observe"
+    table.llm.generate_text.return_value = "Roll Perception DC 17"
+    await table._answer_observation({}, "a", "A", "Look", False, False)
+    assert "17" not in table.narrative_sink.narration.await_args.args[0]

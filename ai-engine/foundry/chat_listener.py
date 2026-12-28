@@ -1455,10 +1455,15 @@ class GameLoop:
         if decision and uid in decision.recipients:
             if private and kind != "commit":
                 return True
+            if private:
+                decision.private[uid] = f"{speaker}: {content}"
+                await self.narrative_sink.narration("I have your choice.", speaker="GM", whisper=[uid])
+            elif kind == "commit":
+                decision.private.pop(uid, None)
             combined = decision.add(uid, speaker, "confirmed privately" if private else content, kind)
             if combined:
                 self._decision = None
-                await self._run_turn(combined, "Table")
+                await self._resolve_choices(decision, combined)
             return True
         if private:
             return False
@@ -1466,6 +1471,12 @@ class GameLoop:
             self._table_talk.append(f"{speaker}: {content}")
             return True
         return False
+
+    async def _resolve_choices(self, decision, text):
+        if decision.private:
+            await self._run_turn(text, "Table", secrets=list(decision.private.values()))
+        else:
+            await self._run_turn(text, "Table")
 
     def _remember_public_action(self, content, speaker, action):
         history = getattr(self.llm, "_conversation_history", None)
@@ -1481,6 +1492,16 @@ class GameLoop:
         lines = visible.get("result") if isinstance(visible, dict) else None
         context = [_plain_text(line) for line in lines or [] if isinstance(line, str)]
         rolled = is_roll or "requested check:" in content
+        if rolled and "requested check:" in content:
+            # Only include the planned discovery after the check succeeds.
+            total = re.search(r"(?:^| rolled )(-?\d+)", content)
+            match = re.search(r"requested check: .*?private DC (\d+)\) for (.*)", content, re.S)
+            if match:
+                content = content.split("(requested check:")[0]
+                if total and int(total[1]) >= int(match[1]):
+                    context.append("Successful check. Relevant objective: " + match[2].removesuffix(")"))
+                else:
+                    content += " (failed check; reveal no hidden details)"
         if self._exploration and rolled and not private:
             context.extend(self._exploration.search_feedback(speaker))
         answer = await self.llm.generate_text(
@@ -1489,7 +1510,9 @@ class GameLoop:
             "Never reveal a DC. If uncertain, say so. If a new check is needed respond only with "
             "CHECK perception 15 or CHECK investigation 15, using an appropriate DC. "
             "For a completed check report only warranted findings without requesting another roll.")
-        check = re.fullmatch(r"CHECK (perception|investigation) ([1-9]|[12]\d|30)", answer.strip(), re.I)
+        check = re.search(r"\bCHECK\s+(perception|investigation)\s+(?:DC\s*)?([1-9]|[12]\d|30)\b", answer, re.I)
+        if not check and re.search(r"\bDC\s*[:=]?\s*\d", answer, re.I):
+            answer = "I need a clearer view before I can tell."
         if check and not rolled:
             skill, dc = check[1].lower(), int(check[2])
             actor = inner.get("speaker")
@@ -1497,9 +1520,10 @@ class GameLoop:
             if actor_id and not private:
                 results = await self.dispatcher.execute_batch([{
                     "type": "skill_check", "actor_uuid": f"Actor.{actor_id}", "skill": skill,
-                    "dc": dc, "source": "player_turn"}])
+                    "dc": dc, "reason": content[:400], "source": "player_turn"}])
                 await self._record_action_resolved_events(results, trigger_npcs=False)
                 if results and results[0].get("success"):
+                    self._pending_checks[uid] = f"{skill} (private DC {dc}) for {content[:400]}"
                     return
             answer = f"Roll {skill.title()}."
         elif check:
@@ -1513,7 +1537,8 @@ class GameLoop:
             code = re.search(r"skill=([a-z]+)", link)
             requested = next((name for name, abbr in FoundryClient._SKILL_ABBR.items()
                               if code and abbr == code[1]), answer)
-            self._pending_checks[uid] = f"{skill} (private DC {dc})" if check else requested
+            request = f"{skill} (private DC {dc})" if check else requested
+            self._pending_checks[uid] = f"{request} for {content[:400]}"
         if not private:
             if self._exploration and rolled:
                 self._exploration.acknowledge([{"type": "narrate", "success": True}])
@@ -1523,7 +1548,7 @@ class GameLoop:
             if playback.is_active():
                 spawn(playback.narrate(answer, self.foundry))
 
-    async def _run_turn(self, content: str, speaker: str, owner: bool = True):
+    async def _run_turn(self, content: str, speaker: str, owner: bool = True, *, secrets=None):
         """Body of a single AI GM turn: build context, then dispatch to
         combat or normal processing. Caller must hold self._turn_lock.
 
@@ -1541,6 +1566,9 @@ class GameLoop:
 
         game_state = self.state_tracker.get_snapshot()
         extra_context = await self._turn_context(content)
+        if secrets:
+            extra_context += "\nGM ONLY: resolve these choices privately. Never quote or disclose them publicly.\n"
+            extra_context += _untrusted("\n".join(secrets))
         if self._table_talk:
             extra_context += "\nDiscussion only, never execute as actions:\n" + "\n".join(self._table_talk)
             self._table_talk.clear()
@@ -2595,9 +2623,11 @@ class GameLoop:
         if command == "resolve decision":
             async with self._turn_lock:
                 if self._decision and self._decision.replies and self.state_tracker.state.mode != "combat":
-                    text = self._decision.summary()
-                    self._decision = None
-                    await self._run_interruptible(self._run_turn(text, "Table"))
+                    decision, self._decision = self._decision, None
+                    await self._run_interruptible(self._resolve_choices(decision, decision.summary()))
+                else:
+                    await self.narrative_sink.narration("No commitments to resolve.", speaker="GM",
+                                                        whisper=list(self._gm_user_ids))
         elif command.startswith("start session"):
             linked = getattr(self.foundry, "linked_campaign", "")
             campaign_name = (command[len("start session"):].strip() or
