@@ -474,3 +474,13 @@ async def test_failed_shield_does_not_change_hit(monkeypatch):
     ll._dispatch_player_batch = AsyncMock(side_effect=lambda a: (a, [{"type": "cast_spell", "success": False}]))
     assert "roll damage" in (await ll.say("Grazen rolled 15 for Longsword attack."))[0]
     assert not loop.spent_npc_reactions and not loop.shielded_npcs
+
+
+@pytest.mark.asyncio
+async def test_typed_damage_sentence_before_done(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+    await ll.say("I attack the Bandit. I rolled 15 to hit.")
+    await ll.say("I rolled 7 piercing damage. Done.", [
+        {"type": "update_hp", "actor_uuid": "Bandit", "damage": 7}])
+    assert len(hp_writes(ll)) == 1
+    loop.advance_pc_turn.assert_called_once()
