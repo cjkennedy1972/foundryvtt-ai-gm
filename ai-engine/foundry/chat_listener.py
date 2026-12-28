@@ -2191,6 +2191,7 @@ class GameLoop:
         if owner and (self._pending_damage_turn != (key, user_id) or self._pending_roll_turn is None):
             self._pending_damage_turn = None
         if damage_answer:
+            self._attack_words = (key, [])
             content += " (damage for the previous hit)"
             extra_context += (
                 "\nThe player supplied damage for the preceding hit. Apply that damage "
@@ -2253,6 +2254,8 @@ class GameLoop:
             await self._announce_attack("Target one creature in Foundry and repeat the attack total.", content, speaker)
             return
         if hit is not None:
+            # The confirmed hit carries its own token until damage is settled.
+            self._attack_words = (key, [])
             name = targets[0].get("name") if len({t.get("name") for t in targets}) == 1 else ""
             whom = f" **{name}**" if name else ""
             self._attack_hit = (key, targets[0]) if hit and len(targets) == 1 else None
@@ -2274,7 +2277,7 @@ class GameLoop:
                     line = f"{character}'s attack hits{whom}.{critical} {character}, roll damage now."
                 else:
                     line = f"{character}'s attack misses{whom}."
-                only_roll = (content.startswith(f"{speaker} rolled ") or _TYPED_ROLL.fullmatch(answer)
+                only_roll = (player_attack.single_roll(content, speaker) or _TYPED_ROLL.fullmatch(answer)
                              or _ROLL_ANSWER.fullmatch(answer)
                              or re.fullmatch(r"(?:I roll my attack:?\s*|I rolled )?\d+(?: to hit)?[.!]?", answer, re.I))
                 await self._announce_attack(line, content, speaker)

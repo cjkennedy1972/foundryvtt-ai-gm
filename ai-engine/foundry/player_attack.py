@@ -30,6 +30,7 @@ _ATTACK_IS = re.compile(
     r"(?!\s*(?:d\d|(?:feet|foot|ft|(?:\w+\s+)?damage)\b))", re.I)
 _BARE = re.compile(r"\W*(?:i\s+)?(?:got|rolled|roll)?\s*(?:an?\s+)?(?:dirty\s+)?(\d{1,2})(?:\s+total)?\W*", re.I)
 _NATURAL = re.compile(r"\bnat(?:ural)?\s+(\d{1,2})\b", re.I)
+_DICE_EXPRESSION = re.compile(r"\b\d*d\d+(?:\s*[+\-*/]\s*(?:\d*d\d+|\d+))*", re.I)
 _DAMAGE_GIVEN = re.compile(r"\b\d+\s+(?:points?\s+of\s+)?(?:\w+\s+)?damage\b|\bdamage\s*(?:[:=]|is|was)\s*\d+", re.I)
 _OTHER_ROLL = re.compile(r"\b(?:check|sav(?:e|es|ing)|skill|ability|initiative)\b", re.I)
 
@@ -46,6 +47,12 @@ def _is_attack(label: str) -> bool:
                 and (not re.search(r"\bdamage\b", label, re.I) or re.search(r"\battack and damage\b", label, re.I)))
 
 
+def single_roll(content: str, speaker: str) -> bool:
+    """Only skip normal processing when the whole message is one Foundry roll."""
+    text = _NOTE.sub("", content).strip()
+    return text.startswith(speaker + " ") and bool(_CLAUSE.fullmatch(text[len(speaker) + 1:].removesuffix(".")))
+
+
 def is_check_card(content: str) -> bool:
     """A save or check can name the attack that triggered it."""
     labels = [m[3] or "" for m in _CLAUSE.finditer(_NOTE.sub("", content))]
@@ -57,7 +64,7 @@ def read_attack(content: str, due: bool) -> Optional[Attack]:
     so a number that does not say what it is counts as one."""
     text = _NOTE.sub("", content)
     clauses = [(int(m[1]), m[2], m[3] or "") for m in _CLAUSE.finditer(text)]
-    damage = bool(_DAMAGE_GIVEN.search(text)
+    damage = bool(_DAMAGE_GIVEN.search(_DICE_EXPRESSION.sub("DICE", text))
                   or any(re.search(r"\bdamage\b", label, re.I) and not _is_attack(label) for *_, label in clauses))
     damage = damage or any(only_damage(m.group()) for m in _CLAUSE.finditer(text))
     natural = _NATURAL.search(text) if not clauses else None

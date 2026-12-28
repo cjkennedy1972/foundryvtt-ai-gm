@@ -400,3 +400,31 @@ async def test_save_naming_attack_preserves_pending_strike(monkeypatch, label):
     ll.foundry.execute_js.assert_not_awaited()
     assert ll._pending_attack_turn == ll._turn_identity()
     assert ll._pending_damage_turn is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [True, False])
+async def test_attack_and_save_both_resolve(monkeypatch, first):
+    ll, _ = table(monkeypatch=monkeypatch)
+    attack = "Grazen rolled 15 for Longsword attack."
+    save = "Grazen rolled 10 for Dexterity save."
+    said = await ll.say(f"{attack} {save}" if first else f"{save} {attack}")
+    assert "roll damage" in said[0]
+    assert save in ll.model.call_args.kwargs["user_message"]
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+
+
+@pytest.mark.parametrize("formula", ["1d8 + 3 damage", "damage: 2d6+4", "d8 - 1 slashing damage"])
+def test_weapon_formula_is_not_rolled_damage(formula):
+    assert pa.read_attack(f"15 to hit; my weapon does {formula}.", False) == pa.Attack(15, None, False)
+
+
+@pytest.mark.asyncio
+async def test_new_target_after_hit_in_same_turn(monkeypatch):
+    bandit = creature(ac=18)
+    ll, _ = table([creature("g", "Goblin"), bandit], monkeypatch=monkeypatch)
+    await ll.say("I attack the Goblin. I'll roll attack and damage.")
+    assert "Goblin" in (await ll.say("Grazen rolled 15 for Longsword attack."))[0]
+    await ll.say("7 damage", [{"type": "update_hp", "actor_uuid": "Scene.s.Token.g", "damage": 7}])
+    bandit["targeted"] = True
+    assert "misses **Bandit**" in (await ll.say("Grazen rolled 15 for Longsword attack."))[0]
