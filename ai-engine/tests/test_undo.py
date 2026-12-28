@@ -17,6 +17,8 @@ def _foundry(hp=20, max_hp=30):
     fc.is_connected = True
     fc.get_actors = AsyncMock(side_effect=lambda **k: [{"uuid": "Actor.a1", "name": "Thorin", "hp": state["hp"], "max_hp": max_hp}])
 
+    fc.get_scene_creatures = AsyncMock(return_value=[])
+
     async def dec(path, n, uuid):
         state["hp"] = max(0, state["hp"] - n)
         return {"success": True}

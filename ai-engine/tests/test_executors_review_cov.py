@@ -16,7 +16,7 @@ def run(coro):
     return asyncio.run(coro)
 
 
-ASYNC = ("chat_message", "roll", "execute_js", "get_actors", "get_scene_tokens", "decrease_attribute",
+ASYNC = ("chat_message", "roll", "execute_js", "get_actors", "get_scene_tokens", "get_scene_creatures", "decrease_attribute",
          "increase_attribute", "start_encounter", "end_encounter", "use_spell_slot", "check_spell_ritual",
          "break_concentration", "apply_condition", "contested_check", "get_passive_perception",
          "configure_scene", "clear_canvas_layer", "canvas_create", "place_token", "set_active_scene",
@@ -31,6 +31,7 @@ def F(**over):
     f._get_speaker_name.return_value = "GM"
     f.get_actors.return_value = []
     f.get_scene_tokens.return_value = []
+    f.get_scene_creatures.return_value = []
     f.cinema = None
     for k, v in over.items():
         setattr(f, k, v)
@@ -256,7 +257,8 @@ def test_a_hallucinated_uuid_is_resolved_by_name_and_retried_once_against_the_re
     f.decrease_attribute.side_effect = [{"success": False}, {"ok": True}]
     out = run(ex.execute_update_hp("Goblin", 4, foundry=f))
     assert out["actor_uuid"] == "Actor.g1" and out["result"] == {"ok": True}
-    assert [c.args for c in f.decrease_attribute.await_args_list] == [("hp.value", 4, "Goblin"), ("hp.value", 4, "Actor.g1")]
+    assert [c.args for c in f.decrease_attribute.await_args_list] == [
+        ("system.attributes.hp.value", 4, "Goblin"), ("system.attributes.hp.value", 4, "Actor.g1")]
     f2 = F()
     f2.decrease_attribute.side_effect = [{"success": False}]
     out2 = run(ex.execute_update_hp("Nobody", 4, foundry=f2))
@@ -267,7 +269,7 @@ def test_healing_uses_increase_with_the_absolute_amount():
     f = F()
     f.increase_attribute.return_value = {"ok": True}
     run(ex.execute_update_hp("Actor.g1", -6, foundry=f))
-    f.increase_attribute.assert_awaited_once_with("hp.value", 6, "Actor.g1")
+    f.increase_attribute.assert_awaited_once_with("system.attributes.hp.value", 6, "Actor.g1")
     f.decrease_attribute.assert_not_called()
 
 

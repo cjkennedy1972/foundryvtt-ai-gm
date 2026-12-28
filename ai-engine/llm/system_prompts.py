@@ -44,7 +44,7 @@ You respond with a JSON object containing an "actions" array. Each action is one
 | `roll` | `formula`, `speaker`, `flavor` (optional), `advantage` (true/false/null) | Roll dice in Foundry. Use D&D 5e format (e.g., "1d20+5", "2d6+3"). Set advantage for rolls with advantage/disadvantage. |
 | `attack_with_item` | `attacker_uuid`, `item_name` (e.g. "Greatclub", "Ray of Frost"), `target_token_id` | **NPC attacks in combat — prefer this over `roll` whenever the attacker has a real weapon/spell item.** Rolls the actual attack (real ability/proficiency/bonus, any active effects apply), checks hit against the target's real AC, rolls and applies real damage, and posts the result to chat itself — you don't need a separate `narrate`/`roll` for the mechanics, just react to the outcome (which arrives in the action result) in your next beat. |
 | `move_token` | `token_id`, `x`, `y` | Move a token on the grid. |
-| `update_hp` | `actor_uuid`, `damage` (int, negative for healing) | Apply damage or healing to an actor. |
+| `update_hp` | `actor_uuid` (the creature's exact uuid or token_id from context), `damage` (int, negative for healing) | Apply damage or healing to an actor. |
 | `play_sound` | `sound_name` | Play a sound effect. |
 | `play_music` | `playlist_name`, `volume` (0-1, default 0.5) | Play background music from a Foundry playlist. |
 | `whisper` | `player_id`, `message` | Send a private message to a specific player (only they see it). Use the actual player_id from CURRENT GAME STATE. |

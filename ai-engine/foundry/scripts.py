@@ -903,6 +903,29 @@ return actor.effects.map(e => ({{
 """
 
 
+def get_scene_creatures() -> str:
+    """The tokens on the current scene with the uuid and HP of the actor each one really uses.
+
+    An unlinked token has its own synthetic actor (Scene.x.Token.y.Actor.z). The world actor
+    it was made from has separate HP that nobody at the table sees.
+    """
+    return """
+const scene = game.scenes.active ?? game.scenes.viewed;
+return (scene?.tokens.contents ?? []).filter(t => t.actor).map(t => ({
+    token_uuid: `Scene.${scene.id}.Token.${t.id}`, token_id: t.id, name: t.name, actor_name: t.actor.name, actor_id: t.actorId, uuid: t.actor.uuid, hidden: t.hidden,
+    hp: t.actor.system.attributes?.hp?.value ?? null, max_hp: t.actor.system.attributes?.hp?.max ?? null
+}));
+"""
+
+
+def get_hp(actor_uuid: str) -> str:
+    """{hp, max_hp} of any actor by uuid, a token's own actor included, or null."""
+    return f"""
+const hp = (await fromUuid({json.dumps(actor_uuid)}))?.system?.attributes?.hp;
+return hp ? {{hp: hp.value ?? null, max_hp: hp.max ?? null}} : null;
+"""
+
+
 def get_death_save_status(actor_uuid: str) -> str:
     """HP and death-save state for an actor — whether combat/loop.py should
     trigger another death save this turn (not already dead or stable).

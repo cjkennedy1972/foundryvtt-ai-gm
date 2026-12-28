@@ -766,6 +766,18 @@ class FoundryClient:
             logger.error(f"Failed to get scene tokens: {e}", exc_info=True)
             return []
 
+    async def get_scene_creatures(self) -> list:
+        """Tokens on the current scene with their live actor's uuid and HP (scripts.get_scene_creatures).
+
+        Raises when Foundry gives no answer: a caller about to change HP must not take that for an empty scene.
+        """
+        from foundry import scripts
+        res = await self.execute_js(scripts.get_scene_creatures())
+        creatures = res.get("result") if isinstance(res, dict) else None
+        if not isinstance(creatures, list):
+            raise RuntimeError(f"Foundry did not return the scene's creatures: {res}")
+        return creatures
+
     async def set_active_scene(self, scene_name: str) -> dict:
         # Resolve the name inside Foundry (sees ALL scenes, tolerant of a
         # missing leading "The", case, and partial matches) then activate it.

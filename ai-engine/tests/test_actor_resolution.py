@@ -32,6 +32,9 @@ class MockFoundry:
     async def get_actors(self, world_only=False, strict=False):
         return [{"uuid": VALID, "name": NAME, "hp": 10, "max_hp": 20}]
 
+    async def get_scene_creatures(self):
+        return []
+
     async def _attr(self, kind, amount, uuid):
         self.attr_calls.append((kind, uuid, amount))
         if uuid == VALID:

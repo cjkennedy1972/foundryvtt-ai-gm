@@ -57,7 +57,7 @@ from persistence.db import Database
 from config import settings
 from foundry import map_brief
 from foundry.stage import list_doors
-from foundry.turn_context import Block, _same_actor, characters_in_play, fit_blocks, maps_in_reach
+from foundry.turn_context import Block, _same_actor, characters_in_play, creatures_named, fit_blocks, maps_in_reach
 from utils.tasks import spawn
 from tts import playback
 from immersion.storyteller import book_flags
@@ -308,7 +308,7 @@ def _unresolved_attack(actions: list) -> bool:
     """A narration-only answer may leave the damage step unresolved."""
     return all(
         action.get("type") in ("narrate", "speak")
-        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|goes wide|falls short)\b", action.get("text") or "", re.I)
+        and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|(?:bolt|arrow|shot|attack|strike|swing|projectile|blade|it)\s+(?:goes|went|flies|flew) wide|falls short)\b", action.get("text") or "", re.I)
         for action in actions
     )
 
@@ -2899,6 +2899,11 @@ class GameLoop:
         except Exception as e:
             logger.debug(f"Failed to get scene tokens for context: {e}")
             tokens = []
+        try:
+            live = {c["token_id"]: c for c in await self.foundry.get_scene_creatures()} if tokens else {}
+        except Exception as e:
+            logger.warning(f"Failed to get live token HP for context: {e}")
+            live = {}
         state = getattr(self.state_tracker, "state", None)
         players = getattr(state, "player_actors", None) or {}
         lines, named, unseen = [], [], {}
@@ -2920,8 +2925,10 @@ class GameLoop:
                 # Out of character, a player's message carries their own name, not the character's.
                 line += f" (played by {played_by[actor['uuid']]})"
             if actor.get("uuid"):
-                # The real uuid, so update_hp targets a valid actor.
-                line += f" [uuid: {actor['uuid']}] (HP: {actor.get('hp', '?')}/{actor.get('max_hp', '?')})"
+                # The real uuid, so update_hp targets a valid actor. An unlinked token has its own, with its own HP.
+                # Hidden creatures keep the world actor's, which groups them on one line.
+                sheet = live.get(token["id"], actor) if token and not token.get("hidden") else actor
+                line += f" [uuid: {sheet['uuid']}] (HP: {sheet.get('hp', '?')}/{sheet.get('max_hp', '?')})"
             if token and token.get("hidden"):
                 # One line per creature however many wait, and an importer's
                 # second copy on the same spot counts once.
@@ -3211,12 +3218,24 @@ class GameLoop:
             # landed or may have; corrected variants, other targets and narration still go through.
             landed = _landed_actions(results)
             aliases = {}
+            hp_aliases = {}
             if landed and retry_actions:
                 try:
                     aliases = _actor_aliases(await self.foundry.get_actors())
+                    # Only HP writes redirect a world actor to its live token.
+                    hp_retries = [a for a in retry_actions if a.get("type") == "update_hp"]
+                    hp_landed = [p for kind, p in landed if kind == "update_hp"]
+                    if hp_retries and hp_landed:
+                        creatures = await self.foundry.get_scene_creatures()
+                        for params in hp_landed + hp_retries:
+                            ref = params.get("actor_uuid")
+                            if ref and len(found := creatures_named(ref, creatures)) == 1:
+                                hp_aliases[str(ref).strip().casefold()] = found[0]["uuid"].casefold()
                 except Exception as e:
                     logger.warning(f"[Actions] No actor list to match retry targets: {e}")
-            retry_actions = [a for a in retry_actions if not _repeats_landed(a, landed, aliases)]
+            hp_aliases = {**aliases, **hp_aliases}
+            retry_actions = [a for a in retry_actions if not _repeats_landed(
+                a, landed, hp_aliases if a.get("type") == "update_hp" else aliases)]
             retry_actions = self._without_combat_scene_changes(retry_actions)
             allowed = await self._only_this_players_combat(retry_actions, landed=landed)
             if len(allowed) < len(retry_actions):

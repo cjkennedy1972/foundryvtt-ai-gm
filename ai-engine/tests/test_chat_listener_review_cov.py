@@ -1097,6 +1097,9 @@ async def test_retry_whisper_uses_delivered_question_and_recipient(monkeypatch, 
 @pytest.mark.parametrize("text,failed,held", [
     ("The staff catches the bandit square in the ribs.", False, True),
     ("Your staff misses.", False, False),
+    ("The bolt went wide.", False, False),
+    ("The bolt strikes; the door flies wide.", False, True),
+    ("The bolt flies wide, skips off the stone wall behind the bandit.", False, False),
     ("The staff hits.", True, False),
     ("Roll damage now.", False, True),
 ])
@@ -1113,7 +1116,7 @@ async def test_requested_attack_needs_damage_or_explicit_miss(text, failed, held
         "Player A", "S", "C")
     assert (ll._pending_roll_turn == ll._turn_identity()) is held
     assert ll._schedule_turn_end.called is not held
-    if text.startswith("The staff"):
+    if failed or (held and text != "Roll damage now."):
         assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["chris"]
     else:
         ll.foundry.chat_message.assert_not_awaited()
