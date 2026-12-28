@@ -104,6 +104,7 @@ class SemanticIndexer:
         # Bumped whenever the visible lore changes hands, so work that began
         # before the change can tell it is stale.
         self._revision = 0
+        self._append_lock = asyncio.Lock()
         self._save_lock = threading.Lock()
         self._saved_revision = 0
 
@@ -150,33 +151,39 @@ class SemanticIndexer:
 
     def _build_hnsw_index(self):
         """Build HNSW index from embeddings (and the norms linear search uses)."""
-        self._norms = [math.sqrt(sum(map(mul, e, e))) if e else 0.0 for e in self.embeddings]
-        if not self.embeddings:
-            self.index = None  # nothing to index yet; built on the first add
-            return
+        self.index, self._norms = self._build_search(self.embeddings)
+
+    @staticmethod
+    def _build_search(embeddings):
+        """Build detached search state, never mutating the live index from a worker."""
+        norms = [math.sqrt(sum(map(mul, e, e))) if e else 0.0 for e in embeddings]
+        if not embeddings:
+            return None, norms
         try:
             import hnswlib
 
             # From the vectors themselves: a provider's declared dimension is
             # a guess for any model it doesn't know (an OpenAI-compatible
             # server can serve anything), and a wrong one breaks add_items.
-            dim = len(self.embeddings[0])
+            dim = len(embeddings[0])
             index = hnswlib.Index(space="cosine", dim=dim)
-            index.init_index(max_elements=len(self.embeddings), ef_construction=200, M=16)
+            index.init_index(max_elements=len(embeddings), ef_construction=200, M=16)
             try:
-                index.add_items(self.embeddings, list(range(len(self.embeddings))))
+                # Bound Python-list conversion time under the GIL.
+                for start in range(0, len(embeddings), 256):
+                    batch = embeddings[start:start + 256]
+                    index.add_items(batch, list(range(start, start + len(batch))))
             except Exception as e:
                 # Mixed dimensions (an embedding model was switched): don't keep
                 # a half-built/empty index — use linear search instead.
                 logger.warning(f"HNSW add_items failed ({e}); using fallback linear search.")
-                self.index = None
-                return
-            self.index = index
+                return None, norms
 
-            logger.info(f"Built HNSW index with {len(self.embeddings)} vectors")
+            logger.info(f"Built HNSW index with {len(embeddings)} vectors")
+            return index, norms
         except ImportError:
             logger.warning("hnswlib not installed. Using fallback linear search.")
-            self.index = None  # Use linear search fallback
+            return None, norms
 
     async def index_settlement(self, settlement_id: str, settlement_data: Dict):
         """Index a settlement and its NPCs."""
@@ -221,22 +228,28 @@ class SemanticIndexer:
         if not texts:
             return
 
-        # Generate embeddings
-        embeddings = await self.provider.embed(texts)
+        async with self._append_lock:
+            revision = self._revision
+            embeddings = await self.provider.embed(texts)
+            rows = [(t, s, e) for t, s, e in zip(texts, sources, embeddings) if e]
+            await self._publish(revision, self.chunks + [t for t, _, _ in rows],
+                                self.metadata + [{"source": s} for _, s, _ in rows],
+                                self.embeddings + [e for _, _, e in rows])
 
-        # Add to index
-        for text, source, embedding in zip(texts, sources, embeddings):
-            if embedding:
-                self.chunks.append(text)
-                self.metadata.append({"source": source})
-                self.embeddings.append(embedding)
-
-        # Rebuild index
-        self._build_hnsw_index()
-
-        # Persist to disk
-        await asyncio.to_thread(self._save_index)  # a full JSON dump of every vector must not block the loop
-        logger.info(f"Indexed {len(texts)} chunks (total: {len(self.chunks)})")
+    async def _publish(self, revision, chunks, metadata, embeddings, *, complete=False, persist=True):
+        index, norms = await asyncio.to_thread(self._build_search, embeddings)
+        if revision != self._revision:
+            return  # hidden or superseded while building
+        # Swap the entire snapshot without yielding. Old readers retain their lists.
+        self._revision += 1
+        self.chunks, self.metadata, self.embeddings = chunks, metadata, embeddings
+        self.index, self._norms = index, norms
+        if self.cache:
+            self.cache.clear()
+        if complete:
+            self._reusable = {}
+        if persist:
+            await asyncio.to_thread(self._save_index, (chunks, metadata, embeddings), self._revision)
 
     def hide(self) -> None:
         """Stop serving the current lore at once, keeping its vectors for exact
@@ -295,20 +308,9 @@ class SemanticIndexer:
         if revision != self._revision:
             return  # hidden or replaced meanwhile; this lore is stale
         kept = [(t, s, vectors[t]) for t, s in zip(texts, sources) if vectors.get(t)]
-        self._revision += 1
-        self.chunks = [t for t, _, _ in kept]
-        self.metadata = [{"source": s} for _, s, _ in kept]
-        self.embeddings = [e for _, _, e in kept]
-        self._build_hnsw_index()
-        if self.cache:
-            self.cache.clear()
-        if len(kept) == len(texts):
-            self._reusable = {}
-        if kept or not texts:  # a failed embed must not wipe the warm cache
-            # The snapshot is taken here: the thread outlives a cancelled task,
-            # and by then hide() may have emptied the live lists.
-            await asyncio.to_thread(  # a full JSON dump of every vector must not block the loop
-                self._save_index, (self.chunks, self.metadata, self.embeddings), self._revision)
+        await self._publish(revision, [t for t, _, _ in kept], [{"source": s} for _, s, _ in kept],
+                            [e for _, _, e in kept], complete=len(kept) == len(texts),
+                            persist=bool(kept) or not texts)
         logger.info(f"Index now holds {len(self.chunks)} chunks")
 
     async def query(self, query_text: str, top_k: int = 5) -> List[RetrievalResult]:
@@ -421,7 +423,15 @@ class SemanticIndexer:
                 chunks_tmp = chunks_file.with_suffix(".json.tmp")
                 embeddings_tmp = embeddings_file.with_suffix(".json.tmp")
                 chunks_tmp.write_text(json.dumps({"chunks": chunks, "metadata": metadata}))
-                embeddings_tmp.write_text(json.dumps(embeddings))
+                # A single dumps of millions of floats monopolizes the GIL
+                # even on a worker thread. Keep each encoder call to one row.
+                with embeddings_tmp.open("w") as stream:
+                    stream.write("[")
+                    for i, vector in enumerate(embeddings):
+                        if i:
+                            stream.write(",")
+                        stream.write(json.dumps(vector))
+                    stream.write("]")
                 # Without chunks.json the index loads as empty, so a crash
                 # between the renames cannot pair texts with the wrong vectors.
                 chunks_file.unlink(missing_ok=True)
