@@ -41,14 +41,16 @@ def test_combat_save_replaces_exploration_scope_and_survives_other_player_roll()
     assert "requested check: dex saving throw (private DC 13)" in _roll(listener)
 
 
-@pytest.mark.parametrize("next_mode", ["combat", "explore"])
+@pytest.mark.parametrize("next_mode", ["combat", "exploration"])
 def test_old_combat_prompt_does_not_escape_its_encounter(next_mode):
     listener = make()
     _fight(listener)
     listener._remember_check({"type": "prompt_player", "success": True, "player_id": "u1",
                               "_audit": {"params": '{"question":"Roll your attack."}'}})
-    listener._combat_loop._encounter_id = "another"
-    listener.state_tracker.combat_generation = 2
+    if next_mode == "combat":
+        listener.state_tracker.combat_generation = 2
+    else:
+        listener._combat_loop.is_running = False
     listener.state_tracker.state.mode = next_mode
     assert "requested check" not in _roll(listener)
 
@@ -125,3 +127,40 @@ async def test_typed_result_keeps_current_prompt_across_initiative(combat):
     expected = "dex saving throw" if combat else "perception"
     assert f"requested check: {expected}" in listener._run_turn.await_args.args[0]
     assert not listener._pending_checks
+
+
+@pytest.mark.parametrize("metadata", [
+    {"flavor": "Longsword Attack Roll"},
+    {"flags": {"dnd5e": {"activity": {"type": "attack"}}}},
+])
+def test_attack_label_does_not_consume_a_pending_save(metadata):
+    listener = make()
+    _fight(listener)
+    listener._remember_check({"type": "use_save_item", "success": True, "deferred_players": ["Aria"],
+                              "ability": "dex", "dc": 13})
+    attack = {"user": "u1", "rolls": [{"formula": "1d20+5", "total": 11}], **metadata}
+    assert "requested check" not in listener._describe_rolls(attack, "Aria")
+    listener._combat_loop.turn_key = (2, 1)
+    assert "dex saving throw" in _roll(listener)
+
+
+@pytest.mark.asyncio
+async def test_silent_fight_invalidates_exploration_roll():
+    from state.tracker import GameStateTracker
+
+    listener = make()
+    listener.state_tracker = GameStateTracker(AsyncMock())
+    listener._remember_check({"type": "skill_check", "success": True, "deferred_to_player": True,
+                              "player_name": "u1", "skill": "perception"})
+    await listener.state_tracker.set_combat_mode(True)
+    await listener.state_tracker.set_combat_mode(False)
+    assert "perception" not in _roll(listener)
+
+
+def test_save_against_attack_is_still_a_save():
+    listener = make()
+    _fight(listener)
+    listener._remember_check({"type": "use_save_item", "success": True, "deferred_players": ["Aria"],
+                              "ability": "dex", "dc": 13})
+    card = {"user": "u1", "flavor": "Saving throw against attack", "rolls": [{"total": 14}]}
+    assert "dex saving throw" in listener._describe_rolls(card, "Aria")

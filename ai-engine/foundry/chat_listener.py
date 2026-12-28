@@ -1149,7 +1149,19 @@ class GameLoop:
                 uid = author.get("id") if isinstance(author, dict) else author
                 key = next((k for k in (uid, speaker) if k in self._pending_checks), None)
                 requested = self._pending_checks.get(key)
-                if requested and _answers(requested, kind.lower(), checked):
+                # Some Foundry cards identify attacks only in the flavor or
+                # activity. Keep an outstanding save for the next actual save.
+                activity = info.get("activity") or dnd.get("activity")
+                activity_type = activity.get("type") if isinstance(activity, dict) else activity
+                answer_kind = kind.lower()
+                if not answer_kind:
+                    if activity_type in ("attack", "save"):
+                        answer_kind = activity_type
+                    elif re.search(r"\b(?:save|saving throw)\b", flavor, re.I):
+                        answer_kind = "save"
+                    elif re.search(r"\b(?:attack|to hit)\b", flavor, re.I):
+                        answer_kind = "attack"
+                if requested and _answers(requested, answer_kind, checked):
                     del self._pending_checks[key]
                     purpose += f" (requested check: {requested})"
             lines.append(f"{speaker} rolled {total}{natural} for {purpose}.")
