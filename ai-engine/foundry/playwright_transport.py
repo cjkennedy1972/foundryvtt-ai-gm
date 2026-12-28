@@ -47,6 +47,7 @@ _CHAT_SEND = """async ({content, whisper, language, cinematic}) => {
   });
   const scene = cinematic && !ids.length && !language && !game.combat?.started && game.scenes.active;
   const message = await ChatMessage.create({
+    ...(game.scenes?.active && {speaker: {scene: game.scenes.active.id}}),
     ...(scene && {flags: {"aigm-control-panel": {cinematic: {kind: cinematic, scene: scene.id}}}}),
     // In character, so Polyglot reads it again when a player selects another of their tokens.
     content, whisper: ids, ...(language && {style: CONST.CHAT_MESSAGE_STYLES.IC, flags: {polyglot: {language}}}),

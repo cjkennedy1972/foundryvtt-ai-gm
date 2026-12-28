@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, List, Optional
 
 from llm.manager import LLMManager
+from foundry import deliberation
+from foundry.roll_request import roll_link
 from actions.audit import CONSEQUENTIAL_ACTIONS
 from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
@@ -39,6 +41,8 @@ from foundry.narration_guard import guard_actions as _guard_narration_actions
 from foundry.narrative import FoundryNarrativeSink, NarrativeSink
 from campaign.prologue import (
     campaign_has_prior_play,
+    _play_pages,
+    _strip_html,
     load_session_campaign,
     describe_prologue,
     load_prologue_entry,
@@ -676,6 +680,8 @@ class GameLoop:
         self._dodged_turn: Optional[tuple] = None     # the turn a Dodge was last applied on, and by whom
         # Multi-player input batching: messages accumulate here while a
         # debounce window is open, and get flushed as one combined turn.
+        self._decision = None
+        self._table_talk = collections.deque(maxlen=12)
         self._pending_batch_inputs: list = []
         self._input_batch_task: Optional[asyncio.Task] = None
         # True once self._input_batch_task has popped its batch and
@@ -746,7 +752,7 @@ class GameLoop:
         """Run under the turn lock without cancelling the transport on pause."""
         task = self._active_work = asyncio.create_task(work)
         try:
-            await task
+            return await task
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
                 raise
@@ -777,6 +783,8 @@ class GameLoop:
             self._turn_epoch += 1
             self._cancel_turn_end()
             self._pending_batch_inputs.clear()
+            self._decision = None
+            self._table_talk.clear()
             active = self._active_work
         if active and active is not asyncio.current_task():
             if closing and not active.done():
@@ -1283,7 +1291,7 @@ class GameLoop:
                 return
 
             prologue_interrupt = getattr(self.foundry, "_prologue_interrupt_event", None)
-            if isinstance(prologue_interrupt, asyncio.Event) and not prologue_interrupt.is_set():
+            if not is_roll and content.startswith("/npc ") and isinstance(prologue_interrupt, asyncio.Event):
                 prologue_interrupt.set()
 
             epoch = self._turn_epoch
@@ -1324,9 +1332,8 @@ class GameLoop:
             # immediately so idle doesn't fire while we're building context
             # or waiting on the LLM. Holding the turn lock for the whole turn
             # serialises against any in-flight pacing/idle beat.
-            # Also cancel any in-progress TTS playback (barge-in).
+            # Ordinary replies must leave the entire table’s speech queue intact.
             self._reset_idle_timer()
-            await playback.stop_playback(self.foundry)
             if epoch != self._turn_epoch:
                 return
             self._player_message_count += 1
@@ -1340,6 +1347,22 @@ class GameLoop:
                 self.state_tracker.state.mode == "combat"
                 and self._combat_loop and self._combat_loop.is_running
             )
+            if self.state_tracker.state.mode == "combat":
+                self._decision = None
+                self._table_talk.clear()
+            elif (inner.get("author") or inner.get("user")) and not self._degraded_mode_active:
+                async with self._turn_lock:
+                    if epoch != self._turn_epoch or not self._running:
+                        return
+                    if self.state_tracker.state.mode != "combat":
+                        handled = await self._run_interruptible(
+                            self._route_exploration(inner, content, speaker, is_roll))
+                        if handled or epoch != self._turn_epoch or not self._running:
+                            if self._running:
+                                self._reset_idle_timer()
+                            return
+                    else:
+                        in_combat = True
             debounce_seconds = settings.input_batch_debounce_seconds
             active_players = self._track_active_speaker(speaker)
             if in_combat and getattr(self._combat_loop, "reaction_window_open", False):
@@ -1399,7 +1422,148 @@ class GameLoop:
         }
         return len(self._recent_speakers)
 
-    async def _run_turn(self, content: str, speaker: str, owner: bool = True):
+    async def _route_exploration(self, inner, content, speaker, is_roll):
+        author = inner.get("author") or inner.get("user")
+        uid = author.get("id") if isinstance(author, dict) else author
+        decision = self._decision
+        private = bool(inner.get("whisper"))
+        history = list(self._table_talk)
+        if decision:
+            history.append(decision.question)
+            history.extend(decision.discussion)
+            history.extend(decision.replies.values())
+        if not decision and not asyncio.iscoroutinefunction(getattr(self.llm, "generate_text", None)):
+            return False
+        try:
+            roll = ((inner.get("flags") or {}).get("dnd5e") or {}).get("roll")
+            skill = roll.get("skillId") if is_roll and isinstance(roll, dict) else None
+            kind = await deliberation.classify(
+                self.llm, skill if isinstance(skill, str) and skill else content, decision, "\n".join(history), is_roll or "requested check:" in content)
+        except Exception:
+            logger.warning("Intent classification unavailable", exc_info=True)
+            kind = "clarify"
+        if kind == "roll":
+            return False
+        if kind == "clarify":
+            await self.narrative_sink.narration(
+                "Are you considering that, or committing to it? Say ‘Decision:’ to confirm.",
+                speaker="GM", whisper=[uid])
+            return True
+        if kind == "observe":
+            await self._answer_observation(inner, uid, speaker, content, private, is_roll)
+            return True
+        if decision and uid in decision.recipients:
+            if private and kind != "commit":
+                return True
+            if private:
+                decision.private[uid] = f"{speaker}: {content}"
+                await self.narrative_sink.narration("I have your choice.", speaker="GM", whisper=[uid])
+            elif kind == "commit":
+                decision.private.pop(uid, None)
+            combined = decision.add(uid, speaker, "confirmed privately" if private else content, kind)
+            if combined:
+                self._decision = None
+                await self._resolve_choices(decision, combined)
+            return True
+        if private:
+            return False
+        if kind == "discuss":
+            self._table_talk.append(f"{speaker}: {content}")
+            return True
+        return False
+
+    async def _resolve_choices(self, decision, text):
+        if decision.private:
+            await self._run_turn(text, "Table", secrets=list(decision.private.values()))
+        else:
+            await self._run_turn(text, "Table")
+
+    def _remember_public_action(self, content, speaker, action):
+        history = getattr(self.llm, "_conversation_history", None)
+        if isinstance(history, list):
+            history.append({"role": "user", "content": _untrusted(f"[{speaker}]: {content}")})
+            history.append({"role": "assistant", "content": json.dumps({"actions": [action]})})
+
+    async def _answer_observation(self, inner, uid, speaker, content, private, is_roll):
+        # Only public GM text, never the full GM context or another player's whisper.
+        visible = await self.foundry.execute_js(
+            "return game.messages.contents.filter(m => m.author?.isGM && !m.blind && !m.whisper?.length"
+            " && !m.flags?.polyglot?.language && m.speaker?.scene === game.scenes.active?.id).slice(-10).map(m => m.content)")
+        lines = visible.get("result") if isinstance(visible, dict) else None
+        context = [_plain_text(line) for line in lines or [] if isinstance(line, str)]
+        rolled = is_roll or "requested check:" in content
+        if rolled and "requested check:" in content:
+            # Only include the planned discovery after the check succeeds.
+            report = content.split("(requested check:")[0].strip()
+            total = (re.search(r"(\d+)", report) if _TYPED_ROLL.fullmatch(report)
+                     else re.search(r" rolled (-?\d+)", report))
+            match = re.search(r"requested check: .*?private DC (\d+)\) for (.*)", content, re.S)
+            if match:
+                content = content.split("(requested check:")[0]
+                if total and int(total[1]) >= int(match[1]):
+                    context.append("Successful check. Relevant objective: " + match[2].removesuffix(")"))
+                else:
+                    content += " (failed check; reveal no hidden details)"
+        if self._exploration and rolled and not private:
+            context.extend(self._exploration.search_feedback(speaker))
+        answer = await self.llm.generate_text(
+            user_message=f"{speaker}: {content}", context="\n".join(context)[-6000:],
+            system_prompt="Answer only from established visible evidence. No movement, new events or time passing. "
+            "Never reveal a DC. If uncertain, say so. If a new check is needed respond only with "
+            "CHECK perception 15 or CHECK investigation 15, using an appropriate DC. "
+            "For a completed check report only warranted findings without requesting another roll.")
+        check = re.search(r"\bCHECK\s+(perception|investigation)\s+(?:DC\s*)?([1-9]|[12]\d|30)\b", answer, re.I)
+        if not check and re.search(r"\bDC\s*[:=]?\s*\d", answer, re.I):
+            answer = "I need a clearer view before I can tell."
+        if check and not rolled:
+            skill, dc = check[1].lower(), int(check[2])
+            actor = inner.get("speaker")
+            actor_id = actor.get("actor") if isinstance(actor, dict) else None
+            if actor_id and not private:
+                results = await self.dispatcher.execute_batch([{
+                    "type": "skill_check", "actor_uuid": f"Actor.{actor_id}", "skill": skill,
+                    "dc": dc, "reason": content[:400], "source": "player_turn"}])
+                await self._record_action_resolved_events(results, trigger_npcs=False)
+                if results and results[0].get("success"):
+                    request = f"{skill} (private DC {dc}) for {content[:400]}"
+                    if results[0].get("deferred_to_player"):
+                        self._pending_checks[uid] = request
+                        return
+                    payload = results[0].get("result") or {}
+                    total = payload.get("total") if isinstance(payload, dict) else None
+                    if isinstance(total, (int, float)):
+                        self._pending_checks.pop(uid, None)
+                        if self._exploration:
+                            code = FoundryClient._SKILL_ABBR[skill]
+                            await self._exploration.searched(actor, code, total)
+                        await self._answer_observation(
+                            inner, uid, speaker, f"{speaker} rolled {total} (requested check: {request})",
+                            private, True)
+                        return
+            answer = f"Roll {skill.title()}."
+        elif check:
+            answer = "Nothing more is apparent."
+        link = roll_link(answer) if not rolled else ""
+        result = await self.narrative_sink.narration(html.escape(answer) + link, speaker="GM",
+                                                    whisper=[uid] if private else None)
+        if isinstance(result, dict) and (result.get("error") or result.get("success") is False):
+            return
+        if link:
+            code = re.search(r"skill=([a-z]+)", link)
+            requested = next((name for name, abbr in FoundryClient._SKILL_ABBR.items()
+                              if code and abbr == code[1]), answer)
+            request = f"{skill} (private DC {dc})" if check else requested
+            self._pending_checks[uid] = f"{request} for {content[:400]}"
+        if not private:
+            if self._exploration and rolled:
+                self._exploration.acknowledge([{"type": "narrate", "success": True}])
+            action = {"type": "narrate", "text": answer}
+            self._remember_public_action(content, speaker, action)
+            await self._record_exchange(content, [action], speaker=speaker)
+            if playback.is_active():
+                spawn(playback.narrate(answer, self.foundry))
+
+    async def _run_turn(self, content: str, speaker: str, owner: bool = True, *, secrets=None):
         """Body of a single AI GM turn: build context, then dispatch to
         combat or normal processing. Caller must hold self._turn_lock.
 
@@ -1417,6 +1581,12 @@ class GameLoop:
 
         game_state = self.state_tracker.get_snapshot()
         extra_context = await self._turn_context(content)
+        if secrets:
+            extra_context += "\nGM ONLY: resolve these choices privately. Never quote or disclose them publicly.\n"
+            extra_context += _untrusted("\n".join(secrets))
+        if self._table_talk:
+            extra_context += "\nDiscussion only, never execute as actions:\n" + "\n".join(self._table_talk)
+            self._table_talk.clear()
 
         if self.state_tracker.state.mode == "combat" and self._combat_loop and self._combat_loop.is_running:
             await self._process_combat_input(content, speaker, game_state, extra_context, owner=owner)
@@ -1841,6 +2011,12 @@ class GameLoop:
         acting would immediately wake the very candidates SceneDirector
         just deferred, defeating "one actor per tick" the moment the chosen
         actor's own action resolves."""
+        for row in current_phase_results(dispatch_results):
+            if (row.get("type") in ("prompt_party", "prompt_group") and row.get("success")
+                    and row.get("player_ids") and self.state_tracker.state.mode != "combat"):
+                self._decision = deliberation.Decision(
+                    set(row["player_ids"]), row.get("advance_on") or "", row.get("question", ""))
+                self._table_talk.clear()
         if remember:
             for result in current_phase_results(dispatch_results):
                 self._remember_check(result)
@@ -2144,10 +2320,7 @@ class GameLoop:
             results, _ = await self._dispatch_narration_now(action)
         except Exception:
             logger.warning("Could not announce the attack result", exc_info=True)
-        history = getattr(self.llm, "_conversation_history", None)
-        if isinstance(history, list):
-            history.append({"role": "user", "content": _untrusted(f"[{speaker}]: {content}")})
-            history.append({"role": "assistant", "content": json.dumps({"actions": [action]})})
+        self._remember_public_action(content, speaker, action)
         try:
             await self._record_exchange(content, [action], speaker=speaker)
             if self._on_results_callback:
@@ -2462,7 +2635,15 @@ class GameLoop:
             # /ask prefix — 4 chars, no trailing space required
             command = content[4:].strip()
 
-        if command.startswith("start session"):
+        if command == "resolve decision":
+            async with self._turn_lock:
+                if self._decision and self._decision.replies and self.state_tracker.state.mode != "combat":
+                    decision, self._decision = self._decision, None
+                    await self._run_interruptible(self._resolve_choices(decision, decision.summary()))
+                else:
+                    await self.narrative_sink.narration("No commitments to resolve.", speaker="GM",
+                                                        whisper=list(self._gm_user_ids))
+        elif command.startswith("start session"):
             linked = getattr(self.foundry, "linked_campaign", "")
             campaign_name = (command[len("start session"):].strip() or
                              (linked if isinstance(linked, str) else "") or settings.default_campaign or "Adventure")
@@ -2744,6 +2925,8 @@ class GameLoop:
             batch_task.cancel()
             await asyncio.gather(batch_task, return_exceptions=True)
         self._pending_batch_inputs.clear()
+        self._decision = None
+        self._table_talk.clear()
         self._cancel_turn_end()
         try:
             if self._memory:
@@ -4165,11 +4348,14 @@ class GameLoop:
         if not _escalate:
             self._consecutive_idle_beats = 0
         self._cancel_idle_timer()
+
         base = getattr(settings, "gm_idle_timeout", 30)
         # Back off on consecutive unanswered nudges (base, 1.6x, 2.56x, ...)
         # capped at 4x base — fast to speak up on a genuine lull, but stops
         # nagging a table that's stepped away without going silent forever.
         timeout = min(base * (1.6 ** self._consecutive_idle_beats), base * 4) + extra_delay
+        if self._decision:
+            timeout = settings.party_response_seconds
         if timeout > 0:
             self._idle_timer_task = asyncio.create_task(self._idle_countdown(timeout))
 
@@ -4189,6 +4375,16 @@ class GameLoop:
             # another window without counting a nudge.
             if playback.is_speaking():
                 self._reset_idle_timer(_escalate=True)
+                return
+            if self._table_talk and not self._decision and self.state_tracker.state.mode != "combat":
+                await self.narrative_sink.narration("Have you reached a decision, or do you need more information?", speaker="GM")
+                return
+            if self._decision and self.state_tracker.state.mode != "combat":
+                waiting = self._decision.recipients - self._decision.replies.keys()
+                if waiting and not self._turn_lock.locked():
+                    await self.narrative_sink.narration(
+                        "Still discussing? Take your time. When ready, say ‘Decision:’ followed by your choice.",
+                        speaker="GM", whisper=sorted(waiting))
                 return
             # Don't fire pacing nudges during active combat — the combat loop
             # handles its own pacing and an idle nudge would break turn order.
@@ -4243,6 +4439,8 @@ class GameLoop:
 
     async def _process_proactive_action(self, reason: str = "idle"):
         """Ask the LLM to advance the scene without waiting for a player message."""
+        if reason != "session_start" and (self._decision or self._table_talk):
+            return
         epoch = self._turn_epoch
         # Self-initiated beats must never overlap a turn that is already running
         # (a player response or another beat) — that is what produced duplicate
@@ -4309,6 +4507,31 @@ class GameLoop:
 
                     if interrupt_event.is_set():
                         return  # Yield the lock to the player who interrupted.
+
+                elif not _returning and not prologue_entry and not prologue_uuid:
+                    manifest = getattr(self._campaign_loader, "_campaign_data", None)
+                    intro = manifest.get("prologue") if isinstance(manifest, dict) else None
+                    if isinstance(intro, dict):
+                        panels = intro.get("panels")
+                        texts = [intro.get("frame_narrative")]
+                        if isinstance(panels, list):
+                            texts.extend(p.get("body") for p in panels if isinstance(p, dict))
+                        pages = [{"type": "text", "content": t} for t in texts if isinstance(t, str) and t.strip()]
+                        prologue_summary = "\n".join(_strip_html(p["content"]) for p in pages)
+                        if pages and not _retried:
+                            event = asyncio.Event()
+                            self.foundry._prologue_interrupt_event = event
+                            try:
+                                await _play_pages(
+                                    self.foundry, lambda t: self.narrative_sink.narration(t, speaker="GM"),
+                                    intro, pages, event, None,
+                                    (lambda t: playback.narrate(t, self.foundry)) if playback.is_active() else None,
+                                )
+                            finally:
+                                if getattr(self.foundry, "_prologue_interrupt_event", None) is event:
+                                    delattr(self.foundry, "_prologue_interrupt_event")
+                            if event.is_set():
+                                return
 
                 # Pull live world data so the LLM knows the active scene and
                 # which player actors to place. Failures are non-fatal.

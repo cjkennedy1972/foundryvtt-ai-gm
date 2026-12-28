@@ -51,7 +51,10 @@ def test_single_active_player_bypasses_debounce_entirely():
     listener._run_turn.assert_called_once_with("I check the door.", "Alice")
 
 
-def test_two_active_players_get_batched_into_one_turn():
+def test_two_active_players_get_batched_into_one_turn(monkeypatch):
+    stop = AsyncMock()
+    monkeypatch.setattr("foundry.chat_listener.playback.stop_playback", stop)
+
     async def scenario():
         listener = _make_listener()
         # Seed two distinct active speakers first (each alone still runs
@@ -70,6 +73,7 @@ def test_two_active_players_get_batched_into_one_turn():
 
         listener._run_turn.assert_called_once()
         content, speaker = listener._run_turn.call_args[0]
+        stop.assert_not_awaited()
         assert speaker == "Table"
         assert "I check the door." in content
         assert "I ready my bow." in content
@@ -177,3 +181,72 @@ def test_message_arriving_while_flush_waits_on_turn_lock_is_not_dropped():
         assert any("third" in c for c in all_content)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", [True, False])
+async def test_party_waits_for_distinct_authors_or_deadline(monkeypatch, second):
+    listener = _make_listener()
+    listener.db.get_active_session_info = AsyncMock(return_value=None)
+    monkeypatch.setattr(settings, "party_response_seconds", 0.25)
+    await listener._record_action_resolved_events([
+        {"type": "prompt_party", "player_ids": ["a", "b"], "success": True}
+    ], remember=False)
+
+    async def answer(uid, text):
+        await listener._handle_chat_event({"speaker": uid, "author": {"id": uid},
+                                           "message": text, "type": "general"})
+
+    listener.llm.generate_text = AsyncMock(side_effect=["discuss", "commit", "commit"])
+    await answer("a", "Door")
+    await answer("a", "Carefully")
+    await asyncio.sleep(0.08)
+    listener._run_turn.assert_not_called()
+    if second:
+        await answer("b", "Bow")
+    else:
+        listener.narrative_sink.narration = AsyncMock()
+        await listener._idle_countdown(0)
+        listener.narrative_sink.narration.assert_awaited_once()
+        listener._run_turn.assert_not_called()
+        return
+    listener._run_turn.assert_awaited_once()
+    content, speaker = listener._run_turn.await_args.args
+    assert "Door" in content and "Carefully" in content
+    assert ("Bow" in content) == second
+
+
+@pytest.mark.asyncio
+async def test_reply_during_whisper_dispatch_joins_party(monkeypatch):
+    listener = _make_listener()
+    listener.db.get_active_session_info = AsyncMock(return_value=None)
+    monkeypatch.setattr(settings, "party_response_seconds", 10)
+
+    async def reply(uid):
+        await listener._handle_chat_event({"speaker": uid, "author": {"id": uid},
+                                           "message": "Ready", "type": "general"})
+
+    async with listener._turn_lock:
+        first = asyncio.create_task(reply("a"))
+        await asyncio.sleep(0)
+        await listener._record_action_resolved_events([
+            {"type": "prompt_party", "player_ids": ["a", "b"], "success": True}
+        ], remember=False)
+    listener.llm.generate_text = AsyncMock(return_value="commit")
+    await first
+    await reply("b")
+    listener._run_turn.assert_awaited_once()
+    assert "a: Ready\nb: Ready" in listener._run_turn.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_reply_waiting_for_dispatch_expires_on_pause():
+    listener = _make_listener()
+    async with listener._turn_lock:
+        reply = asyncio.create_task(listener._handle_chat_event({
+            "speaker": "A", "author": {"id": "a"}, "message": "Ready", "type": "general"}))
+        await asyncio.sleep(0)
+        listener._turn_epoch += 1
+    await reply
+    listener._run_turn.assert_not_called()
+    assert not listener._pending_batch_inputs

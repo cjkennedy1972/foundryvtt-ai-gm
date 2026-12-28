@@ -72,6 +72,11 @@ def build_prologue_pages(prologue: Dict[str, Any]) -> List[Dict[str, Any]]:
                 }
             )
 
+        video = panel.get("video_src")
+        if isinstance(video, str) and video.startswith(("ai-gm-prologue/", "ai-gm-cinematic/")):
+            pages.append({"name": panel_title, "type": "video", "src": video,
+                          "video": {"autoplay": True, "loop": False, "volume": 0}})
+
         era_header = f"<h3><em>[{era}]</em></h3>" if era else ""
         pages.append(
             {
@@ -154,7 +159,8 @@ if (target) {{
 }}
 if (!entry) return null;
 const flags = entry.flags?.["{_FLAG_NAMESPACE}"] || {{}};
-const pages = Array.from(entry.pages?.contents ?? entry.pages ?? []).map((p, index) => ({{
+const pages = Array.from(entry.pages?.contents ?? entry.pages ?? []).sort((a,b) => a.sort - b.sort).map((p, index) => ({{
+  uuid: p.uuid,
   name: p.name ?? "",
   type: p.type ?? "",
   src: p.src ?? p.image?.src ?? "",
@@ -333,6 +339,15 @@ async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice
             continue
 
         page_type = (page.get("type") or "").lower()
+        if page_type == "video" and page.get("uuid"):
+            try:
+                await foundry.execute_js(
+                    f"const page = await fromUuid({json.dumps(page['uuid'])});"
+                    "if (page?.type === 'video') await game.journal.constructor.show(page, {force: true});"
+                )
+            except Exception:
+                logger.warning("Could not present prologue video", exc_info=True)
+            continue
         if page_type == "image":
             src = page.get("src") or ""
             if src:

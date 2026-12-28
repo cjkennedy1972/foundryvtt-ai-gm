@@ -426,3 +426,52 @@ def test_interrupted_opening_yields_to_player(monkeypatch):
     run(ll._run_proactive_action("session_start"))
     ll.llm.generate.assert_not_awaited()
     assert not isinstance(getattr(ll.foundry, "_prologue_interrupt_event", None), asyncio.Event)
+
+
+def test_imported_opening_reads_panels_without_journal(monkeypatch):
+    ll = _proactive()
+    _opening(ll, scenes=[], scene_js=None)
+    ll._campaign_loader = MagicMock()
+    monkeypatch.setattr("campaign.prologue._dwell", AsyncMock())
+    ll._campaign_loader._campaign_data = {"prologue": {
+        "frame_narrative": "<p>Gather round.</p>", "panels": [{"body": "Welcome to Krynn."}]}}
+    monkeypatch.setattr(cl.playback, "is_active", lambda: True)
+    monkeypatch.setattr(cl.playback, "narrate", AsyncMock())
+    run(ll._run_proactive_action("session_start"))
+    ll.narrative_sink.narration.assert_any_await("Welcome to Krynn.", speaker="GM")
+    cl.playback.narrate.assert_any_await("Gather round.", ll.foundry)
+    cl.playback.narrate.assert_any_await("Welcome to Krynn.", ll.foundry)
+    assert "Welcome to Krynn." in ll.llm.generate.await_args.kwargs["user_message"]
+
+
+def test_opening_never_replays_deployed_or_retried_manifest(monkeypatch):
+    play = AsyncMock()
+    monkeypatch.setattr(cl, "_play_pages", play)
+    monkeypatch.setattr(cl, "load_prologue_entry", AsyncMock(return_value=None))
+    for deployed, retry in [(True, False), (True, True), (False, True)]:
+        ll = _proactive()
+        _opening(ll, scenes=[], scene_js=None)
+        intro = {"frame_narrative": "An old letter."}
+        if deployed:
+            intro["_deployed_uuid"] = "JournalEntry.krynn"
+        ll._campaign_loader = SimpleNamespace(_campaign_data={"prologue": intro})
+        run(ll._run_proactive_action("session_start", _retried=retry))
+        play.assert_not_awaited()
+        prompt = ll.llm.generate.await_args.kwargs["user_message"]
+        assert ("An old letter." in prompt) == (not deployed)
+
+
+def test_interrupted_imported_frame_yields_without_overwriting_next_event(monkeypatch):
+    ll = _proactive()
+    _opening(ll, scenes=[], scene_js=None)
+    ll._campaign_loader = SimpleNamespace(_campaign_data={"prologue": {"frame_narrative": "Welcome."}})
+    replacement = asyncio.Event()
+
+    async def interrupt(foundry, say, intro, pages, event, cinema, voice):
+        event.set()
+        foundry._prologue_interrupt_event = replacement
+
+    monkeypatch.setattr(cl, "_play_pages", interrupt)
+    run(ll._run_proactive_action("session_start"))
+    assert ll.foundry._prologue_interrupt_event is replacement
+    ll.llm.generate.assert_not_awaited()

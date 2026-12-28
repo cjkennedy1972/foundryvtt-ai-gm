@@ -53,6 +53,7 @@ BLOCKED_FROM_PLAYER_TURNS = {
 # Schemas with model-level validators that field-by-field synthesis cannot
 # satisfy (e.g. "one of these two optional fields is required").
 _PAYLOAD_OVERRIDES = {
+    "prompt_group": {"question": "Choose?", "player_ids": ["a", "b"]},
     "place_token": {"actor_name": "placeholder", "x": 1.0, "y": 1.0},
     "bring_reinforcements": {"actor_name": "placeholder", "x": 1.0, "y": 1.0},
     "set_door": {"operation": "open", "door_id": "d1"},

@@ -331,6 +331,12 @@ class Exploration:
             self._beats.remove(beat)
         self._presented = ()
 
+    def search_feedback(self, name):
+        """Present only this character's discoveries, never outstanding hazards or GM instructions."""
+        self._presented = tuple(b for b in self._beats if b.startswith(f"{name}'s search "))
+        return [b.split(". Tell them")[0] if "search finds " in b else "Nothing additional is apparent."
+                for b in self._presented]
+
     def take_beats(self, *, retain=False) -> str:
         """What happened since the GM last spoke, for one turn's context. Taken once."""
         beats = list(self._beats)

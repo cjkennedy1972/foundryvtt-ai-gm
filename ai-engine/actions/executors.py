@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from foundry.client import FoundryClient
+from foundry.roll_request import roll_link
 from foundry.map_brief import fighters, on_map, read_map
 from foundry.turn_context import creatures_named
 from config import settings
@@ -729,7 +730,7 @@ async def execute_prompt_player(
             "type": "prompt_player", "player_id": player_id, "success": False,
             "error": f"'{player_id}' is not a known player user ID; the prompt was not sent",
         }
-    result = await foundry.chat_message(question, speaker=player_id, whisper=[player_id])
+    result = await foundry.chat_message(question + roll_link(question), speaker=player_id, whisper=[player_id])
     if isinstance(result, dict) and result.get("success") is False:
         logger.info(f"[Prompt] whisper to '{player_id}' failed")
         return {
@@ -738,6 +739,30 @@ async def execute_prompt_player(
         }
     logger.info(f"[Prompt] {question}")
     return {"type": "prompt_player", "player_id": player_id, "result": result}
+
+
+async def execute_prompt_party(question, foundry, app_state, source=None, advance_on=None):
+    return await _decision_prompt("prompt_party", question, foundry, app_state, None, advance_on)
+
+
+async def execute_prompt_group(question, player_ids, foundry, app_state, source=None, advance_on=None):
+    return await _decision_prompt("prompt_group", question, foundry, app_state, player_ids, advance_on)
+
+
+async def _decision_prompt(kind, question, foundry, app_state, player_ids, advance_on):
+    known = _known_player_user_ids(app_state) - {None, ""}
+    online = await foundry.execute_js("return game.users.filter(u => u.active && !u.isGM).map(u => u.id)")
+    active = online.get("result") if isinstance(online, dict) else None
+    if not isinstance(active, list):
+        return {"type": kind, "success": False, "error": "Cannot verify online players"}
+    known = known.intersection(active)
+    ids = set(player_ids) if player_ids is not None else known
+    if not ids or not ids <= known or (player_ids is not None and len(ids) < 2):
+        return {"type": kind, "success": False, "error": "Invalid decision recipients"}
+    if app_state.state_tracker.state.mode == "combat":
+        return {"type": kind, "success": False, "error": "Use individual prompts in combat"}
+    result = await foundry.chat_message(question, speaker="GM", whisper=sorted(ids) if player_ids else [])
+    return {"type": kind, "player_ids": sorted(ids), "advance_on": advance_on, "question": question, "result": result}
 
 
 async def execute_cast_spell(
@@ -949,7 +974,7 @@ async def execute_skill_check(
             # The reason stays out of it: the GM writes it knowing what is there ("search for hidden pits").
             await foundry.chat_message(
                 f"🎲 **{pc_name}**, make a **{skill.title()}** check"
-                f"{advantage_text}. (Roll from your sheet, or tell me your result.)",
+                f"{advantage_text}." + roll_link(skill + " check") + " (Or use Argon or your sheet.)",
                 speaker="GM",
             )
             logger.info(
@@ -990,7 +1015,7 @@ async def execute_saving_throw(
         if pc_name:
             await foundry.chat_message(
                 f"🎲 **{pc_name}**, make a **{ability.title()}** saving throw"
-                f"{advantage_text}. (Roll from your sheet, or tell me your result.)",
+                f"{advantage_text}." + roll_link(ability + " saving throw") + " (Or use Argon or your sheet.)",
                 speaker="GM",
             )
             logger.info(
@@ -2268,6 +2293,8 @@ ACTION_HANDLERS = {
     "start_encounter": execute_start_encounter,
     "end_encounter": execute_end_encounter,
     "prompt_player": execute_prompt_player,
+    "prompt_party": execute_prompt_party,
+    "prompt_group": execute_prompt_group,
     "cast_spell": execute_cast_spell,
     "skill_check": execute_skill_check,
     "passive_check": execute_passive_check,
