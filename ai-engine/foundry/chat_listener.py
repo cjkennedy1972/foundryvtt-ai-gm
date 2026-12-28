@@ -3611,11 +3611,17 @@ class GameLoop:
             ids = {t.get("id") for t in group}
             return bool(found) and all(t.get("id") in ids for t in found)
 
+        def incidental_roll(action):
+            flavor = str(action.get("flavor") or "")
+            return (re.search(r"\b(check|save|saving throw|athletics|acrobatics|dexterity)\b", flavor, re.I)
+                              and not re.search(r"\b(attack|damage|strike|to hit)\b", flavor, re.I))
+
         if turn.get("unrolled_damage"):
             # The player has rolled no damage yet, so any harm to their target is made up. An answered attack
             # is settled as well: the model may not roll it again.
             rerolls = ("attack_with_item", "roll") if turn["unrolled_damage"] == "answered" else ()
-            made_up = [a for a in actions if a.get("type") in rerolls or (
+            made_up = [a for a in actions if (a.get("type") in rerolls and not (
+                a.get("type") == "roll" and incidental_roll(a))) or (
                 a.get("type") == "update_hp" and _is_damage(a) and not among(a.get("actor_uuid"), party))]
             for action in made_up:
                 logger.warning("[Combat] Dropped %s from a player turn: no damage has been rolled", action.get("type"))
@@ -3709,10 +3715,7 @@ class GameLoop:
                     allowed = among(attacker, acting) and not action_spent
             elif kind == "roll":
                 # NPC saves resolve through use_save_item, never via a free-form roll label.
-                flavor = str(action.get("flavor") or "")
-                incidental = (re.search(r"\b(check|save|saving throw|athletics|acrobatics|dexterity)\b", flavor, re.I)
-                              and not re.search(r"\b(attack|damage|strike|to hit)\b", flavor, re.I))
-                allowed = among(action.get("speaker"), acting) and (not action_spent or incidental)
+                allowed = among(action.get("speaker"), acting) and (not action_spent or incidental_roll(action))
             if allowed:
                 accepted.add(index)
                 kept.append(action)

@@ -338,3 +338,25 @@ def test_damage_card_kind_and_other_players_prompt(monkeypatch):
     assert _roll_asked_for([{"text": "Go ahead and roll, Grazen. Biti, make a Perception check."}],
                            [{"type": "skill_check", "deferred_to_player": True, "player_name": "Biti"}],
                            "Grazen", "chris", ["Grazen", "Biti"]) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Longsword attack", "1d20 + 5"])
+async def test_multiple_strikes_reach_turn_processor_together(monkeypatch, label):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say(DECLARE)
+    message = f"Grazen rolled 11 for {label}. Grazen rolled 21 for {label}."
+    await ll.say(message, [{"type": "narrate", "text": "The second blow hits. Roll damage."}])
+    assert message in ll.model.call_args.kwargs["user_message"]
+    assert ll._pending_roll_turn == ll._turn_identity()
+    assert ll._missed_turn is None
+
+
+@pytest.mark.asyncio
+async def test_miss_preserves_jump_check_without_rerolling_attack(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    check = "Acrobatics check to jump the gap"
+    await ll.say("11 to hit the Bandit, then I jump the gap.", [
+        {"type": "roll", "speaker": "Grazen", "flavor": flavor, "formula": "1d20"}
+        for flavor in ("Longsword attack", "Longsword damage", check)])
+    assert [a["flavor"] for a in ll.ran if a["type"] == "roll"] == [check]

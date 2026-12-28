@@ -56,11 +56,16 @@ def read_attack(content: str, due: bool) -> Optional[Attack]:
     damage = damage or any(only_damage(m.group()) for m in _CLAUSE.finditer(text))
     natural = _NATURAL.search(text) if not clauses else None
     natural = int(natural[1]) if natural else None
+    attacks = []
     for total, die, label in clauses:
         unlabelled = not re.search(r"\bdamage\b", label, re.I) and not _OTHER_ROLL.search(label)
         # A formula without a d20 is somebody's damage die.
         if _is_attack(label) or (due and unlabelled and ("d20" in label.lower() or not re.search(r"\bd\d|\dd\d", label, re.I))):
-            return Attack(total, int(die) if die else natural, damage)
+            attacks.append(Attack(total, int(die) if die else natural, damage))
+    if attacks:
+        # A single ruling cannot represent multiple strikes or pair their damage.
+        # Let the normal turn processor see the complete batch instead.
+        return attacks[0] if len(attacks) == 1 else None
     typed = _TO_HIT.search(text) or _ATTACK_IS.search(text) or (_BARE.fullmatch(text) if due else None)
     if due and not typed and declares_attack_roll(text):
         typed = re.search(r"\s[-–—]\s*(\d{1,2})[.!]?$", text)
