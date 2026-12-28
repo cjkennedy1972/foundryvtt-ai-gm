@@ -32,3 +32,16 @@ async def test_slow_server_saves_partial_index_and_resumes(tmp_path):
     await index.replace_chunks(texts, texts)
     provider.embed.assert_awaited_once_with(["c", "d"])
     assert SemanticIndexer(provider, tmp_path).chunks == texts
+
+
+@pytest.mark.asyncio
+async def test_index_bounds_cold_requests_and_preserves_duplicate_sources(tmp_path):
+    provider = OpenAIEmbeddings("unused")
+    provider.embed = AsyncMock(side_effect=lambda batch: [[1., 0.]] * len(batch))
+    index = SemanticIndexer(provider, tmp_path)
+    texts = list("abcdaef")
+    sources = list("1234567")
+    await index.replace_chunks(texts, sources)
+    assert [call.args[0] for call in provider.embed.await_args_list] == [list("abcd"), list("ef")]
+    assert index.chunks == texts
+    assert [m["source"] for m in index.metadata] == sources

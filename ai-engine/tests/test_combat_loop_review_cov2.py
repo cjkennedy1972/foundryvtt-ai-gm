@@ -356,7 +356,7 @@ async def test_a_signal_set_before_the_wait_is_not_lost_only_if_set_during_the_a
 
 
 @pytest.mark.asyncio
-async def test_turn_gap_waits_for_speech_then_pauses(monkeypatch):
+async def test_turn_gap_is_the_total_pause_even_during_speech(monkeypatch):
     from tts import playback
     sleeps = []
 
@@ -369,7 +369,7 @@ async def test_turn_gap_waits_for_speech_then_pauses(monkeypatch):
     loop = _loop()
     loop._running = True
     await loop._turn_gap()
-    assert sleeps == [0.5, 0.5, 3.0]
+    assert sleeps == [3.0]
 
 
 @pytest.mark.asyncio
@@ -385,8 +385,8 @@ async def test_turn_gap_gives_up_on_endless_speech_and_skips_when_stopped(monkey
     loop = _loop()
     loop._running = True
     await loop._turn_gap()
-    assert sleeps == [0.5] * 40  # capped at 20s total, and gap 0 adds nothing
-    sleeps.clear()
+    assert sleeps == []
+    monkeypatch.setattr(settings, "combat_turn_gap_seconds", 3.0)
     loop._running = False
     await loop._turn_gap()
     assert sleeps == []
