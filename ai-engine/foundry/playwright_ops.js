@@ -67,7 +67,7 @@
       if (Number.isFinite(max)) next = Math.min(next, max);
     }
     await entity.update({[d.attribute]: next});
-    return {results: [{uuid: entity.uuid, attribute: d.attribute, oldValue: current, newValue: next}], success: true};
+    return {targetName: entity.token?.name ?? entity.name, results: [{uuid: entity.uuid, attribute: d.attribute, oldValue: current, newValue: next}], success: true};
   };
   // dnd5e group (module: dnd5e.ts, encounter.ts, effects.ts). Only the dnd5e 5+ branch is ported.
   const safeJson = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch { return {completed: true}; } };

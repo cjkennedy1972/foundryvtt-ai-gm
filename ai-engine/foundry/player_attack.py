@@ -14,8 +14,8 @@ _TARGETS_JS = """
 const scene = game.scenes.active ?? game.scenes.viewed;
 const targeted = new Set([...(game.users.get(%s)?.targets ?? [])].map(t => t.id));
 return (scene?.tokens.contents ?? []).filter(t => t.actor && !t.hidden).map(t => ({
-    id: t.id, uuid: `Scene.${scene.id}.Token.${t.id}`, name: t.name, hostile: t.disposition < 0,
-    ac: t.actor.system.attributes?.ac?.value ?? null, hp: t.actor.system.attributes?.hp?.value ?? null,
+    id: t.id, uuid: `Scene.${scene.id}.Token.${t.id}`, name: t.name, actorName: t.actor.name, hostile: t.disposition < 0,
+    ac: t.actor.system?.attributes?.ac?.value ?? null, hp: t.actor.system?.attributes?.hp?.value ?? null,
     targeted: targeted.has(t.id)
 }));
 """
@@ -53,12 +53,13 @@ def read_attack(content: str, due: bool) -> Optional[Attack]:
     clauses = [(int(m[1]), m[2], m[3] or "") for m in _CLAUSE.finditer(text)]
     damage = bool(_DAMAGE_GIVEN.search(text)
                   or any(re.search(r"\bdamage\b", label, re.I) and not _is_attack(label) for *_, label in clauses))
-    natural = _NATURAL.search(text)
+    damage = damage or any(only_damage(m.group()) for m in _CLAUSE.finditer(text))
+    natural = _NATURAL.search(text) if not clauses else None
     natural = int(natural[1]) if natural else None
     for total, die, label in clauses:
         unlabelled = not re.search(r"\bdamage\b", label, re.I) and not _OTHER_ROLL.search(label)
         # A formula without a d20 is somebody's damage die.
-        if _is_attack(label) or (due and unlabelled and ("d20" in label or not re.search(r"\dd\d", label))):
+        if _is_attack(label) or (due and unlabelled and ("d20" in label.lower() or not re.search(r"\bd\d|\dd\d", label, re.I))):
             return Attack(total, int(die) if die else natural, damage)
     typed = _TO_HIT.search(text) or _ATTACK_IS.search(text) or (_BARE.fullmatch(text) if due else None)
     if due and not typed and declares_attack_roll(text):
@@ -76,8 +77,8 @@ def only_damage(content: str) -> bool:
     labels = [m[3] or "" for m in _CLAUSE.finditer(text)]
     if labels:
         return all(not _is_attack(label) and (re.search(r"\bdamage\b", label, re.I)
-                   or ("d20" not in label and re.search(r"\dd\d", label))) for label in labels)
-    return bool(re.fullmatch(r"\W*(?:i\s+)?(?:got|rolled|roll)?\s*\d+\s+(?:\w+\s+)?damage\W*", text, re.I))
+                   or ("d20" not in label.lower() and re.search(r"\bd\d|\dd\d", label, re.I))) for label in labels)
+    return bool(re.fullmatch(r"\W*(?:i\s+)?(?:got|rolled|roll)?\s*\d+\s+(?:\w+\s+)?damage(?:,\s*done)?\W*", text, re.I))
 
 
 def declares_attack_roll(text: str) -> bool:
@@ -115,6 +116,8 @@ def pick_targets(creatures: List[dict], said: List[str], attacker: dict) -> List
     named: List[dict] = []
     for text in [t for t in newest if _ATTACK_WORDS.search(t)] + [t for t in newest if not _ATTACK_WORDS.search(t)]:
         named = _named(text, others)
+        if not named:
+            named = [c for c in others if c.get("actorName") and re.search(rf"\b{re.escape(c['actorName'])}\b", text, re.I)]
         if named:
             break
     named = [c for c in named if c.get("hostile")] or named

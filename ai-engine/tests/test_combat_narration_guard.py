@@ -254,3 +254,9 @@ async def test_rejected_damage_is_visible_to_followup():
         SimpleNamespace(approved=False, action=a, reason="Missing token") for a in batch]
     await listener._process_player_input("8 damage", "Biti", "", "")
     assert "Missing token" in listener.llm.generate.call_args.kwargs["user_message"]
+
+
+def test_mixed_foundry_hp_writes_retain_defeat():
+    results = [{"type": "update_hp", "actor_uuid": name, "result": {"targetName": name, "results": [
+        {"attribute": "system.attributes.hp.value", "newValue": hp}]}} for name, hp in [("Goblin", 0), ("Bandit", 12)]]
+    assert guard_narration_text("The goblin dies. The bandit dies.", results) == "The goblin dies."

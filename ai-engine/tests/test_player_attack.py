@@ -190,6 +190,8 @@ async def test_late_ruling_does_not_touch_the_next_turn(monkeypatch):
 
 
 @pytest.mark.parametrize("text,due,expected", [
+    ("Grazen rolled 15 for 1d20 + 5. Grazen rolled 8 for 1d8 + 3.", True, (15, None, True)),
+    ("Grazen rolled 20 (natural 20) for Dexterity save. Grazen rolled 11 for Longsword attack.", True, (11, None, False)),
     ("Biti rolled 11 for Hand Crossbow attack.", False, (11, None, False)),
     ("Biti rolled 24 (natural 20) for 1d20 + 4.", True, (24, 20, False)),
     ("Biti rolled 15 for Shortbow attack. Biti rolled 6 for Shortbow damage.", False, (15, None, True)),
@@ -306,3 +308,33 @@ async def test_ambiguous_then_unconfirmed_damage(monkeypatch):
     await ll.say("7")
     assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
     assert ll._attack_hit[1]["id"] == "b2"
+
+
+@pytest.mark.asyncio
+async def test_typed_attack_clears_prompt_and_preserves_intervening_save(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+    loop.awaiting_pc = dict(GRAZEN, name="Knight", actorName="Grazen")
+    assert ll._owns_current_turn({"author": "chris"})
+    ll._pending_checks["chris"] = "Roll your attack and damage."
+    await ll.say("15 to hit")
+    assert "chris" not in ll._pending_checks
+    await ll.say("Grazen rolled 8 for 1d20 + 2 (requested check: dex saving throw (private DC 13)).")
+    assert ll.foundry.execute_js.await_count == 1
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    await ll.say("I got 8 damage", [{"type": "update_hp", "actor_uuid": "Scene.s.Token.b1", "damage": 8}])
+    assert "Scene.s.Token.b1" in ll.model.call_args.kwargs["extra_context"]
+    assert len(hp_writes(ll)) == 1
+
+
+def test_damage_card_kind_and_other_players_prompt(monkeypatch):
+    from foundry.chat_listener import _roll_asked_for
+
+    ll, _ = table(monkeypatch=monkeypatch)
+    card = ll._describe_rolls({"flavor": "Sneak Attack", "flags": {"dnd5e": {"roll": {"type": "damage"}}},
+                               "rolls": [{"formula": "1d6", "type": "piercing", "total": 5}]}, "Biti")
+    for text in [card, "Biti rolled 5 for 1D8.", "Biti rolled 5 for d8."]:
+        assert pa.only_damage(text)
+        assert not pa.read_attack(text, True)
+    assert _roll_asked_for([{"text": "Go ahead and roll, Grazen. Biti, make a Perception check."}],
+                           [{"type": "skill_check", "deferred_to_player": True, "player_name": "Biti"}],
+                           "Grazen", "chris", ["Grazen", "Biti"]) == ""

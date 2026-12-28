@@ -160,7 +160,8 @@ def guard_narration_text(text: str, results: List[Dict[str, Any]]) -> str:
     if not sentences:  # pragma: no cover - _SENTENCE always matches text
         return text
     # A second creature can legitimately fall in the same volley.
-    fallen = [r.get("targetName") or r.get("target_name") for r in results if result_hp_after(r) == 0]
+    fallen = [r.get("targetName") or r.get("target_name") or (r["result"].get("targetName") if isinstance(r.get("result"), dict) else None)
+              for r in results if result_hp_after(r) == 0]
     kept = [s for s in sentences if not implies_defeat(s) or any(
         name and re.search(rf"\b{re.escape(name)}\b", s, re.I) for name in fallen)]
     if len(kept) == len(sentences):

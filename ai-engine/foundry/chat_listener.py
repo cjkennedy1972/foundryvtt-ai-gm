@@ -335,12 +335,16 @@ def _unresolved_attack(actions: list) -> bool:
     )
 
 
-def _roll_asked_for(actions: list, results: list) -> str:
+def _roll_asked_for(actions: list, results: list, character="", uid=None, players=()) -> str:
     """What the GM just asked a player to roll: "attack", "other" (a check, a save), or "" if it did not say."""
-    texts = [a.get("text") or a.get("question") for a in actions if isinstance(a, dict)]
+    texts = [a.get("text") or a.get("question") for a in actions if isinstance(a, dict)
+             and (not uid or a.get("player_id") in (None, uid))]
     kinds = set()
     for result in results:
         if not isinstance(result, dict) or result.get("success") is False:
+            continue
+        if (uid and result.get("player_id") not in (None, uid)) or (
+                character and result.get("player_name") not in (None, character)):
             continue
         if result.get("deferred_to_player") and result.get("type") != "roll":
             kinds.add("attack" if result.get("type") == "attack_with_item" else "other")
@@ -352,6 +356,8 @@ def _roll_asked_for(actions: list, results: list) -> str:
     for text in texts:
         text = str(text or "").replace("*", "")
         for match in _ROLL_REQUEST.finditer(text):
+            if _addressed_elsewhere(text[:match.start()], character, players):
+                continue
             sentence = re.split(r"[.!?\n]", text[match.start():].lstrip(" .!?\n"))[0]
             if re.search(r"\b(?:attack(?!\s+damage)|to hit)\b", sentence, re.I):
                 kinds.add("attack")
@@ -1159,6 +1165,8 @@ class GameLoop:
             if kind in ("Roll", "D20Roll", "Object"):
                 kind = ""
             kind = kind or info.get("type") or ""
+            if info.get("type") == "damage" or kind.lower() == "damageroll":
+                kind = "damage"
             if not isinstance(total, (int, float)) or "initiative" in kind.lower():
                 continue
             # A midi update can include the whole card again, including earlier rolls.
@@ -2034,7 +2042,8 @@ class GameLoop:
         token = getattr(loop, "awaiting_pc", None) if loop else None
         if not token:
             return False
-        owner_id = self.state_tracker.state.player_actors.get(token.get("name", ""))
+        owners = self.state_tracker.state.player_actors
+        owner_id = owners.get(token.get("name")) or owners.get(token.get("actorName"))
         author = inner.get("author") or inner.get("user") or {}
         author_id = author.get("id") if isinstance(author, dict) else (author if isinstance(author, str) else None)
         if not owner_id or not author_id:
@@ -2076,7 +2085,7 @@ class GameLoop:
         else:
             # The GM can forget to ask. A d20 thrown after the player declared an attack is that attack.
             due = d20 and not asked and any(player_attack.declares_attack_roll(t) for t in self._attack_words[1][:-1])
-        due = due or (not asked and player_attack.declares_attack_roll(content)) or bool(asked and _answers(asked[1], "attack", ""))
+        due = _answers(asked[1], "attack", "") if asked else due or player_attack.declares_attack_roll(content)
         return player_attack.read_attack(content, due)
 
     async def _rule_attack(self, attack: player_attack.Attack, user_id: str, active: Any) -> tuple:
@@ -2147,17 +2156,26 @@ class GameLoop:
         character = active.get("name") if isinstance(active, dict) else speaker
         owners = getattr(self.state_tracker.state, "player_actors", None)
         user_id = owners.get(character) if isinstance(owners, dict) else None
+        if not user_id and isinstance(active, dict) and isinstance(owners, dict):
+            user_id = owners.get(active.get("actorName"))
         was_waiting = self._pending_roll_turn == key
         # Read before the pending state below is consumed.
         attack = self._reported_attack(content, key, user_id) if owner and user_id else None
-        if owner:
+        requested = re.search(r"\(requested check: (.*)\)", content)
+        separate_check = (self._pending_attack_turn == key or self._pending_damage_turn == (key, user_id)) and requested and not _answers(requested[1], "attack", "") and not attack
+        if owner and not separate_check:
             self._cancel_turn_end()
             answer = content.partition(" (")[0].strip()
-            if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
+            if (finishing or player_attack.only_damage(answer) or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
                     or re.search(r"\brolled -?\d+", content, re.I)):
                 self._pending_roll_turn = None
+        else:
+            answer = content
         # Its own ruling below decides what is still owed.
         if attack:
+            for recipient in (user_id, speaker):
+                if _answers(self._pending_checks.get(recipient, ""), "attack", ""):
+                    self._pending_checks.pop(recipient, None)
             self._pending_attack_turn = self._pending_roll_turn = None
         damage_due = self._attack_hit is not None and self._attack_hit[0] == key and bool(re.search(r"\d", content))
         # Scope damage to the active combatant and turn. A normal Foundry
@@ -2189,6 +2207,8 @@ class GameLoop:
             self._pending_attack_turn = None
         attack_answer = attack_answer or bool(attack and not attack.damage and not finishing)
         turn = self._combat_turn if owner and self._combat_turn is not None else {}
+        if not owner and self._combat_turn and not getattr(loop, "reaction_window_open", False):
+            self._combat_turn["unrolled_damage"] = "declared"
         if attack_answer or (attack and not attack.damage):
             turn["unrolled_damage"] = "answered"
         elif (owner and not attack and not damage_answer and _intends_to_roll(content)
@@ -2237,7 +2257,8 @@ class GameLoop:
                 else:
                     line = f"{character}'s attack misses{whom}."
                 only_roll = (content.startswith(f"{speaker} rolled ") or _TYPED_ROLL.fullmatch(answer)
-                             or _ROLL_ANSWER.fullmatch(answer))
+                             or _ROLL_ANSWER.fullmatch(answer)
+                             or re.fullmatch(r"(?:I roll my attack:?\s*|I rolled )?\d+(?: to hit)?[.!]?", answer, re.I))
                 await self._announce_attack(line, content, speaker)
                 if only_roll:
                     # Nothing is left for the model to decide, so it gets no chance to contradict the roll.
@@ -2270,7 +2291,7 @@ class GameLoop:
                 # The player's own word holds the turn too: the GM model can forget to ask for the roll.
                 declared = _intends_to_roll(content) and not _rolled_for_player(results, character)
                 awaiting = _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ())
-                asked_for = _roll_asked_for(actions, results) if awaiting else ""
+                asked_for = _roll_asked_for(actions, results, character, user_id, owners or ()) if awaiting else ""
                 if asked_for == "attack" or (
                         (declared or awaiting) and not asked_for and player_attack.declares_attack_roll(content)):
                     self._pending_attack_turn = key
