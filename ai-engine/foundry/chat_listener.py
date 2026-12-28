@@ -974,6 +974,7 @@ class GameLoop:
         share a name. Called when a campaign is (re)loaded.
         """
         self._pending_checks: dict[str, str] = {}
+        self._check_encounter = None
         self._seen_rolls = collections.deque(maxlen=256)
         self._ai_controlled_speakers = {
             settings.ai_name,
@@ -1025,9 +1026,22 @@ class GameLoop:
             if action.get("type") == "speak" and action.get("npc_name"):
                 await self.register_ai_speaker(action["npc_name"])
 
+    def _sync_check_encounter(self) -> None:
+        """Keep deferred checks inside the encounter that requested them.
+
+        A generic d20 or typed total carries no purpose. Never attach an
+        exploration DC to it in combat. Keep saves across initiative changes
+        within the same fight, since another combatant can force a save.
+        """
+        encounter = self._turn_identity()[0] if self._in_live_combat() else None
+        if encounter != self._check_encounter:
+            self._pending_checks.clear()
+            self._check_encounter = encounter
+
     def _remember_check(self, result: dict) -> None:
         if not result.get("success"):
             return
+        self._sync_check_encounter()
         prompt = result.get("type") == "prompt_player"
         if not (prompt or result.get("deferred_to_player") or result.get("deferred_players")):
             return
@@ -1064,6 +1078,7 @@ class GameLoop:
                 self._pending_checks[owners.get(name) or name] = check
 
     def _describe_rolls(self, message: dict, speaker: str) -> str:
+        self._sync_check_encounter()
         flags = message.get("flags") or {}
         dnd = flags.get("dnd5e") or {}
         info = dnd.get("roll") or {}
@@ -1200,6 +1215,7 @@ class GameLoop:
             if not self._running:
                 return
 
+            self._sync_check_encounter()
             # A result typed instead of rolled ("20", "I got a 14") answers the check that was asked for.
             if not is_roll and _TYPED_ROLL.fullmatch(content.strip()):
                 author = inner.get("author") or inner.get("user") or {}
