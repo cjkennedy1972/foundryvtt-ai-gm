@@ -105,7 +105,12 @@ _DEFEAT_CLAIM = re.compile(
     r"|(?:is|are|['’]s|['’]re)\s+down|fell|drops? to the ground|(?:drops?|finishes)\s+(?-i:[A-Z]\w+)"
     r"|dead|dies|died|lifeless|corpse|unconscious|collaps(?:es|ed|ing)|crumpl(?:es|ed|ing)"
     r"|(?:falls?|fell|goes|went|go)\s+(?:down|limp|still)|falls|defeat(?:s|ed)"
-    r"|finish(?:es|ed)?\s+(?:him|her|them|it|the)|(?:no|any)\s+(?:more|longer))\b",
+    r"|finish(?:es|ed)?\s+(?:him|her|them|it|the)|(?:no|any)\s+(?:more|longer)"
+    # The Dragonlance rehearsal phrasing: legs giving out, a dropped weapon,
+    # folding onto the stone, lying still — none of it matched the list above.
+    r"|legs?\s+(?:give|gave|giving)\s+out|(?:legs?|knees?)\s+buckl(?:es|ed|ing)"
+    r"|drops?\s+(?:his|her|their|its)\s+(?:weapon|sword|blade|bow|staff|shield|spear|axe|hammer|dagger|wand)"
+    r"|folds?\s+(?:onto|down|in\s+on)|li(?:es|ing)\s+(?:still|motionless|unmoving))\b",
     re.IGNORECASE,
 )
 
