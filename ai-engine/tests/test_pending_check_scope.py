@@ -48,6 +48,7 @@ def test_old_combat_prompt_does_not_escape_its_encounter(next_mode):
     listener._remember_check({"type": "prompt_player", "success": True, "player_id": "u1",
                               "_audit": {"params": '{"question":"Roll your attack."}'}})
     listener._combat_loop._encounter_id = "another"
+    listener.state_tracker.combat_generation = 2
     listener.state_tracker.state.mode = next_mode
     assert "requested check" not in _roll(listener)
 
@@ -63,3 +64,45 @@ async def test_typed_result_does_not_consume_an_exploration_check_in_combat():
     await listener.handle_message({"author": {"id": "u1"}, "speaker": {"alias": "Aria"}, "content": "11"})
     listener._run_turn.assert_awaited_once()
     assert "requested check" not in listener._run_turn.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_startup_window_and_repeated_fights_without_foundry_ids():
+    from state.tracker import GameStateTracker
+
+    tracker = GameStateTracker(AsyncMock())
+    listener = make()
+    listener.state_tracker = tracker
+    listener._combat_loop = SimpleNamespace(is_running=False, _encounter_id="")
+    check = {"type": "skill_check", "success": True, "deferred_to_player": True,
+             "player_name": "u1", "skill": "perception"}
+    listener._remember_check(check)
+    await tracker.set_combat_mode(True)
+    assert "perception" not in _roll(listener)
+    listener._remember_check(check)
+    listener._combat_loop.is_running = True
+    listener._combat_loop._encounter_id = "late"
+    await tracker.set_combat_mode(True)
+    assert "perception" in _roll(listener)
+    listener._combat_loop._encounter_id = ""
+    listener._remember_check(check)
+    await tracker.set_combat_mode(False)
+    await tracker.set_mode("combat")
+    assert "perception" not in _roll(listener)
+
+
+@pytest.mark.asyncio
+async def test_mixed_batch_keeps_only_checks_after_successful_transition():
+    listener = make()
+    _fight(listener)
+    listener.db.get_active_session_info = AsyncMock(return_value={"session_id": "s"})
+    listener._event_store = AsyncMock()
+    await listener._record_action_resolved_events([
+        {"type": "skill_check", "success": True, "deferred_to_player": True,
+         "player_name": "Aria", "skill": "perception"},
+        {"type": "start_encounter", "success": True},
+        {"type": "use_save_item", "success": True, "deferred_players": ["u2"], "ability": "dex"},
+    ], trigger_npcs=False)
+    assert listener._event_store.append.await_count == 3
+    assert "perception" not in _roll(listener)
+    assert "dex saving throw" in _roll(listener, "u2")

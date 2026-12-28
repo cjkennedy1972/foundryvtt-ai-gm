@@ -17,6 +17,7 @@ class GameStateTracker:
 
     def __init__(self, db: Database):
         self.db = db
+        self.combat_generation = 0  # Local lifetime for pending rolls, independent of Foundry IDs.
         self._state: GameState = GameState()
         self._state_lock = asyncio.Lock()  # Protects _state from concurrent mutations
         self._combat_snapshot: Optional[Dict[str, Any]] = None  # Latest pre-combat snapshot
@@ -64,11 +65,16 @@ class GameStateTracker:
             self._combat_snapshot = None
             await self._save_current()
 
+    def _change_mode(self, mode: GameMode):
+        if (self._state.mode == GameMode.COMBAT) != (mode == GameMode.COMBAT):
+            self.combat_generation += 1
+        self._state.mode = mode
+
     async def set_mode(self, mode: GameMode):
         """Set game mode with lock protection."""
         async with self._state_lock:
             # Coerce strings ("combat") to the enum so .value access never breaks
-            self._state.mode = GameMode(mode)
+            self._change_mode(GameMode(mode))
             await self._save_current()
 
     async def set_scene(self, scene: str):
@@ -130,7 +136,7 @@ class GameStateTracker:
         split into two statements. This method is the atomic replacement.
         """
         async with self._state_lock:
-            self._state.mode = GameMode("combat" if in_combat else "exploration")
+            self._change_mode(GameMode("combat" if in_combat else "exploration"))
             self._state.combat.in_combat = in_combat
             if in_combat:
                 if turn_order is not None:

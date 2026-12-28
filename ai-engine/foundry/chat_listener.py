@@ -1033,10 +1033,12 @@ class GameLoop:
         exploration DC to it in combat. Keep saves across initiative changes
         within the same fight, since another combatant can force a save.
         """
-        encounter = self._turn_identity()[0] if self._in_live_combat() else None
-        if encounter != self._check_encounter:
+        # State changes before initiative is ready. The tracker generation
+        # stays stable when Foundry later supplies (or omits) a combat ID.
+        encounter = (getattr(self.state_tracker, "combat_generation", 0), self.state_tracker.state.mode == "combat")
+        if self._check_encounter is not None and encounter != self._check_encounter:
             self._pending_checks.clear()
-            self._check_encounter = encounter
+        self._check_encounter = encounter
 
     def _remember_check(self, result: dict) -> None:
         if not result.get("success"):
@@ -1758,8 +1760,14 @@ class GameLoop:
             return
         session_id = session_info["session_id"]
         campaign = session_info.get("campaign") or ""
-        for result in dispatch_results:
-            self._remember_check(result)
+        # These results are recorded after the whole batch has run. Audit
+        # everything, but only carry prompts from the final phase forward.
+        boundary = max((i for i, r in enumerate(dispatch_results)
+                        if r.get("type") in ("start_encounter", "end_encounter")
+                        and r.get("success", True) and not r.get("error")), default=-1)
+        for i, result in enumerate(dispatch_results):
+            if i > boundary:
+                self._remember_check(result)
             # The dispatcher stamps every result with `_audit` (actions/audit.py):
             # the consequential flag and a bounded parameter summary. Folding it
             # in here makes ACTION_RESOLVED the durable audit trail instead of
