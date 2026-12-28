@@ -1147,6 +1147,7 @@ async def execute_apply_condition(
     logger.info(f"[Condition] Applied {condition} to {actor_uuid} ({duration or 'until removed'})")
     return {
         "type": "apply_condition",
+        "actor_uuid": actor_uuid,
         "condition": condition,
         "duration": duration,
         "result": result,

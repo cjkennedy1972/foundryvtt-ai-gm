@@ -105,7 +105,12 @@ _DEFEAT_CLAIM = re.compile(
     r"|(?:is|are|['’]s|['’]re)\s+down|fell|drops? to the ground|(?:drops?|finishes)\s+(?-i:[A-Z]\w+)"
     r"|dead|dies|died|lifeless|corpse|unconscious|collaps(?:es|ed|ing)|crumpl(?:es|ed|ing)"
     r"|(?:falls?|fell|goes|went|go)\s+(?:down|limp|still)|falls|defeat(?:s|ed)"
-    r"|finish(?:es|ed)?\s+(?:him|her|them|it|the)|(?:no|any)\s+(?:more|longer))\b",
+    r"|finish(?:es|ed)?\s+(?:him|her|them|it|the)|(?:no|any)\s+(?:more|longer)"
+    # The Dragonlance rehearsal phrasing: legs giving out, a dropped weapon,
+    # folding onto the stone, lying still — none of it matched the list above.
+    r"|legs?\s+(?:give|gave|giving)\s+out|(?:legs?|knees?)\s+buckl(?:es|ed|ing)"
+    r"|drops?\s+(?:his|her|their|its)\s+(?:weapon|sword|blade|bow|staff|shield|spear|axe|hammer|dagger|wand)"
+    r"|folds?\s+(?:onto|down|in\s+on)|li(?:es|ing)\s+(?:still|motionless|unmoving))\b",
     re.IGNORECASE,
 )
 
@@ -183,6 +188,18 @@ def _limit_multiattack_actions(actions: List[Dict[str, Any]], attack_limit: int)
     return limited
 
 
+def current_phase_results(results):
+    """Only results after the last successful combat transition can request rolls."""
+    for i in range(len(results) - 1, -1, -1):
+        row = results[i]
+        if not row.get("success", True) or row.get("error"):
+            continue
+        if row.get("type") in ("start_encounter", "end_encounter") or (
+                row.get("type") == "generate_encounter" and row.get("deployed_to_foundry")):
+            return results[i + 1:]
+    return results
+
+
 class CombatLoop:
     """Manages automatic combat turn processing for NPC actors."""
 
@@ -221,6 +238,7 @@ class CombatLoop:
         self._current_turn_index = 0
         self._turn_order: List[str] = []
         self.spent_npc_reactions: set[str] = set()
+        self.shielded_npcs: set[str] = set()
         self._npc_tokens: List[Dict[str, Any]] = []
         self._pc_tokens: List[Dict[str, Any]] = []
         # id -> display name. A set discarded the name, so the synthetic
@@ -329,6 +347,7 @@ class CombatLoop:
         self._arrivals = []
         self._outcome = "stalemate"
         self.spent_npc_reactions.clear()
+        self.shielded_npcs.clear()
         self._defeated.clear()
         self._names_seen.clear()
         self._dead_pc_tokens.clear()
@@ -718,6 +737,7 @@ class CombatLoop:
 
             # Reactions refresh on the creature’s turn, even across a round boundary.
             self.spent_npc_reactions.discard(current_token_id)
+            self.shielded_npcs.discard(current_token_id)
 
             # ── Announce turn to chat ──────────────────────────────────────
             await self._announce_current_turn(actor_name, is_npc, self._current_turn_index + 1, self._round_number)
@@ -1440,7 +1460,7 @@ You may issue up to 2-3 actions for this turn. Use:
     async def _dispatch(self, actions: list) -> list:
         results = await self.dispatcher.execute_batch(actions)
         if self.on_result:
-            for result in results or []:
+            for result in current_phase_results(results or []):
                 self.on_result(result)
         return results
 

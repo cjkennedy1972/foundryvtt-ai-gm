@@ -145,7 +145,13 @@ async def execute_generate_encounter(
                         f"[CompendiumEncounter] Could not fetch scene tokens for "
                         f"combat ({e}) — starting with placed monsters only"
                     )
-                await foundry.start_encounter(combat_ids, roll_all=True)
+                started = await foundry.start_encounter(combat_ids, roll_all=True)
+                if isinstance(started, dict) and (started.get("success") is False or started.get("error")):
+                    result.update(placed_tokens=placed_tokens, deployed_to_foundry=False,
+                                  error=started.get("error") or "Could not start combat", success=False)
+                    return result
+                if app_state and getattr(app_state, "state_tracker", None):
+                    await app_state.state_tracker.set_combat_mode(in_combat=True, turn_order=combat_ids)
                 logger.info(
                     f"[CompendiumEncounter] Deployed {len(placed_tokens)} tokens, "
                     f"started encounter with {len(combat_ids)} combatants"

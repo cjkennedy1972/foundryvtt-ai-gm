@@ -369,7 +369,7 @@ class SemanticIndexer:
                         text=self.chunks[label],
                         source=self.metadata[label].get("source", "unknown"),
                         embedding=self.embeddings[label],
-                        score=max(0, similarity)  # Clamp to [0, 1]
+                        score=float(max(0, min(1, similarity)))  # Keep NumPy scalars out of API results
                     ))
 
             return results
