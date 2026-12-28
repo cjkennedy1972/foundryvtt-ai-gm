@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable, List, Optional
 
 from llm.manager import LLMManager
+from foundry import deliberation
+from foundry.roll_request import roll_link
 from actions.audit import CONSEQUENTIAL_ACTIONS
 from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
@@ -678,8 +680,8 @@ class GameLoop:
         self._dodged_turn: Optional[tuple] = None     # the turn a Dodge was last applied on, and by whom
         # Multi-player input batching: messages accumulate here while a
         # debounce window is open, and get flushed as one combined turn.
-        self._party_waiting: set[str] = set()
-        self._party_deadline = 0.0
+        self._decision = None
+        self._table_talk = collections.deque(maxlen=12)
         self._pending_batch_inputs: list = []
         self._input_batch_task: Optional[asyncio.Task] = None
         # True once self._input_batch_task has popped its batch and
@@ -750,7 +752,7 @@ class GameLoop:
         """Run under the turn lock without cancelling the transport on pause."""
         task = self._active_work = asyncio.create_task(work)
         try:
-            await task
+            return await task
         except asyncio.CancelledError:
             if asyncio.current_task().cancelling():
                 raise
@@ -781,7 +783,8 @@ class GameLoop:
             self._turn_epoch += 1
             self._cancel_turn_end()
             self._pending_batch_inputs.clear()
-            self._party_waiting.clear()
+            self._decision = None
+            self._table_talk.clear()
             active = self._active_work
         if active and active is not asyncio.current_task():
             if closing and not active.done():
@@ -1344,34 +1347,28 @@ class GameLoop:
                 self.state_tracker.state.mode == "combat"
                 and self._combat_loop and self._combat_loop.is_running
             )
-            # A whisper may be answered while its dispatch is still in flight.
-            # Wait for its turn to publish recipients before deciding how to batch.
-            if (not in_combat and (inner.get("author") or inner.get("user"))
-                    and self._turn_lock.locked() and not self._party_waiting):
+            if self.state_tracker.state.mode == "combat":
+                self._decision = None
+                self._table_talk.clear()
+            elif (inner.get("author") or inner.get("user")) and not self._degraded_mode_active:
                 async with self._turn_lock:
                     if epoch != self._turn_epoch or not self._running:
                         return
-                in_combat = self.state_tracker.state.mode == "combat"
+                    if self.state_tracker.state.mode != "combat":
+                        handled = await self._run_interruptible(
+                            self._route_exploration(inner, content, speaker, is_roll))
+                        if handled or epoch != self._turn_epoch or not self._running:
+                            if self._running:
+                                self._reset_idle_timer()
+                            return
+                    else:
+                        in_combat = True
             debounce_seconds = settings.input_batch_debounce_seconds
             active_players = self._track_active_speaker(speaker)
             if in_combat and getattr(self._combat_loop, "reaction_window_open", False):
                 self._combat_loop.reaction_declared = True       # a player spoke up before an NPC attack landed
 
-            if self.state_tracker.state.mode == "combat" or (
-                not self._pending_batch_inputs and time.monotonic() >= self._party_deadline
-            ):
-                self._party_waiting.clear()
-            if self._party_waiting:
-                author = inner.get("author") or inner.get("user")
-                uid = author.get("id") if isinstance(author, dict) else author
-                now = time.monotonic()
-                self._party_waiting.discard(uid)
-                debounce_seconds = max(0, self._party_deadline - now) if self._party_waiting else 0
-                self._cancel_idle_timer()
-                collect = True
-            else:
-                collect = debounce_seconds > 0 and not in_combat and active_players > 1
-            if collect:
+            if debounce_seconds > 0 and not in_combat and active_players > 1:
                 self._pending_batch_inputs.append((speaker, content, inner))
                 # Only cancel a pending flush that hasn't committed yet — a
                 # committed one already popped its own batch and is safe to
@@ -1425,6 +1422,61 @@ class GameLoop:
         }
         return len(self._recent_speakers)
 
+    async def _route_exploration(self, inner, content, speaker, is_roll):
+        author = inner.get("author") or inner.get("user")
+        uid = author.get("id") if isinstance(author, dict) else author
+        decision = self._decision
+        private = bool(inner.get("whisper"))
+        history = list(self._table_talk)
+        if decision:
+            history.append(decision.question)
+            history.extend(decision.discussion)
+            history.extend(decision.replies.values())
+        if not decision and not asyncio.iscoroutinefunction(getattr(self.llm, "generate_text", None)):
+            return False
+        try:
+            kind = await deliberation.classify(
+                self.llm, content, decision, "\n".join(history), is_roll or "requested check:" in content)
+        except Exception:
+            logger.warning("Intent classification unavailable", exc_info=True)
+            kind = "clarify"
+        if kind == "roll":
+            return False
+        if kind == "clarify":
+            await self.narrative_sink.narration(
+                "Are you considering that, or committing to it? Say ‘Decision:’ to confirm.",
+                speaker="GM", whisper=[uid])
+            return True
+        if kind == "observe":
+            context = await self._turn_context(content)
+            answer = await self.llm.generate_text(
+                user_message=f"{speaker}: {content}",
+                context=str(self.state_tracker.get_snapshot()) + "\n" + context,
+                system_prompt="Answer only this question from established, perceivable scene evidence. "
+                "For Perception or Investigation reveal only what the result warrants. If a roll is needed "
+                "ask for it. If unknown say what is uncertain. No hidden facts, actions, time passing, "
+                "new events, movement, consequences or next scene. Plain text only.")
+            link = roll_link(answer) if not is_roll and "requested check:" not in content else ""
+            if link:
+                self._pending_checks[uid] = answer
+            await self.narrative_sink.narration(html.escape(answer) + link, speaker="GM",
+                                                whisper=[uid] if private else None)
+            if not private and playback.is_active():
+                await playback.narrate(answer, self.foundry)
+            return True
+        if private:
+            return False
+        if decision:
+            combined = decision.add(uid, speaker, content, kind)
+            if combined:
+                self._decision = None
+                await self._run_turn(combined, "Table")
+            return True
+        if kind == "discuss":
+            self._table_talk.append(f"{speaker}: {content}")
+            return True
+        return False
+
     async def _run_turn(self, content: str, speaker: str, owner: bool = True):
         """Body of a single AI GM turn: build context, then dispatch to
         combat or normal processing. Caller must hold self._turn_lock.
@@ -1443,6 +1495,9 @@ class GameLoop:
 
         game_state = self.state_tracker.get_snapshot()
         extra_context = await self._turn_context(content)
+        if self._table_talk:
+            extra_context += "\nDiscussion only, never execute as actions:\n" + "\n".join(self._table_talk)
+            self._table_talk.clear()
 
         if self.state_tracker.state.mode == "combat" and self._combat_loop and self._combat_loop.is_running:
             await self._process_combat_input(content, speaker, game_state, extra_context, owner=owner)
@@ -1459,7 +1514,6 @@ class GameLoop:
         except asyncio.CancelledError:
             return
 
-        self._party_waiting.clear()
         pending, self._pending_batch_inputs = self._pending_batch_inputs, []
         if not pending:
             return
@@ -1868,14 +1922,12 @@ class GameLoop:
         acting would immediately wake the very candidates SceneDirector
         just deferred, defeating "one actor per tick" the moment the chosen
         actor's own action resolves."""
-        recipients = {r["player_id"] for r in current_phase_results(dispatch_results)
-                      if r.get("type") == "prompt_player" and r.get("success") and r.get("player_id")
-                      and not re.search(r"\b(roll|check|save|saving throw|dc)\b",
-                                        str((r.get("_audit") or {}).get("params", "")), re.I)}
-        if (len(recipients) > 1 and settings.party_response_seconds
-                and self.state_tracker.state.mode != "combat" and not self._pending_batch_inputs):
-            self._party_waiting = recipients
-            self._party_deadline = time.monotonic() + settings.party_response_seconds
+        for row in current_phase_results(dispatch_results):
+            if (row.get("type") in ("prompt_party", "prompt_group") and row.get("success")
+                    and row.get("player_ids") and self.state_tracker.state.mode != "combat"):
+                self._decision = deliberation.Decision(
+                    set(row["player_ids"]), row.get("advance_on") or "", row.get("question", ""))
+                self._table_talk.clear()
         if remember:
             for result in current_phase_results(dispatch_results):
                 self._remember_check(result)
@@ -2779,7 +2831,8 @@ class GameLoop:
             batch_task.cancel()
             await asyncio.gather(batch_task, return_exceptions=True)
         self._pending_batch_inputs.clear()
-        self._party_waiting.clear()
+        self._decision = None
+        self._table_talk.clear()
         self._cancel_turn_end()
         try:
             if self._memory:
@@ -4201,13 +4254,14 @@ class GameLoop:
         if not _escalate:
             self._consecutive_idle_beats = 0
         self._cancel_idle_timer()
-        if self._party_waiting:
-            extra_delay += max(0, self._party_deadline - time.monotonic())
+
         base = getattr(settings, "gm_idle_timeout", 30)
         # Back off on consecutive unanswered nudges (base, 1.6x, 2.56x, ...)
         # capped at 4x base — fast to speak up on a genuine lull, but stops
         # nagging a table that's stepped away without going silent forever.
         timeout = min(base * (1.6 ** self._consecutive_idle_beats), base * 4) + extra_delay
+        if self._decision:
+            timeout = settings.party_response_seconds
         if timeout > 0:
             self._idle_timer_task = asyncio.create_task(self._idle_countdown(timeout))
 
@@ -4227,6 +4281,13 @@ class GameLoop:
             # another window without counting a nudge.
             if playback.is_speaking():
                 self._reset_idle_timer(_escalate=True)
+                return
+            if self._decision and self.state_tracker.state.mode != "combat":
+                waiting = self._decision.recipients - self._decision.replies.keys()
+                if waiting and not self._turn_lock.locked():
+                    await self.narrative_sink.narration(
+                        "Still discussing? Take your time. When ready, say ‘Decision:’ followed by your choice.",
+                        speaker="GM", whisper=sorted(waiting))
                 return
             # Don't fire pacing nudges during active combat — the combat loop
             # handles its own pacing and an idle nudge would break turn order.
@@ -4281,6 +4342,8 @@ class GameLoop:
 
     async def _process_proactive_action(self, reason: str = "idle"):
         """Ask the LLM to advance the scene without waiting for a player message."""
+        if reason != "session_start" and (self._decision or self._table_talk):
+            return
         epoch = self._turn_epoch
         # Self-initiated beats must never overlap a turn that is already running
         # (a player response or another beat) — that is what produced duplicate

@@ -190,20 +190,26 @@ async def test_party_waits_for_distinct_authors_or_deadline(monkeypatch, second)
     listener.db.get_active_session_info = AsyncMock(return_value=None)
     monkeypatch.setattr(settings, "party_response_seconds", 0.25)
     await listener._record_action_resolved_events([
-        {"type": "prompt_player", "player_id": uid, "success": True} for uid in ("a", "b")
+        {"type": "prompt_party", "player_ids": ["a", "b"], "success": True}
     ], remember=False)
 
     async def answer(uid, text):
         await listener._handle_chat_event({"speaker": uid, "author": {"id": uid},
                                            "message": text, "type": "general"})
 
+    listener.llm.generate_text = AsyncMock(side_effect=["discuss", "commit", "commit"])
     await answer("a", "Door")
     await answer("a", "Carefully")
     await asyncio.sleep(0.08)
     listener._run_turn.assert_not_called()
     if second:
         await answer("b", "Bow")
-    await asyncio.wait_for(listener._input_batch_task, 0.12 if second else 0.5)
+    else:
+        listener.narrative_sink.narration = AsyncMock()
+        await listener._idle_countdown(0)
+        listener.narrative_sink.narration.assert_awaited_once()
+        listener._run_turn.assert_not_called()
+        return
     listener._run_turn.assert_awaited_once()
     content, speaker = listener._run_turn.await_args.args
     assert "Door" in content and "Carefully" in content
@@ -224,12 +230,13 @@ async def test_reply_during_whisper_dispatch_joins_party(monkeypatch):
         first = asyncio.create_task(reply("a"))
         await asyncio.sleep(0)
         await listener._record_action_resolved_events([
-            {"type": "prompt_player", "player_id": uid, "success": True} for uid in ("a", "b")
+            {"type": "prompt_party", "player_ids": ["a", "b"], "success": True}
         ], remember=False)
+    listener.llm.generate_text = AsyncMock(return_value="commit")
     await first
     await reply("b")
-    await asyncio.wait_for(listener._input_batch_task, 1)
-    listener._run_turn.assert_awaited_once_with("a: Ready\nb: Ready", "Table")
+    listener._run_turn.assert_awaited_once()
+    assert "a: Ready\nb: Ready" in listener._run_turn.await_args.args[0]
 
 
 @pytest.mark.asyncio

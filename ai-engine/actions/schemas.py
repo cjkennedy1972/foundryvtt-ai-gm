@@ -192,6 +192,17 @@ class PromptPlayerAction(BaseModel):
     model_config = ConfigDict(extra="forbid", protected_namespaces=('_',))
 
 
+class PromptPartyAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Optional[str] = None
+    question: str = Field(..., min_length=1, max_length=4000)
+    advance_on: Optional[str] = Field(None, max_length=200)
+
+
+class PromptGroupAction(PromptPartyAction):
+    player_ids: List[str] = Field(..., min_length=2)
+
+
 class CastSpellAction(BaseModel):
     source: Optional[str] = Field(None)
     """Cast a spell, optionally as a ritual."""
@@ -811,6 +822,8 @@ ACTION_SCHEMAS: dict[str, type[BaseModel]] = {
     "start_encounter": StartEncounterAction,
     "end_encounter": EndEncounterAction,
     "prompt_player": PromptPlayerAction,
+    "prompt_party": PromptPartyAction,
+    "prompt_group": PromptGroupAction,
     "cast_spell": CastSpellAction,
     "skill_check": SkillCheckAction,
     "death_save": DeathSaveAction,
