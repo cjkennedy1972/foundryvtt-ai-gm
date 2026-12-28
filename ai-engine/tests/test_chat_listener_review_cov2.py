@@ -955,3 +955,15 @@ def test_name_match_is_whole_word_not_substring():
     assert _names_match("Orc", "orc war chief") and _names_match("Goblin Boss", "goblin")
     assert not _names_match("Orc", "Sorcerer") and not _names_match("Ogre", "Ogress")
     assert not _names_match("", "x")
+
+
+def test_live_lore_stall_does_not_hold_the_turn(monkeypatch, caplog):
+    import asyncio
+
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("foundry.chat_listener._LIVE_LORE_SECONDS", 0.01)
+    listener = make(semantic_rag=SimpleNamespace(inject_lore=stalled))
+    assert run(asyncio.wait_for(listener._lore_context("dragons"), 1)) == ""
+    assert "Live lore lookup timed out" in caplog.text

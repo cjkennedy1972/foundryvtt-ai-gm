@@ -260,6 +260,7 @@ class SemanticIndexer:
         vectors = self._reusable
         vectors.update(zip(self.chunks, self.embeddings))
         pending = list(dict.fromkeys(text for text in texts if text not in vectors))
+        successes = 0
         max_batch = batch_size
         deadline = getattr(self.provider, "index_timeout_seconds", None)
         offset = 0
@@ -268,9 +269,10 @@ class SemanticIndexer:
             batch = pending[offset:offset + batch_size]
             try:
                 # Split stalled batches before the SDK retries the same payload.
-                async with asyncio.timeout(deadline):
+                async with asyncio.timeout(deadline if len(batch) > 1 else None):
                     results = await self.provider.embed(batch)
             except TimeoutError:
+                successes = 0
                 if len(batch) <= 1:
                     if not singleton_timeout:
                         # One unusually long note must not block all later notes.
@@ -286,7 +288,10 @@ class SemanticIndexer:
             vectors.update((t, v) for t, v in zip(batch, results) if v)
             offset += len(batch)
             # A temporary outage should not throttle the rest of the vault.
-            batch_size = min(max_batch, batch_size * 2)
+            successes += 1
+            if successes >= 4:
+                batch_size = min(max_batch, batch_size * 2)
+                successes = 0
         if revision != self._revision:
             return  # hidden or replaced meanwhile; this lore is stale
         kept = [(t, s, vectors[t]) for t, s in zip(texts, sources) if vectors.get(t)]
@@ -325,11 +330,7 @@ class SemanticIndexer:
         revision = self._revision
 
         # Embed query
-        try:
-            async with asyncio.timeout(2):
-                embeddings = await self.provider.embed([query_text])
-        except TimeoutError:
-            return []
+        embeddings = await self.provider.embed([query_text])
         if not embeddings or not embeddings[0]:
             return []
 

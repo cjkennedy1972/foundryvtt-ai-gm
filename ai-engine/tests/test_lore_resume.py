@@ -64,10 +64,27 @@ async def test_stalled_request_splits_then_recovers_through_cache(tmp_path):
     provider.embed = slow_once
     provider.index_timeout_seconds = 0.1
     index = SemanticIndexer(CachedEmbeddings(provider, tmp_path / "cache"), tmp_path)
-    texts = list("abcdefghijkl")
+    texts = list("abcdefghijklmnopqrstuvwx")
     async with asyncio.timeout(3):
         await index.replace_chunks(texts, texts)
-    assert calls == [8, 4, 8]
+    assert calls == [8, 4, 4, 4, 4, 8]
     assert index.chunks == texts
-    provider.embed = AsyncMock(side_effect=TimeoutError)
-    assert await index.query("missing") == []
+
+
+@pytest.mark.asyncio
+async def test_slow_host_gets_four_successes_between_probes(tmp_path):
+    calls = []
+
+    async def limited(batch):
+        calls.append(len(batch))
+        if len(batch) > 4:
+            raise TimeoutError
+        return [[1., 0.]] * len(batch)
+
+    provider = OpenAIEmbeddings("unused")
+    provider.embed = limited
+    index = SemanticIndexer(provider, tmp_path)
+    texts = [str(i) for i in range(32)]
+    await index.replace_chunks(texts, texts)
+    assert calls == [8, 4, 4, 4, 4] * 2
+    assert index.chunks == texts

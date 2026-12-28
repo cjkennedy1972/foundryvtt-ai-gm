@@ -239,8 +239,10 @@ def test_there_is_a_pause_before_an_npc_acts(monkeypatch):
 
 def test_zero_gap_never_polls_background_speech(monkeypatch):
     monkeypatch.setattr(settings, "combat_turn_gap_seconds", 0)
-    monkeypatch.setattr(playback, "is_speaking", lambda: pytest.fail("speech must not gate initiative"))
+    speaking = MagicMock(return_value=True)
+    monkeypatch.setattr(playback, "is_speaking", speaking)
     asyncio.run(_loop()._turn_gap())
+    speaking.assert_not_called()
 
 
 def test_no_reaction_window_for_attacks_on_npcs_or_when_it_is_off(monkeypatch):
