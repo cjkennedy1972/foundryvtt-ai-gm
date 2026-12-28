@@ -263,3 +263,19 @@ def test_dwell_failure_is_logged_not_raised(sleeps, monkeypatch):
     spoken = []
     assert run(pro.present_prologue(foundry({"result": True}, {"result": True}), spoken.append, "J", entry=dict(ENTRY))) is True
     assert spoken == ["Frame", "Body"]
+
+
+@pytest.mark.asyncio
+async def test_video_page_shared_between_still_and_narration():
+    from campaign import prologue
+    from unittest.mock import AsyncMock
+
+    pages = prologue.build_prologue_pages({"panels": [
+        {"title": "Letter", "body": "A seal.", "image_src": "letter.webp",
+         "video_src": "ai-gm-prologue/seal.mp4"}]})
+    video = next(p for p in pages if p["type"] == "video")
+    assert video["video"]["volume"] == 0
+    video["uuid"] = "JournalEntry.a.JournalEntryPage.b"
+    foundry = AsyncMock()
+    await prologue._play_pages(foundry, AsyncMock(), {}, [video], None, None, None)
+    assert "game.journal.constructor.show(page" in foundry.execute_js.await_args.args[0]

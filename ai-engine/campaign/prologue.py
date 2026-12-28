@@ -159,7 +159,7 @@ if (target) {{
 }}
 if (!entry) return null;
 const flags = entry.flags?.["{_FLAG_NAMESPACE}"] || {{}};
-const pages = Array.from(entry.pages?.contents ?? entry.pages ?? []).map((p, index) => ({{
+const pages = Array.from(entry.pages?.contents ?? entry.pages ?? []).sort((a,b) => a.sort - b.sort).map((p, index) => ({{
   uuid: p.uuid,
   name: p.name ?? "",
   type: p.type ?? "",
@@ -343,7 +343,7 @@ async def _play_pages(foundry, narrate_fn, prologue, pages, event, cinema, voice
             try:
                 await foundry.execute_js(
                     f"const page = await fromUuid({json.dumps(page['uuid'])});"
-                    "if (page?.type === 'video') await game.journal.show(page, {force: true});"
+                    "if (page?.type === 'video') await game.journal.constructor.show(page, {force: true});"
                 )
             except Exception:
                 logger.warning("Could not present prologue video", exc_info=True)
