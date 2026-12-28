@@ -33,7 +33,7 @@ def table(creatures=None, quiet=8.0, monkeypatch=None):
     loop = SimpleNamespace(
         awaiting_pc=GRAZEN, is_running=True, turn_key=(2, 0), _encounter_id="e", advance_pc_turn=MagicMock(),
         reaction_window_open=False, reaction_declared=False, reaction_processed=asyncio.Event(),
-        _pc_tokens=[GRAZEN], _npc_tokens=[BANDIT], spent_npc_reactions=set(), _log_round_actions=MagicMock())
+        _pc_tokens=[GRAZEN], _npc_tokens=[BANDIT], spent_npc_reactions=set(), shielded_npcs=set(), _log_round_actions=MagicMock())
     tracker = MagicMock()
     tracker.state = SimpleNamespace(mode="combat", player_actors={"Grazen": "chris"})
     ll = ChatListener(foundry=MagicMock(), llm=MagicMock(), dispatcher=MagicMock(), state_tracker=tracker,
@@ -453,3 +453,24 @@ def test_item_label_is_not_a_target(declared):
     words = ["I attack the Bandit."] if declared else []
     words.append("Grazen rolled 15 for Giant Slayer attack.")
     assert pa.pick_targets([bandit, creature("g", "Hill Giant")], words, GRAZEN) == [bandit]
+
+
+@pytest.mark.asyncio
+async def test_direct_attack_allows_one_shield_until_npc_turn(monkeypatch):
+    ll, loop = table([dict(creature(), shield=True, actorUuid="Actor.bandit")], monkeypatch=monkeypatch)
+    card = "Grazen rolled 15 for Longsword attack."
+    assert "misses" in (await ll.say(card))[0]
+    assert [a["type"] for a in ll.ran] == ["cast_spell", "narrate"]
+    assert loop.spent_npc_reactions == loop.shielded_npcs == {"b1"}
+    assert ll._pending_damage_turn is None
+    assert "misses" in (await ll.say(card))[0]
+    assert [a["type"] for a in ll.ran] == ["narrate"]
+    assert "hits" in (await ll.say("Grazen rolled 17 for Longsword attack."))[0]
+
+
+@pytest.mark.asyncio
+async def test_failed_shield_does_not_change_hit(monkeypatch):
+    ll, loop = table([dict(creature(), shield=True, actorUuid="Actor.bandit")], monkeypatch=monkeypatch)
+    ll._dispatch_player_batch = AsyncMock(side_effect=lambda a: (a, [{"type": "cast_spell", "success": False}]))
+    assert "roll damage" in (await ll.say("Grazen rolled 15 for Longsword attack."))[0]
+    assert not loop.spent_npc_reactions and not loop.shielded_npcs

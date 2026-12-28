@@ -2096,7 +2096,38 @@ class GameLoop:
             logger.warning("[Combat] Could not read the target's AC: %s", e)
             return None, []
         targets = player_attack.pick_targets(creatures, self._attack_words[1], active if isinstance(active, dict) else {})
-        return player_attack.hits(attack, targets), targets
+        hit = player_attack.hits(attack, targets)
+        if hit and len(targets) == 1 and attack.natural != 20 and self._combat_turn:
+            target = targets[0]
+            if attack.total < target["ac"] + 5 and await self._shield_blocks(target, active):
+                return False, targets
+        return hit, targets
+
+    async def _shield_blocks(self, target: dict, active: dict) -> bool:
+        """Use Shield only when it would turn a hit into a miss. Never reroll the attack."""
+        loop = self._combat_loop
+        tid = target["id"]
+        if tid in getattr(loop, "shielded_npcs", ()):
+            return True
+        if not target.get("shield") or not target.get("actorUuid") or tid in loop.spent_npc_reactions:
+            return False
+        key = self._combat_turn["key"]
+        trigger = ("attack_with_item", {"attacker_uuid": active["id"], "target_token_id": tid})
+        cast = {"type": "cast_spell", "actor_uuid": target["actorUuid"], "spell_name": "Shield",
+                "spell_level": 1, "source": "player_turn"}
+        admitted = await self._only_this_players_combat([cast], landed=[trigger])
+        if cast not in admitted:
+            return False
+        ruling, = await self._referee.adjudicate_batch([cast])
+        if not ruling.approved or key != self._turn_identity():
+            return False
+        await self._record_actions([cast])
+        if key != self._turn_identity():
+            return False
+        actions, results = await self._dispatch_player_batch([cast])
+        self._note_combat_costs(actions, results)
+        await self._record_action_resolved_events(results, trigger_npcs=False)
+        return tid in loop.shielded_npcs
 
     def _hit_target_note(self, key: tuple) -> str:
         """Names the token that was hit, once, for the turn that applies its damage."""
@@ -2277,6 +2308,8 @@ class GameLoop:
                     line = f"{character}'s attack hits{whom}.{critical} {character}, roll damage now."
                 else:
                     line = f"{character}'s attack misses{whom}."
+                    if len(targets) == 1 and targets[0]["id"] in getattr(loop, "shielded_npcs", ()):
+                        line += " Shield is active."
                 only_roll = (player_attack.single_roll(content, speaker) or _TYPED_ROLL.fullmatch(answer)
                              or _ROLL_ANSWER.fullmatch(answer)
                              or re.fullmatch(r"(?:I roll my attack:?\s*|I rolled )?\d+(?: to hit)?[.!]?", answer, re.I))
@@ -3887,6 +3920,8 @@ class GameLoop:
                 tid = reservations.get((kind, action.get(_ATTACKER_FIELDS[kind])))
                 if tid:
                     self._combat_loop.spent_npc_reactions.add(tid)
+                    if result.get("success") and str(action.get("spell_name")).lower() == "shield":
+                        self._combat_loop.shielded_npcs.add(tid)
 
     async def _drop_redelivered(self, actions: list) -> list:
         """Strip narration the players already heard this turn.

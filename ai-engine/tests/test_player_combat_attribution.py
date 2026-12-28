@@ -41,7 +41,7 @@ def table(monkeypatch):
     monkeypatch.setattr(playback, "stop_playback", AsyncMock())
     monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", 60)
     fight = SimpleNamespace(
-        spent_npc_reactions=set(), awaiting_pc=GRAZEN, is_running=True, turn_key=(1, 0), advance_pc_turn=MagicMock(), reaction_window_open=False,
+        spent_npc_reactions=set(), shielded_npcs=set(), awaiting_pc=GRAZEN, is_running=True, turn_key=(1, 0), advance_pc_turn=MagicMock(), reaction_window_open=False,
         reaction_declared=False, reaction_processed=asyncio.Event(), _log_round_actions=MagicMock(),
         _pc_tokens=[GRAZEN, BITI], _npc_tokens=[BANDIT, BANDIT_2, MAGE])
     tracker = MagicMock()

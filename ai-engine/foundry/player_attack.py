@@ -16,6 +16,9 @@ const targeted = new Set([...(game.users.get(%s)?.targets ?? [])].map(t => t.id)
 return (scene?.tokens.contents ?? []).filter(t => t.actor && !t.hidden).map(t => ({
     id: t.id, uuid: `Scene.${scene.id}.Token.${t.id}`, name: t.name, actorName: t.actor.name, hostile: t.disposition < 0,
     ac: t.actor.system?.attributes?.ac?.value ?? null, hp: t.actor.system?.attributes?.hp?.value ?? null,
+    actorUuid: t.actor.uuid,
+    shield: t.actor.items?.some(i => i.type === "spell" && i.name.toLowerCase() === "shield"
+        && i.system?.preparation?.prepared !== false && i.system?.prepared !== false),
     targeted: targeted.has(t.id)
 }));
 """
