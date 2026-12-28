@@ -34,7 +34,7 @@ _ATTACK_IS = re.compile(
 _BARE = re.compile(r"\W*(?:i\s+)?(?:got|rolled|roll)?\s*(?:an?\s+)?(?:dirty\s+)?(\d{1,2})(?:\s+total)?\W*", re.I)
 _NATURAL = re.compile(r"\bnat(?:ural)?\s+(\d{1,2})\b", re.I)
 _DICE_EXPRESSION = re.compile(r"\b\d*d\d+(?:\s*[+\-*/]\s*(?:\d*d\d+|\d+))*", re.I)
-_TYPED_DAMAGE = re.compile(r"\W*(?:i\s+)?(?:got|rolled|roll)?\s*\d+\s+(?:\w+\s+)?damage(?:,\s*done)?\W*", re.I)
+_TYPED_DAMAGE = re.compile(r"\W*(?:i\s+)?(?:got|rolled|roll)?\s*\d+\s+(?:\w+\s+)?damage(?:[,.!;]\s*done)?\W*", re.I)
 _DAMAGE_GIVEN = re.compile(r"\b\d+\s+(?:points?\s+of\s+)?(?:\w+\s+)?damage\b|\bdamage\s*(?:[:=]|is|was)\s*\d+", re.I)
 _OTHER_ROLL = re.compile(r"\b(?:check|sav(?:e|es|ing)|skill|ability|initiative)\b", re.I)
 
