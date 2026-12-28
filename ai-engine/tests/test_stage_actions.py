@@ -289,3 +289,22 @@ def test_start_encounter_without_ids_takes_only_those_in_the_fight():
     assert out["retry"] is True and "token_ids" in out["error"]
     run(ex.execute_start_encounter(token_ids=["pc", "near"], foundry=f))
     assert "hidden:false" in f.execute_js.await_args.args[0]        # whoever joins the fight steps out of hiding
+
+
+def test_scene_time_reads_legacy_flags_without_registered_scope():
+    import subprocess
+
+    app = SimpleNamespace(ambient_manager=MagicMock())
+    f = F(None)
+    f.execute_js = AsyncMock(side_effect=[{"result": {"indoor": True}}, {"result": True}])
+    out = run(ex.execute_set_time("night", app_state=app, foundry=f))
+    assert out["world_time_advanced"] and out["scene_darkness"] is None
+    script = f.execute_js.await_args_list[0].args[0]
+    subprocess.run(["node", "-e", """
+        const assert = require("node:assert/strict");
+        const read = new Function("canvas", process.argv[1]);
+        const scene = {getFlag() { throw Error("Flag scope ai-gm is not active"); }};
+        assert.deepEqual(read({scene}), {locked:false, indoor:false});
+        scene.flags = {"ai-gm": {darknessLocked:true, indoor:true}};
+        assert.deepEqual(read({scene}), {locked:true, indoor:true});
+    """, script], check=True)

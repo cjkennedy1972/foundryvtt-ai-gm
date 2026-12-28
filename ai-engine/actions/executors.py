@@ -1656,7 +1656,10 @@ async def execute_set_time(
     if foundry is not None:
         try:
             res = await foundry.execute_js(
-                "const s=canvas?.scene; return s ? {locked: !!(s.getFlag?.('ai-gm','darknessLocked') ?? s.flags?.['ai-gm']?.darknessLocked), indoor: !!(s.getFlag?.('ai-gm','indoor') ?? s.flags?.['ai-gm']?.indoor)} : null;"
+                # Legacy scene metadata survives even when ai-gm is not an active
+                # module. Foundry rejects getFlag for unregistered scopes.
+                "const s = canvas?.scene; const flags = s?.flags?.['ai-gm']; "
+                "return s ? {locked: !!flags?.darknessLocked, indoor: !!flags?.indoor} : null;"
             )
             info = res.get("result") if isinstance(res, dict) else None
             if not (isinstance(info, dict) and (info.get("locked") or info.get("indoor"))):
