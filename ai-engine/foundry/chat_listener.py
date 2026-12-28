@@ -2162,7 +2162,8 @@ class GameLoop:
         # Read before the pending state below is consumed.
         attack = self._reported_attack(content, key, user_id) if owner and user_id else None
         requested = re.search(r"\(requested check: (.*)\)", content)
-        separate_check = (self._pending_attack_turn == key or self._pending_damage_turn == (key, user_id)) and requested and not _answers(requested[1], "attack", "") and not attack
+        other_roll = player_attack.is_check_card(content) or (requested and not _answers(requested[1], "attack", ""))
+        separate_check = (self._pending_attack_turn == key or self._pending_damage_turn == (key, user_id)) and other_roll and not attack
         if owner and not separate_check:
             self._cancel_turn_end()
             answer = content.partition(" (")[0].strip()
@@ -2199,7 +2200,7 @@ class GameLoop:
         # A requested attack roll resolves accuracy only. The player may still
         # owe damage, even when the model responds with just flavour text.
         attack_answer = (
-            owner and not finishing and user_id and was_waiting and not damage_answer and self._pending_roll_turn is None
+            owner and not finishing and user_id and was_waiting and not other_roll and not damage_answer and self._pending_roll_turn is None
             and (self._pending_attack_turn == key or
                  re.search(r"(?:\(requested check: |rolled -?\d+.*? for )[^\n]*\b(?:attack|to hit)\b", content, re.I))
             and not re.search(r"\bdamage\b", content.partition("(requested check:")[0], re.I)

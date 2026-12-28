@@ -386,3 +386,17 @@ async def test_movement_distance_does_not_pay_pending_damage(monkeypatch):
     assert "damage for the previous hit" not in ll.model.call_args.kwargs["user_message"]
     assert not hp_writes(ll)
     loop.advance_pc_turn.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["Strength saving throw against Pushing Attack save", "Athletics check against Attack"])
+async def test_save_naming_attack_preserves_pending_strike(monkeypatch, label):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say(DECLARE)
+    message = f"Grazen rolled 14 for {label}."
+    assert pa.read_attack(message, False) is None
+    await ll.say(message)
+    ll.model.assert_called_once()
+    ll.foundry.execute_js.assert_not_awaited()
+    assert ll._pending_attack_turn == ll._turn_identity()
+    assert ll._pending_damage_turn is None

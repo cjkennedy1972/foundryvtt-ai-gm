@@ -146,6 +146,24 @@ def confirmed_survivor(results: List[Dict[str, Any]]) -> bool:
     return surviving_target_name(results) is not None
 
 
+_FALL = re.compile(r"\b(?:falls?|fell|drops?|collapses?)\s+(?:prone|to the (?:ground|floor|stone))\b", re.I)
+
+
+def _prone_survivors(results):
+    prone = set()
+    for row in results:
+        nested = row.get("result")
+        if not row.get("success") or (isinstance(nested, dict) and nested.get("success") is False):
+            continue
+        if str(row.get("condition")).lower() == "prone" and row.get("actor_uuid"):
+            if row.get("type") == "apply_condition":
+                prone.add(row["actor_uuid"])
+            elif row.get("type") == "remove_condition":
+                prone.discard(row["actor_uuid"])
+    return [surviving_target_name([r]) for r in results
+            if r.get("actor_uuid") in prone and (result_hp_after(r) or 0) > 0]
+
+
 def guard_narration_text(text: str, results: List[Dict[str, Any]]) -> str:
     """Strip defeat claims from *text* when a result proves survival.
 
@@ -162,7 +180,13 @@ def guard_narration_text(text: str, results: List[Dict[str, Any]]) -> str:
     # A second creature can legitimately fall in the same volley.
     fallen = [r.get("targetName") or r.get("target_name") or (r["result"].get("targetName") if isinstance(r.get("result"), dict) else None)
               for r in results if result_hp_after(r) == 0]
-    kept = [s for s in sentences if not implies_defeat(s) or any(
+    prone = _prone_survivors(results)
+
+    def confirmed_fall(sentence):
+        return (prone and not implies_defeat(_FALL.sub("", sentence))
+                and any(not name or re.search(rf"\b{re.escape(name)}\b", sentence, re.I) for name in prone))
+
+    kept = [s for s in sentences if not implies_defeat(s) or confirmed_fall(s) or any(
         name and re.search(rf"\b{re.escape(name)}\b", s, re.I) for name in fallen)]
     if len(kept) == len(sentences):
         return text
@@ -170,7 +194,7 @@ def guard_narration_text(text: str, results: List[Dict[str, Any]]) -> str:
         return " ".join(kept)
     name = surviving_target_name(results)
     subject = f"**{name}**" if name else "The target"
-    return f"{subject} is still standing."
+    return f"{subject} is still alive." if prone else f"{subject} is still standing."
 
 
 def guard_actions(actions: List[Dict[str, Any]], results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

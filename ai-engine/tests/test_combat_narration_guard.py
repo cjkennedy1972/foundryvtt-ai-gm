@@ -260,3 +260,15 @@ def test_mixed_foundry_hp_writes_retain_defeat():
     results = [{"type": "update_hp", "actor_uuid": name, "result": {"targetName": name, "results": [
         {"attribute": "system.attributes.hp.value", "newValue": hp}]}} for name, hp in [("Goblin", 0), ("Bandit", 12)]]
     assert guard_narration_text("The goblin dies. The bandit dies.", results) == "The goblin dies."
+
+
+def test_confirmed_prone_allows_falling_but_not_death():
+    hit = {"type": "update_hp", "actor_uuid": "Actor.b", "targetName": "Bandit", "hp_after": 12}
+    prone = {"type": "apply_condition", "actor_uuid": "Actor.b", "condition": "prone", "success": True}
+    fall = "The Bandit falls to the ground."
+    assert guard_narration_text(fall, [hit, prone]) == fall
+    assert guard_narration_text(fall + " He dies.", [hit, prone]) == fall
+    assert guard_narration_text("The Bandit falls to the ground and dies.", [hit, prone]) == "**Bandit** is still alive."
+    for changed in (dict(actor_uuid="Actor.a"), dict(success=False), dict(result={"success": False})):
+        assert guard_narration_text(fall, [hit, {**prone, **changed}]) != fall
+    assert guard_narration_text(fall, [hit, prone, dict(prone, type="remove_condition")]) != fall

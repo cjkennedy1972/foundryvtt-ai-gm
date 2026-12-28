@@ -42,8 +42,14 @@ class Attack(NamedTuple):
 
 def _is_attack(label: str) -> bool:
     """A card's damage roll can carry the word attack too ("Sneak Attack damage")."""
-    return bool(re.search(r"\battack|\bto hit\b", label, re.I)
+    return bool(not _OTHER_ROLL.search(label) and re.search(r"\battack|\bto hit\b", label, re.I)
                 and (not re.search(r"\bdamage\b", label, re.I) or re.search(r"\battack and damage\b", label, re.I)))
+
+
+def is_check_card(content: str) -> bool:
+    """A save or check can name the attack that triggered it."""
+    labels = [m[3] or "" for m in _CLAUSE.finditer(_NOTE.sub("", content))]
+    return bool(labels) and all(_OTHER_ROLL.search(label) for label in labels)
 
 
 def read_attack(content: str, due: bool) -> Optional[Attack]:
@@ -66,6 +72,8 @@ def read_attack(content: str, due: bool) -> Optional[Attack]:
         # A single ruling cannot represent multiple strikes or pair their damage.
         # Let the normal turn processor see the complete batch instead.
         return attacks[0] if len(attacks) == 1 else None
+    if is_check_card(text):
+        return None
     typed = _TO_HIT.search(text) or _ATTACK_IS.search(text) or (_BARE.fullmatch(text) if due else None)
     if due and not typed and declares_attack_roll(text):
         typed = re.search(r"\s[-–—]\s*(\d{1,2})[.!]?$", text)
