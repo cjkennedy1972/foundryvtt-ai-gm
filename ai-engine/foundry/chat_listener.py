@@ -56,7 +56,7 @@ from state.models import GameMode
 from state.tracker import GameStateTracker
 from persistence.db import Database
 from config import settings
-from foundry import map_brief
+from foundry import map_brief, player_attack
 from foundry.stage import list_doors
 from foundry.turn_context import Block, _same_actor, characters_in_play, creatures_named, fit_blocks, maps_in_reach
 from utils.tasks import spawn
@@ -333,6 +333,31 @@ def _unresolved_attack(actions: list) -> bool:
         and not re.search(r"\b(?:miss(?:es|ed)?|fails? to hit|(?:bolt|arrow|shot|attack|strike|swing|projectile|blade|it)\s+(?:goes|went|flies|flew) wide|falls short)\b", action.get("text") or "", re.I)
         for action in actions
     )
+
+
+def _roll_asked_for(actions: list, results: list) -> str:
+    """What the GM just asked a player to roll: "attack", "other" (a check, a save), or "" if it did not say."""
+    texts = [a.get("text") or a.get("question") for a in actions if isinstance(a, dict)]
+    kinds = set()
+    for result in results:
+        if not isinstance(result, dict) or result.get("success") is False:
+            continue
+        if result.get("deferred_to_player") and result.get("type") != "roll":
+            kinds.add("attack" if result.get("type") == "attack_with_item" else "other")
+        elif result.get("type") == "prompt_player":     # a corrective retry carries its question only here
+            try:
+                texts.append(json.loads((result.get("_audit") or {}).get("params") or "{}").get("question"))
+            except (ValueError, AttributeError):
+                pass
+    for text in texts:
+        text = str(text or "").replace("*", "")
+        for match in _ROLL_REQUEST.finditer(text):
+            sentence = re.split(r"[.!?\n]", text[match.start():].lstrip(" .!?\n"))[0]
+            if re.search(r"\b(?:attack(?!\s+damage)|to hit)\b", sentence, re.I):
+                kinds.add("attack")
+            elif re.search(r"\b(?:check|sav(?:e|ing)|damage)\b", sentence, re.I):
+                kinds.add("other")
+    return "attack" if "attack" in kinds else "other" if kinds else ""
 
 
 def _awaiting_player_roll(actions: list, results: list, character: str, user_id: str, players=()) -> bool:
@@ -625,6 +650,10 @@ class GameLoop:
         self._pending_damage_turn = None
         self._pending_attack_turn = None
         self._pending_roll_turn = None
+        # What the current PC has said this turn (their words name the target), and how their last attack ended.
+        self._attack_words: tuple = (None, [])
+        self._attack_hit: Optional[tuple] = None      # (turn, target) of the hit whose damage is owed
+        self._missed_turn = None
         # Monotonic time of the last proactive beat (idle OR pacing-interval),
         # so the two triggers can't fire back-to-back and double-nudge.
         self._last_proactive_beat_at: float = 0.0
@@ -2031,6 +2060,62 @@ class GameLoop:
 
         self._turn_end_task = asyncio.create_task(end_turn())
 
+    def _reported_attack(self, content: str, key: tuple, user_id: str) -> Optional[player_attack.Attack]:
+        """The attack roll in the acting player's message, if there is one. Also keeps their words for the target."""
+        said_on, said = self._attack_words
+        self._attack_words = (key, [*(said if said_on == key else []), _PRIVATE_NOTE.sub("", content)])
+        asked = re.search(r"\(requested check: (.*)\)", content)
+        d20 = bool(re.search(r"\brolled .*d20\b", content, re.I))
+        if self._pending_roll_turn == key:
+            due = self._pending_attack_turn == key or (d20 and self._pending_damage_turn == (key, user_id))
+        else:
+            # The GM can forget to ask. A d20 thrown after the player declared an attack is that attack.
+            due = d20 and not asked and any(player_attack.declares_attack_roll(t) for t in self._attack_words[1][:-1])
+        due = due or bool(asked and _answers(asked[1], "attack", ""))
+        return player_attack.read_attack(content, due)
+
+    async def _rule_attack(self, attack: player_attack.Attack, user_id: str, active: Any) -> tuple:
+        """(hit, targets) from the live AC. hit is None when the target or its AC cannot be settled."""
+        try:
+            creatures = await player_attack.live_creatures(self.foundry, user_id)
+        except Exception as e:
+            logger.warning("[Combat] Could not read the target's AC: %s", e)
+            return None, []
+        targets = player_attack.pick_targets(creatures, self._attack_words[1], active if isinstance(active, dict) else {})
+        return player_attack.hits(attack, targets), targets
+
+    def _hit_target_note(self, key: tuple) -> str:
+        """Names the token that was hit, once, for the turn that applies its damage."""
+        hit, self._attack_hit = self._attack_hit, None
+        if not hit or hit[0] != key:
+            return ""
+        return f" The target is {hit[1].get('name')}: use actor_uuid {hit[1].get('uuid')}."
+
+    async def _announce_attack(self, line: str, content: str, speaker: str) -> None:
+        """Tell the table an engine ruling and keep it in the model's history and the session log."""
+        action = {"type": "narrate", "text": line}
+        results = []
+        try:
+            results, _ = await self._dispatch_narration_now(action)
+        except Exception:
+            logger.warning("Could not announce the attack result", exc_info=True)
+        history = getattr(self.llm, "_conversation_history", None)
+        if isinstance(history, list):
+            history.append({"role": "user", "content": _untrusted(f"[{speaker}]: {content}")})
+            history.append({"role": "assistant", "content": json.dumps({"actions": [action]})})
+        try:
+            await self._record_exchange(content, [action], speaker=speaker)
+            if self._on_results_callback:
+                await self._on_results_callback(results)
+        except Exception:
+            logger.warning("Could not record the attack result", exc_info=True)      # the turn must still move on
+
+    def _after_miss(self, finishing: bool, quiet: float) -> None:
+        if finishing:
+            self._combat_loop.advance_pc_turn()
+        else:
+            self._schedule_turn_end(quiet)
+
     async def _process_combat_input(
         self, content: str, speaker: str, game_state: str, extra_context: str, owner: bool = True
     ):
@@ -2058,17 +2143,23 @@ class GameLoop:
         owners = getattr(self.state_tracker.state, "player_actors", None)
         user_id = owners.get(character) if isinstance(owners, dict) else None
         was_waiting = self._pending_roll_turn == key
+        # Read before the pending state below is consumed.
+        attack = self._reported_attack(content, key, user_id) if owner and user_id else None
         if owner:
             self._cancel_turn_end()
             answer = content.partition(" (")[0].strip()
             if (finishing or _TYPED_ROLL.fullmatch(answer) or _ROLL_ANSWER.fullmatch(answer)
                     or re.search(r"\brolled -?\d+", content, re.I)):
                 self._pending_roll_turn = None
+        # Its own ruling below decides what is still owed.
+        if attack:
+            self._pending_attack_turn = self._pending_roll_turn = None
+        damage_due = self._attack_hit is not None and self._attack_hit[0] == key and bool(re.search(r"\d", content))
         # Scope damage to the active combatant and turn. A normal Foundry
         # damage die (e.g. 1d6) deliberately bypasses the d20 check queue.
         damage_answer = (
-            owner and not finishing and was_waiting and self._pending_roll_turn is None
-            and self._pending_damage_turn == (key, user_id)
+            owner and (not finishing or damage_due) and was_waiting and self._pending_roll_turn is None
+            and not attack and self._pending_damage_turn == (key, user_id)
             and not re.search(r"\bd20\b|\d+d20\b|\bto hit\b", content, re.I)
         )
         if owner and (self._pending_damage_turn != (key, user_id) or self._pending_roll_turn is None):
@@ -2078,6 +2169,7 @@ class GameLoop:
             extra_context += (
                 "\nThe player supplied damage for the preceding hit. Apply that damage "
                 "to the previously attacked target using update_hp. Do not roll again."
+                + self._hit_target_note(key)
             )
         # A requested attack roll resolves accuracy only. The player may still
         # owe damage, even when the model responds with just flavour text.
@@ -2090,6 +2182,62 @@ class GameLoop:
         )
         if owner and self._pending_roll_turn is None:
             self._pending_attack_turn = None
+        attack_answer = attack_answer or bool(attack and not attack.damage and not finishing)
+        turn = self._combat_turn if owner and self._combat_turn is not None else {}
+        if attack_answer or (attack and not attack.damage):
+            turn["unrolled_damage"] = "answered"
+        elif (owner and not attack and not damage_answer and _intends_to_roll(content)
+              and player_attack.declares_attack_roll(content)):
+            turn["unrolled_damage"] = "declared"
+        if owner and not attack and self._missed_turn == key:
+            if player_attack.only_damage(content):
+                await self._announce_attack("That attack missed, so its damage does not apply.", content, speaker)
+                if self._turn_identity() == key:
+                    self._after_miss(finishing, quiet)
+                return
+            if _TYPED_ROLL.fullmatch(answer):
+                turn["unrolled_damage"] = "answered"      # a bare number after a miss is not damage either
+            self._missed_turn = None      # they have moved on to something else
+        hit = None
+        if attack:
+            hit, targets = await self._rule_attack(attack, user_id, active)
+            if self._turn_identity() != key:
+                logger.info("Ignoring an attack roll from %s: the turn ended while it was being checked", speaker)
+                return
+        if hit is not None:
+            name = targets[0].get("name") if len({t.get("name") for t in targets}) == 1 else ""
+            whom = f" **{name}**" if name else ""
+            self._attack_hit = (key, targets[0]) if hit and len(targets) == 1 else None
+            self._missed_turn = None if hit else key
+            attack_answer = False
+            if hit and attack.damage:
+                damage_answer = True
+                extra_context += (
+                    f"\nThe engine checked this attack against the target's live AC: it hits{whom}. The player also "
+                    "rolled the damage. Apply exactly that damage using update_hp. Do not roll again."
+                    + self._hit_target_note(key))
+            else:
+                turn["unrolled_damage"] = "answered"
+                if hit:
+                    finishing = False      # a hit still owes its damage, even after "done"
+                    self._pending_damage_turn = (key, user_id)
+                    self._pending_roll_turn = key
+                    critical = " It is a critical hit: roll the damage dice twice." if attack.natural == 20 else ""
+                    line = f"{character}'s attack hits{whom}.{critical} {character}, roll damage now."
+                else:
+                    line = f"{character}'s attack misses{whom}."
+                only_roll = (content.startswith(f"{speaker} rolled ") or _TYPED_ROLL.fullmatch(answer)
+                             or _ROLL_ANSWER.fullmatch(answer))
+                await self._announce_attack(line, content, speaker)
+                if only_roll:
+                    # Nothing is left for the model to decide, so it gets no chance to contradict the roll.
+                    if not hit and self._turn_identity() == key:
+                        self._after_miss(finishing, quiet)
+                    return
+                extra_context += (
+                    f"\nThe engine has already resolved this attack roll and told the table: {line} "
+                    "Do not repeat, contradict or narrate the attack, and apply no damage. "
+                    "Resolve only whatever else the player's message says.")
         if attack_answer:
             extra_context += (
                 "\nThe player supplied an attack total. Compare it with the target AC. "
@@ -2111,9 +2259,12 @@ class GameLoop:
             if owner and not finishing and self._turn_identity() == key:
                 # The player's own word holds the turn too: the GM model can forget to ask for the roll.
                 declared = _intends_to_roll(content) and not _rolled_for_player(results, character)
-                if declared and re.search(r"\b(?:attack|to hit|swing|shoot|fire|strike)\b", content, re.I) and not re.search(r"\bdamage\b", content, re.I):
+                awaiting = _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ())
+                asked_for = _roll_asked_for(actions, results) if awaiting else ""
+                if asked_for == "attack" or (
+                        (declared or awaiting) and not asked_for and player_attack.declares_attack_roll(content)):
                     self._pending_attack_turn = key
-                if declared or _awaiting_player_roll(actions, results, character, user_id, owners if isinstance(owners, dict) else ()):
+                if declared or awaiting:
                     self._pending_roll_turn = key
                     if attack_answer and any(
                         _requests_damage(a.get("text") or "")
@@ -3423,6 +3574,16 @@ class GameLoop:
             found = _combatants_named(identifier, everyone)
             ids = {t.get("id") for t in group}
             return bool(found) and all(t.get("id") in ids for t in found)
+
+        if turn.get("unrolled_damage"):
+            # The player has rolled no damage yet, so any harm to their target is made up. An answered attack
+            # is settled as well: the model may not roll it again.
+            rerolls = ("attack_with_item", "roll") if turn["unrolled_damage"] == "answered" else ()
+            made_up = [a for a in actions if a.get("type") in rerolls or (
+                a.get("type") == "update_hp" and _is_damage(a) and not among(a.get("actor_uuid"), party))]
+            for action in made_up:
+                logger.warning("[Combat] Dropped %s from a player turn: no damage has been rolled", action.get("type"))
+            actions = [a for a in actions if not any(a is dropped for dropped in made_up)]
 
         def retreated():
             moves = [*((a.get("type"), a) for a in actions), *landed]

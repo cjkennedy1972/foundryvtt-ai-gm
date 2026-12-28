@@ -1,0 +1,226 @@
+"""A player's attack roll is settled by the engine from the target's live AC, never by the model.
+
+Regressions from playtest/reports/dragonlance-20261227-1956.md: 15 vs AC 12 was narrated as a hit with no damage
+prompt and the turn advanced; 11 vs AC 12 still took 7 HP that nobody rolled.
+"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from config import settings
+from foundry import player_attack as pa
+from foundry.chat_listener import ChatListener
+
+GRAZEN = {"id": "pc", "name": "Grazen", "actorUuid": "Actor.pc", "disposition": 1}
+BANDIT = {"id": "b1", "name": "Bandit", "actorUuid": "Actor.bandit", "disposition": -1, "hp": 11}
+
+
+def creature(id="b1", name="Bandit", ac=12, hp=11, hostile=True, targeted=False):
+    return {"id": id, "uuid": f"Scene.s.Token.{id}", "name": name, "ac": ac, "hp": hp,
+            "hostile": hostile, "targeted": targeted}
+
+
+PC = creature("pc", "Grazen", 16, 20, hostile=False)
+
+
+def table(creatures=None, quiet=8.0, monkeypatch=None):
+    """A listener on Grazen's turn, with the real model-to-dispatch path and a scripted model."""
+    monkeypatch.setattr(settings, "combat_pc_turn_quiet_seconds", quiet)
+    loop = SimpleNamespace(
+        awaiting_pc=GRAZEN, is_running=True, turn_key=(2, 0), _encounter_id="e", advance_pc_turn=MagicMock(),
+        reaction_window_open=False, reaction_declared=False, reaction_processed=asyncio.Event(),
+        _pc_tokens=[GRAZEN], _npc_tokens=[BANDIT], spent_npc_reactions=set(), _log_round_actions=MagicMock())
+    tracker = MagicMock()
+    tracker.state = SimpleNamespace(mode="combat", player_actors={"Grazen": "chris"})
+    ll = ChatListener(foundry=MagicMock(), llm=MagicMock(), dispatcher=MagicMock(), state_tracker=tracker,
+                      db=MagicMock(), combat_loop=loop)
+    ll.foundry.execute_js = AsyncMock(return_value={"result": [PC, *(creatures or [creature()])]})
+    ll.foundry.chat_message = AsyncMock(return_value={"success": True})
+    ll.narrative_sink = SimpleNamespace(narration=AsyncMock())
+    ll.llm._conversation_history = []
+    ll.llm.generate = AsyncMock(return_value={"actions": []})
+    ll._referee.adjudicate_batch = AsyncMock(
+        side_effect=lambda actions: [SimpleNamespace(approved=True, action=a, reason="") for a in actions])
+    ll.ran = []
+
+    async def execute(actions):
+        ll.ran.extend(actions)
+        return [{"type": a["type"], "success": True} for a in actions]
+
+    ll.dispatcher.execute_batch = AsyncMock(side_effect=execute)
+    ll._record_exchange = AsyncMock()
+    ll._record_actions = AsyncMock()
+    ll._place_referenced_combatants = AsyncMock()
+    ll._record_action_resolved_events = AsyncMock()
+    ll._handle_generated_npcs = AsyncMock()
+    ll._update_immersion_state = AsyncMock()
+    ll._schedule_turn_end = MagicMock()
+    ll.model = MagicMock()
+
+    async def say(content, reply=()):
+        async def stream(**kwargs):
+            ll.model(**kwargs)
+            yield json.dumps({"actions": list(reply)})
+
+        ll.llm.generate_stream = stream
+        ll.model.reset_mock()
+        ll.ran.clear()
+        ll._begin_combat_turn(content, [{"author": {"id": "chris"}}], True)
+        await ll._process_combat_input(content, "Grazen", "S", "C")
+        return [a["text"] for a in ll.ran if a["type"] == "narrate"]
+
+    ll.say = say
+    return ll, loop
+
+
+FABRICATED = [{"type": "narrate", "text": "The blade bites deep."},
+              {"type": "update_hp", "actor_uuid": "Bandit", "damage": 7}]
+DECLARE = "I swing my sword at the Bandit. I'll roll attack and damage."
+
+
+def hp_writes(ll):
+    return [a for a in ll.ran if a["type"] == "update_hp"]
+
+
+@pytest.mark.asyncio
+async def test_hit_prompts_for_damage_and_holds_the_turn(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+    await ll.say(DECLARE, [{"type": "narrate", "text": "You close in."}])
+    said = await ll.say("Grazen rolled 15 for 1d20 + 5.", FABRICATED)
+    assert said == ["Grazen's attack hits **Bandit**. Grazen, roll damage now."]
+    ll.model.assert_not_called()
+    assert not hp_writes(ll)
+    assert ll._pending_roll_turn == ll._turn_identity()
+    ll._schedule_turn_end.assert_not_called()
+    loop.advance_pc_turn.assert_not_called()
+
+    await ll.say("Grazen rolled 8 for 1d8 + 3.", [{"type": "update_hp", "actor_uuid": "Scene.s.Token.b1", "damage": 8}])
+    assert "Scene.s.Token.b1" in ll.model.call_args.kwargs["extra_context"]
+    assert [a["damage"] for a in hp_writes(ll)] == [8]
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+
+@pytest.mark.asyncio
+async def test_miss_applies_no_damage_even_when_the_damage_die_follows(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say(DECLARE)
+    # The stale exploration check from the report must not turn the attack into a Perception success.
+    said = await ll.say("Grazen rolled 11 for Hand Crossbow attack (requested check: Perception (private DC 10)).", FABRICATED)
+    assert said == ["Grazen's attack misses **Bandit**."]
+    assert not hp_writes(ll)
+    ll._schedule_turn_end.assert_called_once_with(8.0)
+
+    said = await ll.say("Grazen rolled 7 for 1d6 + 3.", FABRICATED)
+    assert "does not apply" in said[0] and not hp_writes(ll)
+    ll.model.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["Can I roll attack and damage?", "I attack the bandit."])
+async def test_gm_request_makes_a_bare_d20_the_attack(content, monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say(content, [{"type": "narrate", "text": "Yes. Roll your attack and damage."}])
+    assert "hits" in (await ll.say("Grazen rolled 12 for 1d20 + 5."))[0]
+
+
+@pytest.mark.asyncio
+async def test_a_requested_check_is_not_mistaken_for_the_attack(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say(DECLARE, [{"type": "narrate", "text": "First, make a Dexterity save."}])
+    await ll.say("Grazen rolled 15 for 1d20 + 5.", [])
+    ll.model.assert_called_once()
+    ll.foundry.execute_js.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_declaring_a_roll_cannot_already_cost_the_target_hp(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say(DECLARE, FABRICATED)
+    assert not hp_writes(ll)
+
+
+@pytest.mark.asyncio
+async def test_attack_and_damage_in_one_message(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say("22 to hit, 8 damage", [{"type": "update_hp", "actor_uuid": "Bandit", "damage": 8}])
+    assert len(hp_writes(ll)) == 1
+    ll._schedule_turn_end.assert_called_once()
+    assert await ll.say("9 to hit, 8 damage", FABRICATED) == ["Grazen's attack misses **Bandit**."]
+    assert not hp_writes(ll)
+
+
+@pytest.mark.asyncio
+async def test_the_rest_of_the_message_still_reaches_the_model(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+    move = {"type": "move_token", "token_id": "pc", "x": 1, "y": 1}
+    await ll.say("I got 15 to hit the bandit, then I step back. Done", [move, *FABRICATED[1:]])
+    assert [a["type"] for a in ll.ran] == ["narrate", "move_token"]
+    loop.advance_pc_turn.assert_not_called()      # the hit still owes its damage
+    assert ll._pending_damage_turn == (ll._turn_identity(), "chris")
+    await ll.say("6 damage, done", [{"type": "update_hp", "actor_uuid": "Bandit", "damage": 6}])
+    assert "damage for the previous hit" in ll.model.call_args.kwargs["user_message"]
+    loop.advance_pc_turn.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_unknown_ac_asks_the_player_and_never_invents_damage(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    ll.foundry.execute_js = AsyncMock(side_effect=RuntimeError("offline"))
+    await ll.say("Grazen rolled 15 for Longsword attack.", FABRICATED)
+    assert not hp_writes(ll)
+    assert ll.foundry.chat_message.await_args.kwargs["whisper"] == ["chris"]
+    assert ll._pending_roll_turn == ll._turn_identity()
+
+
+@pytest.mark.asyncio
+async def test_late_ruling_does_not_touch_the_next_turn(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+
+    async def slow(_):
+        loop.turn_key = (2, 1)
+        return {"result": [PC, creature()]}
+
+    ll.foundry.execute_js = slow
+    assert await ll.say("Grazen rolled 15 for Longsword attack.") == []
+    assert ll._pending_damage_turn is None and not ll._schedule_turn_end.called
+
+
+@pytest.mark.parametrize("text,due,expected", [
+    ("Biti rolled 11 for Hand Crossbow attack.", False, (11, None, False)),
+    ("Biti rolled 24 (natural 20) for 1d20 + 4.", True, (24, 20, False)),
+    ("Biti rolled 15 for Shortbow attack. Biti rolled 6 for Shortbow damage.", False, (15, None, True)),
+    ("Biti rolled 9 for Sneak Attack damage.", True, None),
+    ("Biti rolled 9 for 1d8 + 3.", True, None),
+    ("Biti rolled 14 for Dexterity save.", True, None),
+    ("15 (requested check: Roll attack and damage)", True, (15, None, False)),
+    ("15", False, None), ("nat 20", True, (20, 20, False)), ("nat 12", True, None),
+    ("I roll my attack: 18", False, (18, None, False)), ("I attack 2 bandits", False, None),
+    ("I have +5 to hit", False, None), ("I'll roll my 2 attacks next time. Done.", True, None),
+])
+def test_reading_the_attack_roll(text, due, expected):
+    assert pa.read_attack(text, due) == expected
+
+
+@pytest.mark.parametrize("said,creatures,ids", [
+    (["I shoot the bandit"], [creature(), creature("c", "Bandit Captain", 15)], ["b1"]),
+    (["I shoot the bandit captain"], [creature(), creature("c", "Bandit Captain", 15)], ["c"]),
+    (["I shoot the captain"], [creature(), creature("c", "Bandit Captain", 15)], ["c"]),
+    (["I attack the bandit", "Rovina, cover me!"], [creature(), creature("r", "Rovina", hostile=False)], ["b1"]),
+    (["I attack the bandit"], [creature(), creature("b2", targeted=True)], ["b2"]),
+    (["I attack the bandit"], [creature(), creature("b2")], ["b1", "b2"]),
+    (["I attack"], [creature(hp=0), creature("w", "Wolf")], ["w"]),
+    (["I attack"], [creature(), creature("w", "Wolf")], []),
+])
+def test_picking_the_target(said, creatures, ids):
+    assert [c["id"] for c in pa.pick_targets([PC, *creatures], said, GRAZEN)] == ids
+
+
+@pytest.mark.parametrize("total,natural,acs,expected", [
+    (12, None, [12], True), (11, None, [12], False), (5, 20, [30], True), (30, 1, [5], False),
+    (13, None, [12, 12], True), (13, None, [12, 15], None), (13, None, [None], None), (13, None, [], None)])
+def test_hit_rule(total, natural, acs, expected):
+    assert pa.hits(pa.Attack(total, natural, False), [creature(ac=ac) for ac in acs]) is expected
