@@ -1283,7 +1283,7 @@ class GameLoop:
                 return
 
             prologue_interrupt = getattr(self.foundry, "_prologue_interrupt_event", None)
-            if isinstance(prologue_interrupt, asyncio.Event) and not prologue_interrupt.is_set():
+            if not is_roll and content.startswith("/npc ") and isinstance(prologue_interrupt, asyncio.Event):
                 prologue_interrupt.set()
 
             epoch = self._turn_epoch
@@ -1324,9 +1324,8 @@ class GameLoop:
             # immediately so idle doesn't fire while we're building context
             # or waiting on the LLM. Holding the turn lock for the whole turn
             # serialises against any in-flight pacing/idle beat.
-            # Also cancel any in-progress TTS playback (barge-in).
+            # Ordinary replies must leave the entire table’s speech queue intact.
             self._reset_idle_timer()
-            await playback.stop_playback(self.foundry)
             if epoch != self._turn_epoch:
                 return
             self._player_message_count += 1
@@ -4309,6 +4308,21 @@ class GameLoop:
 
                     if interrupt_event.is_set():
                         return  # Yield the lock to the player who interrupted.
+
+                elif not _returning and not prologue_entry:
+                    # Imported campaigns can have authored panels without a deployed journal.
+                    manifest = getattr(self._campaign_loader, "_campaign_data", None)
+                    intro = manifest.get("prologue") if isinstance(manifest, dict) else None
+                    panels = intro.get("panels") if isinstance(intro, dict) else None
+                    spoken = []
+                    for panel in panels if isinstance(panels, list) else []:
+                        body = panel.get("body") if isinstance(panel, dict) else None
+                        if isinstance(body, str) and body.strip():
+                            await self.narrative_sink.narration(body, speaker="GM")
+                            if playback.is_active():
+                                await playback.narrate(body, self.foundry)
+                            spoken.append(body)
+                    prologue_summary = "\n".join(spoken)
 
                 # Pull live world data so the LLM knows the active scene and
                 # which player actors to place. Failures are non-fatal.

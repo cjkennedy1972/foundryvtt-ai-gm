@@ -426,3 +426,16 @@ def test_interrupted_opening_yields_to_player(monkeypatch):
     run(ll._run_proactive_action("session_start"))
     ll.llm.generate.assert_not_awaited()
     assert not isinstance(getattr(ll.foundry, "_prologue_interrupt_event", None), asyncio.Event)
+
+
+def test_imported_opening_reads_panels_without_journal(monkeypatch):
+    ll = _proactive()
+    _opening(ll, scenes=[], scene_js=None)
+    ll._campaign_loader = MagicMock()
+    ll._campaign_loader._campaign_data = {"prologue": {"panels": [{"body": "Welcome to Krynn."}]}}
+    monkeypatch.setattr(cl.playback, "is_active", lambda: True)
+    monkeypatch.setattr(cl.playback, "narrate", AsyncMock())
+    run(ll._run_proactive_action("session_start"))
+    ll.narrative_sink.narration.assert_any_await("Welcome to Krynn.", speaker="GM")
+    cl.playback.narrate.assert_any_await("Welcome to Krynn.", ll.foundry)
+    assert "Welcome to Krynn." in ll.llm.generate.await_args.kwargs["user_message"]

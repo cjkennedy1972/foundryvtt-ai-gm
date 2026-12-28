@@ -51,7 +51,10 @@ def test_single_active_player_bypasses_debounce_entirely():
     listener._run_turn.assert_called_once_with("I check the door.", "Alice")
 
 
-def test_two_active_players_get_batched_into_one_turn():
+def test_two_active_players_get_batched_into_one_turn(monkeypatch):
+    stop = AsyncMock()
+    monkeypatch.setattr("foundry.chat_listener.playback.stop_playback", stop)
+
     async def scenario():
         listener = _make_listener()
         # Seed two distinct active speakers first (each alone still runs
@@ -70,6 +73,7 @@ def test_two_active_players_get_batched_into_one_turn():
 
         listener._run_turn.assert_called_once()
         content, speaker = listener._run_turn.call_args[0]
+        stop.assert_not_awaited()
         assert speaker == "Table"
         assert "I check the door." in content
         assert "I ready my bow." in content

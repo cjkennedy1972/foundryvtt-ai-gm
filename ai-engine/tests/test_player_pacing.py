@@ -335,7 +335,7 @@ async def test_non_owner_done_does_not_interrupt_table_audio(monkeypatch):
     ("Pass", False, False),
     ("I cast Shield. Done", False, True),
 ])
-async def test_combat_audio_interruption_respects_owner_and_reactions(monkeypatch, content, owner, processed):
+async def test_combat_replies_preserve_audio_and_respect_owner_and_reactions(monkeypatch, content, owner, processed):
     listener, loop = _combat_listener(awaiting=owner)
     loop.reaction_window_open = not owner
     listener.state_tracker.state.mode = "combat"
@@ -347,7 +347,7 @@ async def test_combat_audio_interruption_respects_owner_and_reactions(monkeypatc
     await listener.handle_message({"content": content, "speaker": {"alias": "Chris"}, "author": {"id": "u-chris"}})
     assert loop.reaction_declared is (processed and not owner)
     if processed:
-        stop.assert_awaited_once()
+        stop.assert_not_awaited()
         listener._run_turn.assert_awaited_once()
         assert listener._run_turn.await_args.kwargs.get("owner", True) is owner
     else:
