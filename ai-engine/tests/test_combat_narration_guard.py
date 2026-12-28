@@ -212,3 +212,25 @@ async def test_audio_gets_the_same_guarded_text_as_chat():
     assert chat_text == audio_text == "The target is still standing."
     assert not implies_defeat(audio_text)
     mock_spawn.assert_called_once()
+
+
+@pytest.mark.parametrize("before,after", [(None, 70), (78, 0), (5, 70)])
+def test_confirmed_token_write_beats_missing_or_stale_pre_read(before, after):
+    result = dict(SURVIVED[0], hp_before=before, result={"success": True, "results": [
+        {"attribute": "system.attributes.hp.value", "newValue": after},
+    ]})
+    assert result_hp_after(result) == after
+    assert confirmed_survivor([result]) == (after > 0)
+
+
+def test_last_confirmed_hit_controls_survival():
+    lethal = dict(SURVIVED[0], hp_before=70, damage=70)
+    assert guard_narration_text("The Bandit falls.", [*SURVIVED, lethal]) == "The Bandit falls."
+    failed = dict(lethal, result={"success": False})
+    assert confirmed_survivor([*SURVIVED, failed])
+
+
+def test_successive_item_hits_use_final_token_hp():
+    hit = {"type": "attack_with_item", "target_token_id": "t", "targetHpAfter": 4}
+    assert not confirmed_survivor([hit, dict(hit, targetHpAfter=0)])
+    assert confirmed_survivor([hit, dict(hit, target_token_id="other", targetHpAfter=0)])

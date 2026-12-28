@@ -89,6 +89,14 @@ def result_hp_after(result: Any) -> Optional[float]:
     if result.get("hit") is False:
         return None
     nested = result.get("result") if isinstance(result.get("result"), dict) else {}
+    if nested.get("success") is False:
+        return None
+    if result.get("type") == "update_hp":
+        # Foundry returns the value it wrote. A pre-read may have raced
+        # another update or failed entirely for an unlinked token.
+        for change in nested.get("results") or []:
+            if isinstance(change, dict) and change.get("attribute") == "system.attributes.hp.value":
+                return _number(change.get("newValue"))
     for source in (result, nested):
         for key in ("targetHpAfter", "hp_after", "hpAfter"):
             value = _number(source.get(key))
@@ -112,9 +120,17 @@ def surviving_target_name(results: List[Dict[str, Any]]) -> Optional[str]:
     Returns an empty string when survival is proven but the result names
     no target, and None when no result proves survival.
     """
-    for result in results or []:
+    seen = set()
+    for result in reversed(results or []):
         hp_after = result_hp_after(result)
-        if hp_after is not None and hp_after > 0:
+        if hp_after is None:
+            continue
+        target = result.get("actor_uuid") if result.get("type") == "update_hp" else result.get("target_token_id")
+        if target:
+            if target in seen:
+                continue
+            seen.add(target)
+        if hp_after > 0:
             name = result.get("targetName") or result.get("target_name") or ""
             if not name and isinstance(result.get("result"), dict):
                 name = result["result"].get("targetName") or ""
