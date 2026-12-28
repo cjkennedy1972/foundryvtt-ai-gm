@@ -279,3 +279,46 @@ async def test_video_page_shared_between_still_and_narration():
     foundry = AsyncMock()
     await prologue._play_pages(foundry, AsyncMock(), {}, [video], None, None, None)
     assert "game.journal.constructor.show(page" in foundry.execute_js.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_shown_journal_is_filtered_even_if_bridge_returns_it():
+    foundry = AsyncMock()
+    foundry.execute_js.return_value = {"result": {"uuid": "JournalEntry.a", "shown": True}}
+    assert await pro.load_prologue_entry(foundry, "JournalEntry.a") is None
+
+
+@pytest.mark.asyncio
+async def test_video_failure_preserves_following_narration(monkeypatch):
+    foundry, say = AsyncMock(), AsyncMock()
+    foundry.execute_js.side_effect = RuntimeError("video unavailable")
+    monkeypatch.setattr(pro, "_dwell", AsyncMock())
+    pages = [{"type": "video", "uuid": "JournalEntry.a.JournalEntryPage.b"},
+             {"type": "text", "content": "<p>A letter arrives.</p>"}]
+    assert await pro._play_pages(foundry, say, {}, pages, None, None, None)
+    say.assert_awaited_once_with("A letter arrives.")
+
+
+@pytest.mark.asyncio
+async def test_interrupt_during_dwell_cancels_voice_and_skips_next_page(monkeypatch):
+    event = asyncio.Event()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def voice(text):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def interrupt(seconds, interrupt_event):
+        await started.wait()
+        interrupt_event.set()
+
+    monkeypatch.setattr(pro, "_dwell", interrupt)
+    say = AsyncMock()
+    pages = [{"type": "text", "content": text} for text in ("First", "Second")]
+    assert not await asyncio.wait_for(pro._play_pages(AsyncMock(), say, {}, pages, event, None, voice), 2)
+    assert stopped.is_set()
+    say.assert_awaited_once_with("First")

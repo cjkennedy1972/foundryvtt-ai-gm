@@ -230,3 +230,16 @@ async def test_reply_during_whisper_dispatch_joins_party(monkeypatch):
     await reply("b")
     await asyncio.wait_for(listener._input_batch_task, 1)
     listener._run_turn.assert_awaited_once_with("a: Ready\nb: Ready", "Table")
+
+
+@pytest.mark.asyncio
+async def test_reply_waiting_for_dispatch_expires_on_pause():
+    listener = _make_listener()
+    async with listener._turn_lock:
+        reply = asyncio.create_task(listener._handle_chat_event({
+            "speaker": "A", "author": {"id": "a"}, "message": "Ready", "type": "general"}))
+        await asyncio.sleep(0)
+        listener._turn_epoch += 1
+    await reply
+    listener._run_turn.assert_not_called()
+    assert not listener._pending_batch_inputs
