@@ -248,7 +248,7 @@ class SemanticIndexer:
         if self.cache:
             self.cache.clear()
 
-    async def replace_chunks(self, texts: List[str], sources: List[str], batch_size: int = 4):
+    async def replace_chunks(self, texts: List[str], sources: List[str], batch_size: int = 8):
         """Make the index hold exactly these chunks. add_chunks only ever
         appends, so a second campaign's lore sat beside the first's and an
         edited note kept its old text too. Embeds in batches; the provider's
@@ -260,14 +260,15 @@ class SemanticIndexer:
         vectors = self._reusable
         vectors.update(zip(self.chunks, self.embeddings))
         pending = list(dict.fromkeys(text for text in texts if text not in vectors))
+        max_batch = batch_size
+        deadline = getattr(self.provider, "index_timeout_seconds", None)
         offset = 0
         singleton_timeout = False
         while offset < len(pending) and revision == self._revision:
             batch = pending[offset:offset + batch_size]
             try:
                 # Split stalled batches before the SDK retries the same payload.
-                # Give single notes the full provider timeout before skipping.
-                async with asyncio.timeout(5 if len(batch) > 1 else None):
+                async with asyncio.timeout(deadline):
                     results = await self.provider.embed(batch)
             except TimeoutError:
                 if len(batch) <= 1:
@@ -284,6 +285,8 @@ class SemanticIndexer:
             singleton_timeout = False
             vectors.update((t, v) for t, v in zip(batch, results) if v)
             offset += len(batch)
+            # A temporary outage should not throttle the rest of the vault.
+            batch_size = min(max_batch, batch_size * 2)
         if revision != self._revision:
             return  # hidden or replaced meanwhile; this lore is stale
         kept = [(t, s, vectors[t]) for t, s in zip(texts, sources) if vectors.get(t)]
@@ -322,7 +325,11 @@ class SemanticIndexer:
         revision = self._revision
 
         # Embed query
-        embeddings = await self.provider.embed([query_text])
+        try:
+            async with asyncio.timeout(2):
+                embeddings = await self.provider.embed([query_text])
+        except TimeoutError:
+            return []
         if not embeddings or not embeddings[0]:
             return []
 

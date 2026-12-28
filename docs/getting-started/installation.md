@@ -192,7 +192,7 @@ All settings are configured via `.env` (created from `.env.example`):
 | `GM_MAX_UNANSWERED_NUDGES` | `2` | Nudges with no reply before the GM waits quietly (`0` = no limit) |
 | `INPUT_BATCH_DEBOUNCE_SECONDS` | `6` | Seconds to wait before combining messages from several players (out of combat) |
 | `COMBAT_PC_TURN_QUIET_SECONDS` | `8` | A PC's turn ends on "end turn"/"done" or this much silence after their last message; only that player can end it (`0` = after their first message) |
-| `COMBAT_TURN_GAP_SECONDS` | `3` | Pause (after narration finishes) before an NPC acts |
+| `COMBAT_TURN_GAP_SECONDS` | `3` | Pause before an NPC acts. Background narration does not extend this pause. |
 | `COMBAT_REACTION_WINDOW_SECONDS` | `6` | Time a PC has to declare a reaction before an NPC attack on them resolves (`0` = off) |
 | `MAP_HIRES_SCALE` | `2` | Inactive: the detail pass is disabled (MPS deadlock), so maps are always 64 px/square |
 | `MAP_MUTED_PALETTE` / `MAP_CFG` | `true` / `5.0` | Muted, earthy D&D map palette and sampling CFG |

@@ -32,6 +32,8 @@ class OpenAIEmbeddings(EmbeddingProvider):
     """OpenAI embeddings API — OpenAI itself, or any compatible server
     (LocalAI, vLLM, llama.cpp) via base_url."""
 
+    index_timeout_seconds = 10.0
+
     def __init__(self, api_key: str, model: str = "text-embedding-3-small", base_url: Optional[str] = None):
         from openai import AsyncOpenAI
         self.model = model
@@ -201,6 +203,7 @@ class CachedEmbeddings(EmbeddingProvider):
 
     def __init__(self, provider: EmbeddingProvider, cache_dir: str = ".embedding_cache"):
         self.provider = provider
+        self.index_timeout_seconds = getattr(provider, "index_timeout_seconds", None)
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 

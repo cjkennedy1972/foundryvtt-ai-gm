@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import httpx
@@ -39,9 +40,34 @@ async def test_index_bounds_cold_requests_and_preserves_duplicate_sources(tmp_pa
     provider = OpenAIEmbeddings("unused")
     provider.embed = AsyncMock(side_effect=lambda batch: [[1., 0.]] * len(batch))
     index = SemanticIndexer(provider, tmp_path)
-    texts = list("abcdaef")
-    sources = list("1234567")
+    texts = list("abcdaefghi")
+    sources = list("1234567890")
     await index.replace_chunks(texts, sources)
-    assert [call.args[0] for call in provider.embed.await_args_list] == [list("abcd"), list("ef")]
+    assert [call.args[0] for call in provider.embed.await_args_list] == [list("abcdefgh"), ["i"]]
     assert index.chunks == texts
     assert [m["source"] for m in index.metadata] == sources
+
+
+@pytest.mark.asyncio
+async def test_stalled_request_splits_then_recovers_through_cache(tmp_path):
+    from vault.embeddings import CachedEmbeddings
+
+    calls = []
+
+    async def slow_once(batch):
+        calls.append(len(batch))
+        if len(calls) == 1:
+            await asyncio.Event().wait()
+        return [[1., 0.]] * len(batch)
+
+    provider = OpenAIEmbeddings("unused")
+    provider.embed = slow_once
+    provider.index_timeout_seconds = 0.1
+    index = SemanticIndexer(CachedEmbeddings(provider, tmp_path / "cache"), tmp_path)
+    texts = list("abcdefghijkl")
+    async with asyncio.timeout(3):
+        await index.replace_chunks(texts, texts)
+    assert calls == [8, 4, 8]
+    assert index.chunks == texts
+    provider.embed = AsyncMock(side_effect=TimeoutError)
+    assert await index.query("missing") == []

@@ -237,17 +237,10 @@ def test_there_is_a_pause_before_an_npc_acts(monkeypatch):
     assert asyncio.run(run()) >= 0.1
 
 
-def test_the_pause_waits_for_narration_to_finish_first(monkeypatch):
+def test_zero_gap_never_polls_background_speech(monkeypatch):
     monkeypatch.setattr(settings, "combat_turn_gap_seconds", 0)
-    states = iter([True, True, False])
-    monkeypatch.setattr(playback, "is_speaking", lambda: next(states, False))
-
-    async def run():
-        t0 = asyncio.get_running_loop().time()
-        await _loop()._turn_gap()
-        return asyncio.get_running_loop().time() - t0
-
-    assert asyncio.run(run()) >= 1.0           # two 0.5s polls
+    monkeypatch.setattr(playback, "is_speaking", lambda: pytest.fail("speech must not gate initiative"))
+    asyncio.run(_loop()._turn_gap())
 
 
 def test_no_reaction_window_for_attacks_on_npcs_or_when_it_is_off(monkeypatch):
