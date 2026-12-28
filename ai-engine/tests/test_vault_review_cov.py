@@ -382,3 +382,72 @@ def test_hnsw_add_items_failure_falls_back_to_linear(tmp_path, monkeypatch):
     idx._build_hnsw_index()
     assert idx.index is None
     assert [r.source for r in idx._search_linear([1.0, 0.0], 5)] == ["A"]
+
+
+@pytest.mark.parametrize("method", ["replace_chunks", "add_chunks"])
+def test_index_build_does_not_block_or_republish_hidden_lore(tmp_path, monkeypatch, method):
+    import threading
+
+    idx = SemanticIndexer(Provider(), str(tmp_path))
+    owner = threading.get_ident()
+    threads = []
+
+    class Index:
+        def __init__(self, **kwargs):
+            threads.append(threading.get_ident())
+
+        def init_index(self, **kwargs):
+            pass
+
+        def add_items(self, vectors, ids):
+            loop.call_soon_threadsafe(idx.hide)
+            hidden.wait(timeout=1)
+
+    monkeypatch.setitem(sys.modules, "hnswlib", types.SimpleNamespace(Index=Index))
+    hidden = threading.Event()
+    hide = idx.hide
+
+    def hide_now():
+        hide()
+        hidden.set()
+
+    monkeypatch.setattr(idx, "hide", hide_now)
+
+    async def exercise():
+        nonlocal loop
+        loop = asyncio.get_running_loop()
+        await getattr(idx, method)(["old"], ["campaign"])
+        assert threads and owner not in threads
+        assert not idx.chunks and idx.index is None
+        assert not (tmp_path / "embeddings.json").exists()
+
+    loop = None
+    run(exercise())
+
+
+def test_embedding_save_encodes_one_vector_at_a_time(tmp_path, monkeypatch):
+    idx = SemanticIndexer(Provider(), str(tmp_path))
+    vectors = [[0.1, 0.2], [0.3, 0.4]]
+    encode = json.dumps
+    rows = []
+
+    def record(value):
+        if isinstance(value, list):
+            rows.append(value)
+        return encode(value)
+
+    monkeypatch.setattr(ix.json, "dumps", record)
+    idx._save_index((["a", "b"], [{}, {}], vectors))
+    assert rows == vectors
+    assert json.loads((tmp_path / "embeddings.json").read_text()) == vectors
+
+
+def test_concurrent_appends_preserve_both_sources(tmp_path):
+    idx = SemanticIndexer(Provider(), str(tmp_path))
+
+    async def append():
+        await asyncio.gather(idx.add_chunks(["first"], ["a"]), idx.add_chunks(["second"], ["b"]))
+
+    run(append())
+    assert idx.chunks == ["first", "second"]
+    assert SemanticIndexer(Provider(), str(tmp_path)).metadata == [{"source": "a"}, {"source": "b"}]
