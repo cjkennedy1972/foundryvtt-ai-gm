@@ -224,3 +224,63 @@ def test_picking_the_target(said, creatures, ids):
     (13, None, [12, 12], True), (13, None, [12, 15], None), (13, None, [None], None), (13, None, [], None)])
 def test_hit_rule(total, natural, acs, expected):
     assert pa.hits(pa.Attack(total, natural, False), [creature(ac=ac) for ac in acs]) is expected
+
+
+@pytest.mark.asyncio
+async def test_miss_survives_delivery_and_callback_failures(monkeypatch):
+    ll, loop = table(quiet=0, monkeypatch=monkeypatch)
+    ll._dispatch_narration_now = AsyncMock(side_effect=ConnectionError())
+    ll._on_results_callback = AsyncMock(side_effect=TimeoutError())
+    ll.llm._conversation_history = None
+    await ll.say("Grazen rolled 11 for Hand Crossbow attack.", FABRICATED)
+    ll._on_results_callback.assert_awaited_once_with([])
+    ll._record_exchange.assert_awaited_once()
+    loop.advance_pc_turn.assert_called_once()
+    assert not hp_writes(ll)
+
+
+@pytest.mark.asyncio
+async def test_miss_blocks_typed_damage(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    await ll.say("Grazen rolled 11 for Hand Crossbow attack.")
+    assert "does not apply" in (await ll.say("7 piercing damage", FABRICATED))[0]
+    await ll.say("7", FABRICATED)
+    assert not hp_writes(ll)
+    assert ll._missed_turn is None
+
+
+@pytest.mark.asyncio
+async def test_missing_scene_does_not_imply_a_miss():
+    with pytest.raises(RuntimeError, match="creatures"):
+        await pa.live_creatures(SimpleNamespace(execute_js=AsyncMock(return_value={})), "chris")
+    aimed = creature(targeted=True)
+    assert pa.pick_targets([PC, aimed, creature("b2")], ["I shoot"], PC) == [aimed]
+
+
+@pytest.mark.asyncio
+async def test_non_owner_done_acknowledges_reaction_only(monkeypatch):
+    ll, loop = table(monkeypatch=monkeypatch)
+    loop.reaction_declared = True
+    await ll._process_combat_input("Done", "Biti", "", "", owner=False)
+    assert loop.reaction_processed.is_set()
+    loop.advance_pc_turn.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_missing_session_does_not_restore_stale_history(monkeypatch):
+    ll, _ = table(monkeypatch=monkeypatch)
+    ll._memory = AsyncMock()
+    ll.db.get_active_session_info = AsyncMock(side_effect=[ConnectionError(), None])
+    assert not await ll._played_before()
+    await ll._restore_history()
+    ll._memory.recent_messages.assert_not_awaited()
+
+
+def test_survival_requires_numeric_hp_and_preserves_neutral_prose():
+    from foundry.narration_guard import guard_narration_text, result_hp_after
+
+    result = {"type": "update_hp", "result": {"results": [{"attribute": "other"}]}, "hp_after": True}
+    assert result_hp_after(result) is None
+    result["hp_after"] = 6
+    line = "The Bandit staggers.  The blade glints."
+    assert guard_narration_text(line, [result]) == line
