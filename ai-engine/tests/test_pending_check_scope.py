@@ -164,3 +164,50 @@ def test_save_against_attack_is_still_a_save():
                               "ability": "dex", "dc": 13})
     card = {"user": "u1", "flavor": "Saving throw against attack", "rolls": [{"total": 14}]}
     assert "dex saving throw" in listener._describe_rolls(card, "Aria")
+
+
+@pytest.mark.parametrize("flavor,flags", [("Athletics Check", {}), ("", {"skill": "ath", "activity": {"type": "check"}})])
+def test_untyped_skill_card_does_not_take_other_checks(flavor, flags):
+    listener = _exploration()
+    card = {"author": {"id": "u1"}, "flavor": flavor, "flags": {"dnd5e": flags},
+            "rolls": [{"formula": "1d20+2", "total": 13}]}
+    assert "requested check" not in listener._describe_rolls(card, "Aria")
+    assert "perception" in _roll(listener)
+    listener._remember_check({"type": "death_save", "success": True, "player_name": "Aria",
+                              "deferred_to_player": True})
+    assert "requested check" not in listener._describe_rolls(card, "Aria")
+    card.update(flavor="Death Saving Throw", flags={})
+    assert "requested check: death_save" in listener._describe_rolls(card, "Aria")
+
+
+@pytest.mark.asyncio
+async def test_loop_only_registers_results_after_last_transition():
+    from combat.loop import CombatLoop
+
+    rows = [{"type": "skill_check"}, {"type": "generate_encounter", "deployed_to_foundry": True},
+            {"type": "saving_throw"}, {"type": "end_encounter", "success": False}]
+    received = []
+    loop = SimpleNamespace(dispatcher=SimpleNamespace(execute_batch=AsyncMock(return_value=rows)),
+                           on_result=received.append)
+    assert await CombatLoop._dispatch(loop, []) == rows
+    assert received == rows[2:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("success", [True, False])
+async def test_generated_combat_changes_mode_only_on_success(monkeypatch, success):
+    from actions.generation_actions import execute_generate_encounter
+    from tests.test_compendium_integration import _make_foundry
+
+    foundry = _make_foundry()
+    foundry.start_encounter.return_value = {"success": success}
+    tracker = AsyncMock()
+    monkeypatch.setattr("campaign.monster_actor.ensure_monster_actor", AsyncMock(return_value="Actor.worlduuid"))
+    result = await execute_generate_encounter(5, 4, "medium", foundry=foundry,
+                                              app_state=SimpleNamespace(state_tracker=tracker))
+    assert result["deployed_to_foundry"] is success
+    if success:
+        tracker.set_combat_mode.assert_awaited_once_with(
+            in_combat=True, turn_order=foundry.start_encounter.await_args.args[0])
+    else:
+        tracker.set_combat_mode.assert_not_awaited()

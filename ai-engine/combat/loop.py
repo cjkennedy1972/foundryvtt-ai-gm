@@ -188,6 +188,18 @@ def _limit_multiattack_actions(actions: List[Dict[str, Any]], attack_limit: int)
     return limited
 
 
+def current_phase_results(results):
+    """Only results after the last successful combat transition can request rolls."""
+    for i in range(len(results) - 1, -1, -1):
+        row = results[i]
+        if not row.get("success", True) or row.get("error"):
+            continue
+        if row.get("type") in ("start_encounter", "end_encounter") or (
+                row.get("type") == "generate_encounter" and row.get("deployed_to_foundry")):
+            return results[i + 1:]
+    return results
+
+
 class CombatLoop:
     """Manages automatic combat turn processing for NPC actors."""
 
@@ -1445,7 +1457,7 @@ You may issue up to 2-3 actions for this turn. Use:
     async def _dispatch(self, actions: list) -> list:
         results = await self.dispatcher.execute_batch(actions)
         if self.on_result:
-            for result in results or []:
+            for result in current_phase_results(results or []):
                 self.on_result(result)
         return results
 

@@ -20,7 +20,7 @@ from actions.audit import CONSEQUENTIAL_ACTIONS
 from actions.dispatcher import ActionDispatcher
 from actions.schemas import stamp_model_origin
 from actions.executors import _extract_token_id, _is_player_character
-from combat.loop import CombatLoop, _dodge_fallback_action
+from combat.loop import CombatLoop, _dodge_fallback_action, current_phase_results
 from combat.session import settle_combat
 from llm.usage import TokenBudgetExceeded
 from referee.agent import RefereeAgent
@@ -189,7 +189,7 @@ def _answers(requested: str, kind: str, name: str) -> bool:
     check asked for. A roll that does not say what it is answers anything."""
     if not kind:
         return True
-    head = re.split(r" \(private DC| for ", requested.lower())[0]
+    head = re.split(r" \(private DC| for ", requested.lower())[0].replace("_", " ")
     save, attack = bool(re.search(r"\bsav(?:e|ing)\b", head)), "attack" in head
     if "attack" in kind:
         return attack
@@ -1190,6 +1190,10 @@ class GameLoop:
                         answer_kind = "save"
                     elif re.search(r"\b(?:attack|to hit)\b", flavor, re.I):
                         answer_kind = "attack"
+                    elif checked or activity_type == "check" or re.search(r"\bcheck\b", flavor, re.I):
+                        answer_kind = "check"
+                        checked = checked or next((n for n in (*FoundryClient._SKILL_ABBR, *FoundryClient._ABILITY_ABBR)
+                                                   if re.search(rf"\b{n}\b", flavor, re.I)), "")
                 if requested and _answers(requested, answer_kind, checked):
                     del self._pending_checks[key]
                     purpose += f" (requested check: {requested})"
@@ -1576,6 +1580,9 @@ class GameLoop:
                 if approved:
                     await self._record_actions(approved)
                     approved, mech_results = await self._dispatch_player_batch(approved)
+                    # Register before narration awaits can cross a combat boundary.
+                    for result in current_phase_results(mech_results):
+                        self._remember_check(result)
                     self._note_combat_costs(approved, mech_results)
                     dispatch_results += mech_results
                     results += mech_results
@@ -1627,6 +1634,8 @@ class GameLoop:
                     entry["content"] = json.dumps({"actions": approved_actions, "results": summary}, default=str)
             else:
                 retry_results = await self._notify_llm_of_failures(results, extra_context)
+                for result in current_phase_results(retry_results):
+                    self._remember_check(result)
                 dispatch_results += retry_results
                 results += retry_results
 
@@ -1641,7 +1650,7 @@ class GameLoop:
             except Exception as e:
                 logger.error(f"Post-dispatch follow-up failed (actions already applied): {e}", exc_info=True)
             if dispatch_results:
-                await self._record_action_resolved_events(dispatch_results)
+                await self._record_action_resolved_events(dispatch_results, remember=False)
             if approved_actions:
                 logger.info(f"[Actions] Executed {len(approved_actions)} actions for {speaker}")
 
@@ -1814,7 +1823,7 @@ class GameLoop:
             logger.warning("Could not announce degraded mode exit")
         logger.info("Left out-of-combat degraded mode; token budget is available")
 
-    async def _record_action_resolved_events(self, dispatch_results: list, trigger_npcs: bool = True) -> None:
+    async def _record_action_resolved_events(self, dispatch_results: list, trigger_npcs: bool = True, *, remember: bool = True) -> None:
         """Append one ACTION_RESOLVED event per dispatched action, so the
         event log (events/store.py) has a full record to replay later —
         this is what Phase 4/5 agents read to know what already happened.
@@ -1824,19 +1833,15 @@ class GameLoop:
         acting would immediately wake the very candidates SceneDirector
         just deferred, defeating "one actor per tick" the moment the chosen
         actor's own action resolves."""
+        if remember:
+            for result in current_phase_results(dispatch_results):
+                self._remember_check(result)
         session_info = await self.db.get_active_session_info()
         if not session_info:
             return
         session_id = session_info["session_id"]
         campaign = session_info.get("campaign") or ""
-        # These results are recorded after the whole batch has run. Audit
-        # everything, but only carry prompts from the final phase forward.
-        boundary = max((i for i, r in enumerate(dispatch_results)
-                        if r.get("type") in ("start_encounter", "end_encounter")
-                        and r.get("success", True) and not r.get("error")), default=-1)
-        for i, result in enumerate(dispatch_results):
-            if i > boundary:
-                self._remember_check(result)
+        for result in dispatch_results:
             # The dispatcher stamps every result with `_audit` (actions/audit.py):
             # the consequential flag and a bounded parameter summary. Folding it
             # in here makes ACTION_RESOLVED the durable audit trail instead of
