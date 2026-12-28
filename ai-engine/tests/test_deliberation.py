@@ -150,7 +150,7 @@ async def test_public_search_only_retires_own_find(table, monkeypatch):
 @pytest.mark.asyncio
 async def test_checks_use_dispatcher_and_keep_dc_private(table):
     table.llm.generate_text.return_value = "CHECK investigation 16"
-    table.dispatcher.execute_batch = AsyncMock(return_value=[{"success": True}])
+    table.dispatcher.execute_batch = AsyncMock(return_value=[{"success": True, "deferred_to_player": True}])
     table._record_action_resolved_events = AsyncMock()
     await table._answer_observation({"speaker": {"actor": "abc"}}, "a", "A", "Look", False, False)
     assert table.dispatcher.execute_batch.await_args.args[0][0]["dc"] == 16
@@ -281,3 +281,30 @@ async def test_compound_look_and_skill_phrasing(table):
     table.llm.generate_text.return_value = "Roll Perception DC 17"
     await table._answer_observation({}, "a", "A", "Look", False, False)
     assert "17" not in table.narrative_sink.narration.await_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report", ["I got a 18", "rolled an 18!", "natural 18", "I roll 18.", "18"])
+async def test_typed_check_total_preserves_objective(table, report):
+    table.llm.generate_text.return_value = "A loose stone."
+    await table._answer_observation({}, "a", "A",
+        f"{report} (requested check: perception (private DC 15) for the altar)", False, False)
+    assert "altar" in table.llm.generate_text.await_args.kwargs["context"]
+
+
+@pytest.mark.asyncio
+async def test_automatic_check_resolves_once(table):
+    table._exploration = MagicMock()
+    table._exploration.searched = AsyncMock()
+    table._exploration.search_feedback.return_value = []
+    table.llm.generate_text.side_effect = ["CHECK perception 15", "A loose stone."]
+    table.dispatcher.execute_batch = AsyncMock(return_value=[{"success": True, "result": {"total": 18}}])
+    table._record_action_resolved_events = AsyncMock()
+    actor = {"actor": "pc"}
+    await table._answer_observation({"speaker": actor}, "a", "A", "Look at the altar", False, False)
+    table._exploration.searched.assert_awaited_once_with(actor, "prc", 18)
+    table.dispatcher.execute_batch.assert_awaited_once()
+    assert "altar" in table.llm.generate_text.await_args.kwargs["context"]
+    assert "a" not in table._pending_checks
+    assert table.narrative_sink.narration.await_args.args[0] == "A loose stone."
+    assert "!m.flags?.polyglot?.language" in table.foundry.execute_js.await_args.args[0]

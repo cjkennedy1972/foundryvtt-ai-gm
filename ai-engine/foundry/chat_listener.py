@@ -1488,13 +1488,15 @@ class GameLoop:
         # Only public GM text, never the full GM context or another player's whisper.
         visible = await self.foundry.execute_js(
             "return game.messages.contents.filter(m => m.author?.isGM && !m.blind && !m.whisper?.length"
-            " && m.speaker?.scene === game.scenes.active?.id).slice(-10).map(m => m.content)")
+            " && !m.flags?.polyglot?.language && m.speaker?.scene === game.scenes.active?.id).slice(-10).map(m => m.content)")
         lines = visible.get("result") if isinstance(visible, dict) else None
         context = [_plain_text(line) for line in lines or [] if isinstance(line, str)]
         rolled = is_roll or "requested check:" in content
         if rolled and "requested check:" in content:
             # Only include the planned discovery after the check succeeds.
-            total = re.search(r"(?:^| rolled )(-?\d+)", content)
+            report = content.split("(requested check:")[0].strip()
+            total = (re.search(r"(\d+)", report) if _TYPED_ROLL.fullmatch(report)
+                     else re.search(r" rolled (-?\d+)", report))
             match = re.search(r"requested check: .*?private DC (\d+)\) for (.*)", content, re.S)
             if match:
                 content = content.split("(requested check:")[0]
@@ -1523,8 +1525,21 @@ class GameLoop:
                     "dc": dc, "reason": content[:400], "source": "player_turn"}])
                 await self._record_action_resolved_events(results, trigger_npcs=False)
                 if results and results[0].get("success"):
-                    self._pending_checks[uid] = f"{skill} (private DC {dc}) for {content[:400]}"
-                    return
+                    request = f"{skill} (private DC {dc}) for {content[:400]}"
+                    if results[0].get("deferred_to_player"):
+                        self._pending_checks[uid] = request
+                        return
+                    payload = results[0].get("result") or {}
+                    total = payload.get("total") if isinstance(payload, dict) else None
+                    if isinstance(total, (int, float)):
+                        self._pending_checks.pop(uid, None)
+                        if self._exploration:
+                            code = FoundryClient._SKILL_ABBR[skill]
+                            await self._exploration.searched(actor, code, total)
+                        await self._answer_observation(
+                            inner, uid, speaker, f"{speaker} rolled {total} (requested check: {request})",
+                            private, True)
+                        return
             answer = f"Roll {skill.title()}."
         elif check:
             answer = "Nothing more is apparent."
