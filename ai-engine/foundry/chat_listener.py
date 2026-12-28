@@ -1467,6 +1467,12 @@ class GameLoop:
             return True
         return False
 
+    def _remember_public_action(self, content, speaker, action):
+        history = getattr(self.llm, "_conversation_history", None)
+        if isinstance(history, list):
+            history.append({"role": "user", "content": _untrusted(f"[{speaker}]: {content}")})
+            history.append({"role": "assistant", "content": json.dumps({"actions": [action]})})
+
     async def _answer_observation(self, inner, uid, speaker, content, private, is_roll):
         # Only public GM text, never the full GM context or another player's whisper.
         visible = await self.foundry.execute_js(
@@ -1504,11 +1510,16 @@ class GameLoop:
         if isinstance(result, dict) and (result.get("error") or result.get("success") is False):
             return
         if link:
-            self._pending_checks[uid] = f"{skill} (private DC {dc})" if check else answer
+            code = re.search(r"skill=([a-z]+)", link)
+            requested = next((name for name, abbr in FoundryClient._SKILL_ABBR.items()
+                              if code and abbr == code[1]), answer)
+            self._pending_checks[uid] = f"{skill} (private DC {dc})" if check else requested
         if not private:
             if self._exploration and rolled:
                 self._exploration.acknowledge([{"type": "narrate", "success": True}])
-            await self._record_exchange(content, [{"type": "narrate", "text": answer}], speaker=speaker)
+            action = {"type": "narrate", "text": answer}
+            self._remember_public_action(content, speaker, action)
+            await self._record_exchange(content, [action], speaker=speaker)
             if playback.is_active():
                 spawn(playback.narrate(answer, self.foundry))
 
@@ -2266,10 +2277,7 @@ class GameLoop:
             results, _ = await self._dispatch_narration_now(action)
         except Exception:
             logger.warning("Could not announce the attack result", exc_info=True)
-        history = getattr(self.llm, "_conversation_history", None)
-        if isinstance(history, list):
-            history.append({"role": "user", "content": _untrusted(f"[{speaker}]: {content}")})
-            history.append({"role": "assistant", "content": json.dumps({"actions": [action]})})
+        self._remember_public_action(content, speaker, action)
         try:
             await self._record_exchange(content, [action], speaker=speaker)
             if self._on_results_callback:

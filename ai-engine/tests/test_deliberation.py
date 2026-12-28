@@ -220,3 +220,23 @@ async def test_commit_after_discussion_passes_context(table):
     await ChatListener._run_turn(table, "I enter", "B")
     assert "maybe wait" in table._process_normal_input.await_args.args[-1]
     assert not table._table_talk
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skill", ["Perception", "Investigation"])
+async def test_plain_roll_request_typed_answer_and_public_memory(table, skill):
+    table.llm._conversation_history = []
+    table._exploration = MagicMock()
+    table._exploration.searched = AsyncMock()
+    table._exploration.search_feedback.return_value = []
+    table.llm.generate_text.side_effect = [f"Roll {skill}.", "A brass latch.", "Private clue."]
+    actor = {"alias": "A", "actor": "pc"}
+    msg = {"author": "a", "speaker": actor}
+    await table.handle_message(dict(msg, content="I look at the door"))
+    assert table._pending_checks["a"] == skill.lower()
+    await table.handle_message(dict(msg, content="17"))
+    table._exploration.searched.assert_awaited_once_with(actor, "prc" if skill == "Perception" else "inv", 17)
+    await table._answer_observation(msg, "a", "A", "A secret?", True, False)
+    assert len(table.llm._conversation_history) == 4
+    assert "brass latch" in table.llm._conversation_history[-1]["content"]
+    assert table._record_exchange.await_count == 2
