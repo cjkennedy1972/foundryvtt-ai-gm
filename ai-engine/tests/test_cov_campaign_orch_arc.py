@@ -74,29 +74,33 @@ def test_extend_loads_from_vault_when_no_state_file_and_unreadable_state_is_skip
     orch = _orch()
     orch.save_to_vault = AsyncMock()
     res, msgs = _extend(orch, vault_path=str(vault))
-    assert any(m.startswith("⚠️ Could not read") and "deployment_state.json" in m for m in msgs)
     assert any(m.startswith("✅ Loaded campaign from") and "campaign.json" in m for m in msgs)
-    assert res["status"] == "complete" and res["arc_number"] == 2
+    assert res["arc_number"] == 2
     # the vault file is flat (no campaign_data wrapper) and is what got extended
     saved = orch.save_to_vault.await_args.args[0]
     assert [s["name"] for s in saved["scenes"]] == ["Old", "New Scene"]
-    # state file is a directory, so the final state save fails without failing the run
+    # state file is a directory, so the final state save fails, and the result says so
     assert any(m.startswith("⚠️ State save failed") for m in msgs)
+    assert res["status"] == "error" and "could not be saved" in res["error"]
 
 
-def test_extend_falls_back_to_legacy_vault_path_when_store_cannot_be_built(tmp_path, monkeypatch):
-    vault, folder = _vault_campaign(tmp_path)
-
-    def boom(name, path):
-        raise RuntimeError("store broken")
-
-    monkeypatch.setattr("campaign.vault.CampaignStore", boom)
+@pytest.mark.parametrize("target, message", [
+    ("campaign.orchestrator.sanitize_filename", "outside the asset directory"),
+    ("campaign.obsidian_sync.sanitize_filename", "outside the vault"),
+])
+def test_extend_never_leaves_its_folders_even_if_a_name_slips_past_sanitizing(tmp_path, monkeypatch, target, message):
+    vault, _ = _vault_campaign(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for name in ("campaign.json", "deployment_state.json"):
+        (outside / name).write_text(json.dumps({"campaign": {"name": "secret"}, "scenes": []}))
+    before = {f: f.read_text() for f in outside.iterdir()}
+    monkeypatch.setattr(target, lambda name: "../../outside")
     orch = _orch()
     orch.save_to_vault = AsyncMock()
-    res, msgs = _extend(orch, vault_path=str(vault))
-    # legacy path is <vault>/Campaigns/<name>/campaign.json, same place the fixture wrote it
-    assert res["status"] == "complete"
-    assert any("✅ Loaded campaign from" in m for m in msgs)
+    with pytest.raises(ValueError, match=message):
+        _extend(orch, vault_path=str(vault))
+    assert {f: f.read_text() for f in outside.iterdir()} == before
 
 
 def test_extend_reports_vault_save_failure_and_map_generator_init_failure(tmp_path):

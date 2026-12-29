@@ -984,8 +984,7 @@ def test_extend_campaign_arc_runs_deploy_and_enrich_when_foundry_is_connected(tm
     orch = CampaignOrchestrator()
     orch.generate_assets = AsyncMock(return_value={"total_maps": 1, "total_portraits": 0, "maps": [], "portraits": []})
     orch.upload_maps_to_foundry = AsyncMock(return_value={"uploaded": 1, "failed": 0, "errors": []})
-    orch.deploy_to_foundry = AsyncMock(return_value=None)
-    orch.deploy_encounters = AsyncMock(return_value=[{"name": "E1", "status": "deployed"}])
+    orch.deploy_to_foundry = AsyncMock(return_value={"encounters": [{"name": "E1", "status": "deployed"}]})
     orch.enrich_scenes = AsyncMock(return_value={"enriched": 1, "skipped": 0, "errors": []})
 
     result = asyncio.run(orch.extend_campaign_arc(
@@ -995,7 +994,6 @@ def test_extend_campaign_arc_runs_deploy_and_enrich_when_foundry_is_connected(tm
     assert result["status"] == "complete"
     orch.upload_maps_to_foundry.assert_awaited_once()
     orch.deploy_to_foundry.assert_awaited_once()
-    orch.deploy_encounters.assert_awaited_once()
     orch.enrich_scenes.assert_awaited_once()
     assert result["deployment"]["encounters"] == [{"name": "E1", "status": "deployed"}]
 
@@ -1031,8 +1029,7 @@ def test_extend_campaign_arc_module_scan_failure_is_non_fatal(tmp_path, monkeypa
     orch = CampaignOrchestrator()
     orch.scan_foundry_world = AsyncMock(side_effect=RuntimeError("scan down"))
     orch.generate_assets = AsyncMock(return_value={"total_maps": 0, "total_portraits": 0, "maps": [], "portraits": []})
-    orch.deploy_to_foundry = AsyncMock(return_value=None)
-    orch.deploy_encounters = AsyncMock(return_value=[])
+    orch.deploy_to_foundry = AsyncMock(return_value={"scenes": [], "npcs": [], "encounters": []})
 
     result = asyncio.run(orch.extend_campaign_arc(
         "Oakhaven", current_level=5, llm_client=client, foundry_client=foundry_client,
@@ -1053,8 +1050,7 @@ def test_extend_campaign_arc_map_upload_and_enrich_failures_are_recorded(tmp_pat
     orch = CampaignOrchestrator()
     orch.generate_assets = AsyncMock(return_value={"total_maps": 1, "total_portraits": 0, "maps": [], "portraits": []})
     orch.upload_maps_to_foundry = AsyncMock(side_effect=RuntimeError("upload rejected"))
-    orch.deploy_to_foundry = AsyncMock(return_value=None)
-    orch.deploy_encounters = AsyncMock(return_value=[])
+    orch.deploy_to_foundry = AsyncMock(return_value={"scenes": [], "npcs": [], "encounters": []})
     orch.enrich_scenes = AsyncMock(side_effect=RuntimeError("enrich blew up"))
 
     result = asyncio.run(orch.extend_campaign_arc(
@@ -1078,7 +1074,7 @@ def test_extend_campaign_arc_vault_save_failure_is_reported_not_fatal(tmp_path, 
         "Oakhaven", current_level=5, llm_client=client, vault_path="/some/vault",
     ))
 
-    assert result["status"] == "complete"
+    assert result["status"] == "error" and "could not be saved" in result["error"]
     assert any("Vault save failed" in s["message"] for s in result["steps"])
 
 

@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import shutil
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -441,6 +442,7 @@ async def save_campaign_registry(campaign_folder: Path, manifest: Dict[str, Any]
 
         # Remove old entry for same campaign
         safe_name = manifest.get("campaign_name", "")
+        old = next((c for c in registry["campaigns"] if c.get("name") == safe_name), {})
         registry["campaigns"] = [
             c for c in registry["campaigns"] if c.get("name") != safe_name
         ]
@@ -449,6 +451,7 @@ async def save_campaign_registry(campaign_folder: Path, manifest: Dict[str, Any]
         # not at the top level — read them from there so the library shows real totals.
         stats = manifest.get("stats", {})
         registry["campaigns"].append({
+            **old,      # keeps the world link
             "name": manifest.get("campaign_name"),
             "folder": manifest.get("campaign_folder"),
             "saved_at": manifest.get("saved_at"),
@@ -705,6 +708,49 @@ async def sync_campaign_to_vault(campaign_data: Dict[str, Any], vault_path: str 
     return manifest
 
 
+async def add_arc_to_vault(
+    campaign_data: Dict[str, Any], arc_data: Dict[str, Any], vault_path: str
+) -> Dict[str, Any]:
+    """Save campaign_data (arc already merged in) and add notes for the new arc only.
+
+    A note that exists may hold the user's own edits, so none is rewritten: the arc's part of Index.md and
+    Encounters.md is appended, and any other note already there is left as it is.
+    """
+    name = campaign_data.get("campaign", {}).get("name", "Unnamed Campaign")
+    vault = resolve_vault_path(vault_path)
+    folder = get_campaign_folder(vault, name)
+    await ensure_campaign_dirs(folder)
+    with tempfile.TemporaryDirectory() as tmp:
+        arc = {**arc_data, "campaign": {**arc_data.get("campaign", {}), "name": name}}
+        rendered = Path((await sync_campaign_to_vault(arc, tmp))["campaign_folder"])
+        for note in rendered.rglob("*.md"):
+            target = folder / note.relative_to(rendered)
+            text = note.read_text(encoding="utf-8")
+            if not target.exists():
+                target.write_text(text, encoding="utf-8")
+            elif target in (folder / "Index.md", folder / "Encounters.md"):
+                with target.open("a", encoding="utf-8") as f:
+                    f.write(f"\n\n---\n\n{text}")
+
+    await asyncio.to_thread(
+        (folder / "campaign.json").write_text,
+        json.dumps(campaign_data, indent=2, ensure_ascii=False), encoding="utf-8",
+    )
+    manifest = {
+        "campaign_name": name,
+        "vault_path": str(vault),
+        "campaign_folder": str(folder),
+        "saved_at": datetime.now().isoformat(),
+        "stats": {
+            "scenes": len(campaign_data.get("scenes", [])),
+            "npcs": len(campaign_data.get("npcs", [])),
+            "quests": len(campaign_data.get("quest_logs", [])),
+        },
+    }
+    await save_campaign_registry(folder, manifest)
+    return manifest
+
+
 async def sync_assets_to_vault(
     campaign_name: str,
     campaign_data: Dict[str, Any],
@@ -923,6 +969,29 @@ def get_campaign_world(campaign_name: str, vault_path: str = None) -> Optional[D
                 "world_id": campaign.get("world_id", ""),
             }
     return None
+
+
+def may_share_world(campaign_name: str) -> bool:
+    """Whether another campaign's content could be in this campaign's Foundry world.
+
+    True unless every other campaign is linked to a different world or was never deployed: teardown
+    relies on this to decide what is safe to delete, so anything unknown counts as sharing.
+    """
+    campaigns = {c.get("name"): c for c in list_campaigns()}
+    own = campaigns.pop(campaign_name, {})
+    if not own.get("world_id") and not own.get("world_name"):
+        return True
+    not_here = {sanitize_filename(campaign_name.lower())}
+    for name, other in campaigns.items():
+        if not other.get("world_id") and not other.get("world_name"):
+            continue        # unlinked: matters only if it was deployed, checked below
+        key = "world_id" if own.get("world_id") and other.get("world_id") else "world_name"
+        if own.get(key) == other.get(key):
+            return True
+        not_here.add(sanitize_filename(name.lower()))
+    return any(
+        f.parent.name not in not_here for f in Path("./campaign_assets").glob("*/deployment_state.json")
+    )
 
 
 async def delete_campaign(campaign_name: str, vault_path: str = None) -> bool:

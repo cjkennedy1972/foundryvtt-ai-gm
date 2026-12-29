@@ -12,13 +12,16 @@ from typing import Optional
 import aiosqlite
 
 import backup_db as _backup_db_module
+from events.types import ACTION_RESOLVED, LEGACY_NOTE
 from persistence.migrations import MIGRATIONS, get_schema_version, run_migrations
 
 logger = logging.getLogger(__name__)
 
 # Event log retention. ai_conversations has none: it is the immutable raw
 # record that campaign memory (context/campaign_memory.py) is rebuilt from.
-EVENT_RETENTION_DAYS = 60  # Keep event log for 60 days
+# Nor do the other event types: NPC memory, downtime and canon exist only there.
+EVENT_RETENTION_DAYS = 60
+EXPIRING_EVENT_TYPES = (ACTION_RESOLVED, LEGACY_NOTE)  # the high-volume audit trail
 
 
 def _connection_worker(connection) -> Optional[threading.Thread]:
@@ -722,7 +725,7 @@ class Database:
             logger.info("Database connection closed")
 
     async def apply_retention_policy(self):
-        """Delete event-log rows past the retention period.
+        """Delete audit rows (EXPIRING_EVENT_TYPES) past the retention period.
 
         Conversations are never deleted: they are the raw record campaign
         memory is compacted from, and deleting them would make every summary
@@ -736,8 +739,8 @@ class Database:
                 # the stored space, so every event on the cutoff day (up to 24h
                 # newer than the cutoff) was deleted as if it were older.
                 await self._conn.execute(
-                    "DELETE FROM events WHERE timestamp < ?",
-                    (event_cutoff.strftime("%Y-%m-%d %H:%M:%S"),)
+                    "DELETE FROM events WHERE timestamp < ? AND type IN (?, ?)",
+                    (event_cutoff.strftime("%Y-%m-%d %H:%M:%S"), *EXPIRING_EVENT_TYPES)
                 )
 
                 await self._conn.commit()

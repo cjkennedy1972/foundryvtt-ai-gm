@@ -8,16 +8,18 @@ unrecognized event never breaks replay.
 """
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from events.types import REDUCERS, _reduce_noop
-from persistence.db import Database
+
+if TYPE_CHECKING:       # persistence.db imports events.types
+    from persistence.db import Database
 
 logger = logging.getLogger(__name__)
 
 
 class EventStore:
-    def __init__(self, db: Database):
+    def __init__(self, db: "Database"):
         self.db = db
 
     async def append(

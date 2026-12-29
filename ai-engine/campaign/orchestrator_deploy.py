@@ -6,6 +6,7 @@ free functions so every `self.` call inside these methods keeps working
 unchanged; CampaignOrchestrator composes them.
 """
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -23,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 class DeploymentMixin:
     """Writing a generated campaign into a Foundry world, and tearing it back out."""
+
+    _deploying_campaign = ""
 
     async def deploy_to_foundry(
         self,
@@ -53,6 +56,7 @@ class DeploymentMixin:
         }
 
 
+        self._deploying_campaign = (campaign_data.get("campaign") or {}).get("name") or ""
         await self._deploy_npcs(campaign_data, foundry_client, deployment, mods)
 
         await self._deploy_journal_entries(campaign_data, foundry_client, deployment, mods)
@@ -117,7 +121,13 @@ class DeploymentMixin:
 
 
     async def _create_entity(self, foundry_client, entity_type: str, data: dict) -> dict:
-        """Create one Foundry document and unwrap the event envelope."""
+        """Create one Foundry document and unwrap the event envelope.
+
+        Marks it with the campaign being deployed, so teardown can tell campaigns sharing a world apart.
+        """
+        flags = data.get("flags", {}).get("ai-gm")
+        if flags is not None and self._deploying_campaign:
+            flags["campaign"] = self._deploying_campaign
         result = await foundry_client.create_entity(entity_type, data)
         return result.get("data", result) if isinstance(result, dict) else {}
 
@@ -1118,8 +1128,10 @@ class DeploymentMixin:
         """Remove all AI-GM-created content for a campaign from FoundryVTT.
 
         Two deletion passes:
-        1. Flag-based: deletes every world document that has flags["ai-gm"] set
-           (Actors, JournalEntries, RollTables, Playlists, and Scenes).
+        1. Flag-based: deletes the world documents flagged as this campaign's
+           (Actors, JournalEntries, RollTables, Playlists, and Scenes). Those
+           flagged by the AI GM without a campaign go too, unless another
+           campaign may share the world. Player characters are never deleted.
         2. UUID-based fallback: reads the deployment state and deletes anything
            whose UUID was recorded but wasn't caught by the flag filter (e.g.
            entities created before the flag convention was stable).
@@ -1138,13 +1150,20 @@ class DeploymentMixin:
             result["errors"].append("Not connected to FoundryVTT")
             return result
 
-        # ── Pass 1: delete everything flagged with flags["ai-gm"] ──────────
+        # ── Pass 1: delete what is flagged as this campaign's ───────────────
         # Runs in a single execute-js call so it's one round-trip regardless
         # of how many entities exist.
+        from campaign.obsidian_sync import may_share_world
         from foundry import scripts
 
         try:
-            js_result = await foundry_client.execute_js(scripts.teardown_by_flag(campaign_name))
+            shared = await asyncio.to_thread(may_share_world, campaign_name)
+            if shared:
+                logger.warning(
+                    f"[Teardown] Other campaigns may share this world: AI GM documents that do not name "
+                    f"their campaign are kept unless '{campaign_name}' recorded deploying them"
+                )
+            js_result = await foundry_client.execute_js(scripts.teardown_by_flag(campaign_name, shared))
             # execute-js-result wraps the JS return value in {"result": ...}
             counts = js_result.get("result") if isinstance(js_result, dict) else None
             if not isinstance(counts, dict):
