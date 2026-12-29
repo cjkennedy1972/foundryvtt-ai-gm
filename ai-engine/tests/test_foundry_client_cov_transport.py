@@ -351,7 +351,6 @@ def test_connect_playwright_failure_records_error_and_stays_disconnected(monkeyp
     assert run(c._connect_playwright()) is False
     assert c._last_connect_error == "no browser"
     assert c.is_connected is False
-    assert c._event_worker_task is None
 
 
 # ── _send / _send_with_retry ─────────────────────────────────────────────────

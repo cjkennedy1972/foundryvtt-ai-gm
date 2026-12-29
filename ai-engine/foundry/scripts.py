@@ -84,7 +84,7 @@ def resolve_item_attack(
     (e.g., from flanking or cover).
 
     Returns {ok, hit, isCrit, attackTotal, targetAc, damageTotal,
-    damageTypes, targetName, targetHpAfter} or {ok: false, error, ...}.
+    damageTypes, targetName, targetUuid, targetHpBefore, targetHpAfter} or {ok: false, error, ...}.
     """
     actor_uuid_json = json.dumps(actor_uuid)
     item_name_json = json.dumps(item_name.strip().lower())
@@ -152,7 +152,7 @@ await ChatMessage.create({{flags: {{world: {{aigmCombatResult: true}}}}, content
 
 return {{
     ok: true, hit, isCrit, attackTotal, targetAc,
-    damageTotal, damageTypes, targetName: targetActor.name,
+    damageTotal, damageTypes, targetName: targetActor.name, targetUuid: targetActor.uuid,
     targetHpBefore: hpBefore, targetHpAfter: targetActor.system.attributes.hp.value,
 }};
 """
@@ -221,6 +221,7 @@ for (const tokenId of {target_ids_json}) {{
         results.push({{tokenId, targetName, deferred: true}});
         continue;
     }}
+    const hpBefore = targetActor?.system?.attributes?.hp?.value;  // a vehicle or group may have none
     // The system's own save, so proficiency, bonuses and condition effects all count.
     const saveRolls = await targetActor.rollSavingThrow({{ability}}, {{configure: false}}, {{create: false}});
     if (!saveRolls?.length) {{ results.push({{tokenId, targetName, error: `could not roll a ${{ability}} save`}}); continue; }}
@@ -237,7 +238,8 @@ for (const tokenId of {target_ids_json}) {{
         damageDealt = amount(multiplier);
         await targetActor.applyDamage(parts, {{multiplier}});
     }}
-    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, resisted, damageDealt}});
+    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, resisted, damageDealt,
+        targetUuid: targetActor.uuid, targetHpBefore: hpBefore, targetHpAfter: targetActor.system?.attributes?.hp?.value}});
 }}
 
 const summary = results.map(r => r.deferred
@@ -306,6 +308,7 @@ for (const tokenId of {target_ids_json}) {{
         results.push({{tokenId, targetName, deferred: true}});
         continue;
     }}
+    const hpBefore = targetActor?.system?.attributes?.hp?.value;  // a vehicle or group may have none
     // The system's own save, so proficiency, bonuses and condition effects all count.
     const saveRolls = await targetActor.rollSavingThrow({{ability}}, {{configure: false}}, {{create: false}});
     if (!saveRolls?.length) {{ results.push({{tokenId, targetName, error: `could not roll a ${{ability}} save`}}); continue; }}
@@ -321,7 +324,8 @@ for (const tokenId of {target_ids_json}) {{
         damageDealt = success ? savedDamage : damage;
         if (damageDealt > 0) await (targetActor ?? placeable).applyDamage(damageDealt);
     }}
-    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, resisted, damageDealt}});
+    results.push({{tokenId, targetName, ability, dc, saveTotal: total, success, resisted, damageDealt,
+        targetUuid: targetActor.uuid, targetHpBefore: hpBefore, targetHpAfter: targetActor.system?.attributes?.hp?.value}});
 }}
 
 const summary = results.map(r => r.deferred

@@ -156,7 +156,9 @@ class PlaywrightTransport:
         self._playwright = None
         self._browser = None
         self._page = None
-        self._lock = asyncio.Lock()  # serialises connect, close, and reconnects
+        # The one login in progress. It belongs to the transport, not to the call that started it: a login can
+        # outlast that call's timeout, and later calls wait for the same one.
+        self._login_task: Optional[asyncio.Task] = None
         self._channels: set = set()  # re-installed after every reconnect
         self._closing = False
         self._reconnect_task: Optional[asyncio.Task] = None
@@ -169,18 +171,40 @@ class PlaywrightTransport:
 
     @property
     def connected(self) -> bool:
-        return (self._page is not None and not self._page.is_closed()
+        return (not self._logging_in and self._page is not None and not self._page.is_closed()
                 and self._browser is not None and self._browser.is_connected())
+
+    @property
+    def _logging_in(self) -> bool:
+        return self._login_task is not None and not self._login_task.done()
 
     async def connect(self) -> None:
         """Launch Chromium and log the GM user in. No-op when already connected."""
-        async with self._lock:
+        if not self.connected:
+            await self._log_in()
+
+    async def _log_in(self, relogin: bool = False) -> None:
+        """Wait for the login in progress, starting one if there is none. Cancelling the wait leaves it running."""
+        if not self._logging_in:
+            self._login_task = asyncio.ensure_future(self._relogin() if relogin else self._connect_unlocked())
+            # Read the error even if every caller has gone, or asyncio reports it as never retrieved.
+            self._login_task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        task = self._login_task
+        await asyncio.wait({task})
+        if task.cancelled():
+            raise ConnectionError("the connection was closed during the login")
+        task.result()
+
+    async def _relogin(self) -> None:
+        await self._teardown()
+        try:
             await self._connect_unlocked()
+        except Exception:
+            self._schedule_reconnect()  # the world may still be loading, and no call may come to try again
+            raise
 
     async def _connect_unlocked(self) -> None:
-        """connect()'s body. The caller holds self._lock."""
-        if self.connected:
-            return
+        """One login attempt. Runs only as self._login_task, so there is never more than one."""
         await self._teardown()
         username, password = self._login or (settings.foundry_username, settings.foundry_password)
         if not password:
@@ -215,8 +239,8 @@ class PlaywrightTransport:
             for channel in sorted(self._channels):
                 await self._page.evaluate(_INSTALL_CHANNEL, channel)
         except BaseException:
-            # A login timeout or a cancelled connect (send() wraps this in wait_for) must not
-            # leave Chromium running with no page attached.
+            # A login timeout, or close() cancelling the login, must not leave Chromium running
+            # with no page attached.
             await self._teardown()
             raise
         logger.info(f"Playwright transport logged in as {username}")
@@ -232,15 +256,14 @@ class PlaywrightTransport:
         if await self._page_in_game():
             self._verified_at = time.monotonic()
             return
-        async with self._lock:
-            # Another call may have logged in while this one waited for the lock.
+        if not self._logging_in:
+            # Another call may have logged in while this one was checking the page.
             if time.monotonic() - self._verified_at < _IN_GAME_CHECK_INTERVAL:
                 return
             logger.warning("[Playwright] Foundry page is no longer in the game (world relaunched or session "
                            "ended); logging in again")
-            await self._teardown()
             self._notify(False)
-            await self._connect_unlocked()
+        await self._log_in(relogin=True)
 
     async def _page_in_game(self) -> bool:
         try:
@@ -250,10 +273,12 @@ class PlaywrightTransport:
 
     async def close(self) -> None:
         self._closing = True
-        if self._reconnect_task is not None and not self._reconnect_task.done():
-            self._reconnect_task.cancel()
-        async with self._lock:
-            await self._teardown()
+        running = [t for t in (self._reconnect_task, self._login_task) if t is not None and not t.done()]
+        for task in running:
+            task.cancel()
+        if running:
+            await asyncio.wait(running)
+        await self._teardown()
         self._notify(False)
 
     async def _join(self, username: str, password: str) -> None:
@@ -300,6 +325,9 @@ class PlaywrightTransport:
         logger.warning("Playwright browser disconnected; scheduling a reconnect")
         self._page = None
         self._notify(False)
+        self._schedule_reconnect()
+
+    def _schedule_reconnect(self) -> None:
         if self._reconnect_task is None or self._reconnect_task.done():
             self._reconnect_task = asyncio.ensure_future(self._reconnect_loop())
 
@@ -321,8 +349,7 @@ class PlaywrightTransport:
     async def enable_channel(self, channel: str) -> bool:
         """Install the Foundry hooks for an event channel, now and after any reconnect."""
         self._channels.add(channel)
-        if not self.connected:
-            await self.connect()
+        await self.connect()
         return await self._page.evaluate(_INSTALL_CHANNEL, channel)
 
     async def _on_page_event(self, raw: str) -> None:
@@ -336,10 +363,8 @@ class PlaywrightTransport:
         # Reconnect lazily. A write that was in flight when the browser died is never replayed:
         # it may already have applied, so the caller sees its error and decides.
         try:
-            if self.connected:
-                await self._ensure_in_game()
-            else:
-                await self.connect()
+            await self.connect()
+            await self._ensure_in_game()
         except Exception as e:
             raise ConnectionError(f"playwright backend could not reconnect: {e}") from e
         return await handler(self, params)

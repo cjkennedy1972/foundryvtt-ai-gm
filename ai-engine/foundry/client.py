@@ -188,6 +188,9 @@ class FoundryClient:
             self._pw = PlaywrightTransport()
             self._pw.on_event = self._on_playwright_event
             self._pw.on_state = self._on_playwright_state
+        # Before the login: it can finish after this call has been cancelled, and events flow from then on.
+        if self._event_worker_task is None or self._event_worker_task.done():
+            self._event_worker_task = self._spawn_background_task(self._event_worker())
         try:
             await self._pw.connect()
         except Exception as e:
@@ -195,8 +198,6 @@ class FoundryClient:
             logger.error(f"Playwright transport failed to connect: {e}")
             return False
         self._connected = True
-        if self._event_worker_task is None or self._event_worker_task.done():
-            self._event_worker_task = self._spawn_background_task(self._event_worker())
         return True
 
     async def _on_playwright_event(self, message: dict):

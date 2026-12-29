@@ -551,7 +551,7 @@ def test_player_targets_are_split_out_of_auto_resolution():
     resolved, auto, deferred = run(ex._split_targets_by_ownership(["tp", "tn"], f))
     assert (resolved, auto, deferred) == (["tp", "tn"], ["tn"], ["Hero"])
     f.get_scene_tokens.side_effect = RuntimeError("x")
-    assert run(ex._split_targets_by_ownership(["tp"], f))[1] == ["tp"]     # unreadable scene: nobody can be shown to be a PC
+    assert run(ex._split_targets_by_ownership(["tp"], f))[1] == []         # unreadable scene: nobody can be shown not to be a PC
     settings.players_roll_own = False
     assert run(ex._split_targets_by_ownership(["tp"], _scene_with_pc()))[1] == ["tp"]
 

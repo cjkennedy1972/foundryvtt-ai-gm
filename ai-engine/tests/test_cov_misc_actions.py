@@ -244,7 +244,7 @@ async def test_undo_hp_unreadable_blocks_and_keeps_entry():
     fc = MagicMock()
     fc.get_actors = AsyncMock(return_value=[])
     ledger = UndoLedger()
-    ledger.record(_entry({"kind": "hp", "actor_uuid": "Actor.a", "hp_before": 5}))
+    ledger.record(_entry({"kind": "hp", "targets": [{"actor_uuid": "Actor.a", "name": "A", "hp_before": 5, "hp_after": 2}]}))
     r = await undo_last(ledger, fc)
     assert r["success"] is False and "Could not read" in r["error"]
     assert ledger.last() is not None
@@ -257,7 +257,7 @@ async def test_undo_hp_already_at_prior_value_writes_nothing():
     fc.decrease_attribute = AsyncMock()
     fc.increase_attribute = AsyncMock()
     ledger = UndoLedger()
-    ledger.record(_entry({"kind": "hp", "actor_uuid": "Actor.a", "hp_before": 5}))
+    ledger.record(_entry({"kind": "hp", "targets": [{"actor_uuid": "Actor.a", "name": "A", "hp_before": 5, "hp_after": 2}]}))
     r = await undo_last(ledger, fc)
     assert r == {"success": True, "label": "L"}
     fc.decrease_attribute.assert_not_called()
