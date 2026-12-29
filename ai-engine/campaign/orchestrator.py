@@ -23,11 +23,13 @@ Usage:
 import asyncio
 import json
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from campaign.checkpoints import BuildCheckpoint
+from campaign.obsidian_sync import get_campaign_folder, resolve_vault_path
 from campaign.orchestrator_assets import AssetPipelineMixin
 from campaign.orchestrator_deploy import DeploymentMixin
 from campaign.orchestrator_enrich import LoreEnrichmentMixin
@@ -1226,18 +1228,19 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
         # ── Step 1: Load existing campaign data ──
         progress("📖 Loading existing campaign data...", step="load")
         safe_name = sanitize_filename(campaign_name.lower())
-        state_path = Path("./campaign_assets") / safe_name / "deployment_state.json"
+        # The name comes from the request. It is sanitized, and each path is still checked to be inside its folder.
+        assets_root = os.path.abspath("./campaign_assets")
+        state_file = os.path.abspath(os.path.join(assets_root, safe_name, "deployment_state.json"))
+        if not state_file.startswith(assets_root + os.sep):
+            raise ValueError(f"Campaign '{campaign_name}' is outside the asset directory")
+        state_path = Path(state_file)
         vault_json_path = None
         if vault_path:
-            try:
-                from campaign.vault import CampaignStore
-                _store = CampaignStore(campaign_name, vault_path)
-                vault_json_path = _store.campaign_file
-            except Exception:
-                # Fallback: manual path construction (legacy)
-                vault_json_path = (
-                    Path(vault_path).expanduser() / "Campaigns" / campaign_name / "campaign.json"
-                )
+            vault_root = os.path.abspath(resolve_vault_path(vault_path))
+            vault_file = os.path.abspath(get_campaign_folder(Path(vault_root), campaign_name) / "campaign.json")
+            if not vault_file.startswith(vault_root + os.sep):
+                raise ValueError(f"Campaign '{campaign_name}' is outside the vault")
+            vault_json_path = Path(vault_file)
 
         # campaign.json is the campaign. deployment_state.json only records what was deployed, except that
         # an extension without a vault keeps the campaign there, under "campaign_data".
