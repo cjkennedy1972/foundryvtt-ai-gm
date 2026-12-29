@@ -518,14 +518,16 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
     # ─── Phase 3: Save to Obsidian vault ────────────────────────────────────
 
     async def save_to_vault(
-        self, campaign_data: Dict[str, Any], vault_path: str = None
+        self, campaign_data: Dict[str, Any], vault_path: str = None, arc_data: Dict[str, Any] = None
     ) -> Dict[str, Any]:
-        """Save campaign data to Obsidian vault."""
+        """Save campaign data to Obsidian vault. With arc_data, only that arc's notes are added."""
         if vault_path is None:
             vault_path = settings.campaign_vault_path
 
-        from campaign.obsidian_sync import sync_campaign_to_vault
+        from campaign.obsidian_sync import add_arc_to_vault, sync_campaign_to_vault
 
+        if arc_data is not None:
+            return await add_arc_to_vault(campaign_data, arc_data, vault_path)
         manifest = await sync_campaign_to_vault(campaign_data, vault_path)
         return manifest
 
@@ -888,14 +890,14 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             if not resumed_from_assets:
                 progress("🏘️ Generating settlements with NPCs and schedules...", step="settlements")
                 try:
-                    from campaign.settlement_integration import SettlementIntegration
+                    from campaign.settlement_integration import SettlementIntegration, serialize_settlements
                     settlement_gen = SettlementIntegration(self._settlement_llm(llm_client))
                     campaign_context = campaign_data.get("campaign", {}).get("description", "")
                     settlements = await settlement_gen.generate_settlements_from_campaign(
                         campaign_data, campaign_context, max_settlements=3
                     )
                     if settlements:
-                        campaign_data["settlements"] = settlements
+                        campaign_data["settlements"] = serialize_settlements(settlements)
                         progress(
                             f"✅ Generated {len(settlements)} settlement(s)",
                             step="settlements",
@@ -909,19 +911,13 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
 
             # ── Phase 3: Save to Obsidian vault ──
             progress("💾 Saving campaign to Obsidian vault...", step="vault")
-            # Serialize settlements before saving (LLM output has Settlement objects)
-            campaign_to_save = campaign_data.copy()
-            if "settlements" in campaign_to_save:
-                from campaign.settlement_integration import serialize_settlements
-                settlements_obj = campaign_to_save.pop("settlements")
-                campaign_to_save["settlements"] = serialize_settlements(settlements_obj)
-            manifest = await self.save_to_vault(campaign_to_save, vault_path)
+            manifest = await self.save_to_vault(campaign_data, vault_path)
             result["manifest"] = manifest
             progress("✅ Campaign saved to vault", step="vault", detail=manifest.get("campaign_folder", ""))
             if checkpoint and not resumed_from_assets:
                 await checkpoint.save(
                     "vault", prompt=prompt, campaign_name=campaign_name,
-                    campaign_data=campaign_to_save,
+                    campaign_data=campaign_data,
                 )
 
             # ── Phase 4: Generate assets (maps, portraits) ──
@@ -969,7 +965,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
                     "assets",
                     prompt=prompt,
                     campaign_name=campaign_name,
-                    campaign_data=campaign_to_save,
+                    campaign_data=campaign_data,
                     asset_info=asset_info,
                 )
 
@@ -1047,6 +1043,8 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
                 logger.info(f"Persisted asset references to {store.campaign_file}")
             except Exception as e:
                 logger.warning(f"Could not persist campaign state: {e}")
+                progress(f"⚠️ Could not save asset links and deployment state: {e}", step="vault")
+                result["save_error"] = str(e)
 
             # Copy the generated images into the vault and re-render the notes
             # that show them. Has to run here, after Phase 4: the Phase 3 sync
@@ -1241,23 +1239,24 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
                     Path(vault_path).expanduser() / "Campaigns" / campaign_name / "campaign.json"
                 )
 
+        # campaign.json is the campaign. deployment_state.json only records what was deployed, except that
+        # an extension without a vault keeps the campaign there, under "campaign_data".
+        source = vault_json_path if vault_json_path and vault_json_path.exists() else state_path
         existing_data: Dict[str, Any] = {}
-        for candidate in [state_path, vault_json_path]:
-            if candidate and candidate.exists():
-                try:
-                    existing_data = json.loads(candidate.read_text(encoding="utf-8"))
-                    # deployment_state wraps campaign_data under a "campaign_data" key
-                    if "campaign_data" in existing_data and isinstance(existing_data["campaign_data"], dict):
-                        existing_data = existing_data["campaign_data"]
-                    progress(f"✅ Loaded campaign from {candidate}", step="load")
-                    break
-                except Exception as e:
-                    progress(f"⚠️ Could not read {candidate}: {e}", step="load")
+        if source.exists():
+            try:
+                existing_data = json.loads(source.read_text(encoding="utf-8"))
+                if source == state_path:
+                    existing_data = existing_data.get("campaign_data") or {}
+            except Exception as e:
+                progress(f"⚠️ Could not read {source}: {e}", step="load")
+        if existing_data:
+            progress(f"✅ Loaded campaign from {source}", step="load")
 
         if not existing_data:
             result["status"] = "error"
             result["error"] = (
-                f"Campaign '{campaign_name}' not found. "
+                f"Campaign '{campaign_name}' not found or unreadable. "
                 "Build the campaign first before extending it."
             )
             return result
@@ -1275,6 +1274,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
 
         # ── Step 2: Scan Foundry for current module list ──
         active_modules: Dict[str, Any] = {}
+        scan = None
         if foundry_client:
             try:
                 scan = await self.scan_foundry_world(foundry_client)
@@ -1325,7 +1325,8 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             logger.warning(f"[ArcExtend] Validation: {w}")
 
         result["arc_data"] = arc_data
-        arc_meta = arc_data.get("campaign", {})
+        arc_meta = arc_data.setdefault("campaign", {})
+        arc_meta["name"] = campaign_name    # what is deployed is marked with it; the model may have renamed it
         progress(
             f"✅ Arc {arc_number} generated — '{arc_meta.get('arc_title', 'New Arc')}' "
             f"(levels {arc_meta.get('arc_level_range', current_level)}+)",
@@ -1343,7 +1344,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
         if vault_path:
             progress("💾 Saving updated campaign to vault...", step="vault")
             try:
-                await self.save_to_vault(existing_data, vault_path)
+                await self.save_to_vault(existing_data, vault_path, arc_data=arc_data)
                 progress("✅ Vault updated", step="vault")
             except Exception as e:
                 progress(f"⚠️ Vault save failed: {e}", step="vault")
@@ -1374,6 +1375,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
         result["assets"] = asset_info
 
         # ── Step 7: Upload maps and deploy to Foundry ──
+        deployment: Dict[str, Any] = {}
         if foundry_client:
             if asset_info.get("total_maps", 0) > 0:
                 progress("📤 Uploading new maps to FoundryVTT...", step="upload")
@@ -1391,16 +1393,12 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
 
             progress("🚀 Deploying new content to FoundryVTT...", step="deploy")
             try:
-                deployment: Dict[str, Any] = {"scenes": [], "npcs": [], "encounters": []}
-                await self.deploy_to_foundry(arc_data, foundry_client, deployment)
+                deployment = await self.deploy_to_foundry(arc_data, foundry_client, asset_info, scan_result=scan)
                 progress(
                     f"✅ Deployed {len(deployment.get('scenes', []))} scenes, "
                     f"{len(deployment.get('npcs', []))} NPCs",
                     step="deploy",
                 )
-                # Deploy encounters for the new arc only
-                enc_results = await self.deploy_encounters(arc_data, foundry_client, deployment, active_modules)
-                deployment["encounters"] = enc_results
                 result["deployment"] = deployment
             except Exception as e:
                 progress(f"⚠️ Foundry deployment failed: {e}", step="deploy")
@@ -1420,20 +1418,28 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             except Exception as e:
                 progress(f"⚠️ Scene enrichment failed: {e}", step="enrich")
 
-        # ── Step 8: Save updated deployment state ──
+        # ── Step 8: Save the campaign again, now with its map and Foundry links, and what was deployed ──
+        result["status"] = "complete"
         try:
-            state_data = {
-                "campaign_data": existing_data,
-                "last_arc": arc_number,
-                "last_arc_title": arc_meta.get("arc_title", ""),
-                "last_extended_at": time.strftime("%Y-%m-%d %H:%M"),
-            }
-            state_path.write_text(json.dumps(state_data, indent=2), encoding="utf-8")
+            if vault_json_path:
+                vault_json_path.write_text(json.dumps(existing_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+            for section, value in deployment.items():
+                state[section] = (state.get(section) or []) + value if isinstance(value, list) else value
+            state.update(
+                last_arc=arc_number,
+                last_arc_title=arc_meta.get("arc_title", ""),
+                last_extended_at=time.strftime("%Y-%m-%d %H:%M"),
+            )
+            if not vault_json_path:
+                state["campaign_data"] = existing_data
+            state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False), encoding="utf-8")
             progress("💾 Deployment state saved", step="complete")
         except Exception as e:
             progress(f"⚠️ State save failed: {e}", step="complete")
+            result["status"] = "error"
+            result["error"] = f"Arc {arc_number} was generated, but its records could not be saved: {e}"
 
-        result["status"] = "complete"
         result["arc_number"] = arc_number
         result["arc_title"] = arc_meta.get("arc_title", f"Arc {arc_number}")
         return result

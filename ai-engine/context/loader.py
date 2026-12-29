@@ -858,18 +858,23 @@ class CampaignLoader:
                 logger.warning(f"Source file not found: {filepath} (tried {src})")
                 continue
 
-            dest = campaign_dir / src.name
-            # Overwrite or create symlink
-            try:
-                dest.symlink_to(src.resolve())
-                logger.info(f"Linked {src.name} → {src.resolve()}")
-            except OSError:
-                # Symlink already exists or not supported – copy as fallback
-                src_bytes = await asyncio.to_thread(src.read_bytes)
-                await asyncio.to_thread(dest.write_bytes, src_bytes)
-                logger.info(f"Copied {src.name} into campaign folder")
+            # Never write over what is there: it may be a link to another original, or a note the GM wrote.
+            src_bytes = await asyncio.to_thread(src.read_bytes)
+            dest, n = campaign_dir / src.name, 2
+            while os.path.lexists(dest) and not (
+                dest.exists() and (dest.samefile(src) or dest.read_bytes() == src_bytes)
+            ):
+                dest, n = campaign_dir / f"{src.stem} {n}{src.suffix}", n + 1
+            if not dest.exists():
+                try:
+                    dest.symlink_to(src.resolve())
+                    logger.info(f"Linked {dest.name} → {src.resolve()}")
+                except OSError:
+                    # Symlinks not supported – copy as fallback
+                    await asyncio.to_thread(dest.write_bytes, src_bytes)
+                    logger.info(f"Copied {dest.name} into campaign folder")
 
-            linked.append(src.name)
+            linked.append(dest.name)
             # Also read into in-memory cache
             content = await asyncio.to_thread(dest.read_text, encoding="utf-8")
             self._data[dest.name] = content

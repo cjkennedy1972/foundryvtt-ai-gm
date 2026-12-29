@@ -74,14 +74,14 @@ def test_extend_loads_from_vault_when_no_state_file_and_unreadable_state_is_skip
     orch = _orch()
     orch.save_to_vault = AsyncMock()
     res, msgs = _extend(orch, vault_path=str(vault))
-    assert any(m.startswith("⚠️ Could not read") and "deployment_state.json" in m for m in msgs)
     assert any(m.startswith("✅ Loaded campaign from") and "campaign.json" in m for m in msgs)
-    assert res["status"] == "complete" and res["arc_number"] == 2
+    assert res["arc_number"] == 2
     # the vault file is flat (no campaign_data wrapper) and is what got extended
     saved = orch.save_to_vault.await_args.args[0]
     assert [s["name"] for s in saved["scenes"]] == ["Old", "New Scene"]
-    # state file is a directory, so the final state save fails without failing the run
+    # state file is a directory, so the final state save fails, and the result says so
     assert any(m.startswith("⚠️ State save failed") for m in msgs)
+    assert res["status"] == "error" and "could not be saved" in res["error"]
 
 
 def test_extend_falls_back_to_legacy_vault_path_when_store_cannot_be_built(tmp_path, monkeypatch):

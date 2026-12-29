@@ -818,23 +818,30 @@ def count_scene_placeables(scene_name: str) -> str:
     )
 
 
-def teardown_by_flag(campaign: str = "") -> str:
-    """Delete every document (actors/journal/tables/playlists/scenes) flagged
+def teardown_by_flag(campaign: str = "", shared_world: bool = False) -> str:
+    """Delete this campaign's documents (actors/journal/tables/playlists/scenes) flagged
     flags['ai-gm'] — one round-trip regardless of how many entities exist.
 
-    Weather and ambience are noted on any map the party visits, the user's own included, so those two flags alone do
-    not make a document ours to delete.
+    Weather and ambience are noted on any map the party visits, and needs_portrait on any actor sharing an NPC's
+    name, the user's own included, so those flags alone do not make a document ours to delete. Player characters
+    are never deleted. A document naming its campaign goes only with that campaign; one that names none (made
+    before deploys recorded it, or during play) is kept when other campaigns share the world.
 
     Returns {label: deletedCount} per collection.
     """
-    return "const campaign = " + json.dumps(campaign) + ";\n" + r"""
+    return f"const campaign = {json.dumps(campaign)}, shared = {json.dumps(shared_world)};\n" + r"""
 const chronicle = d => {
   const f = d.flags?.["aigm-control-panel"];
   return campaign && f?.campaign === campaign &&
     (f.chronicleKey || f.questKey || f.type === "public_session_recap");
 };
 const results = {};
-const ours = d => Object.keys(d.flags?.["ai-gm"] ?? {}).some(k => !["weather", "soundscape"].includes(k));
+const ours = d => {
+  const f = d.flags?.["ai-gm"] ?? {};
+  if (f.player_character) return false;
+  if (f.campaign) return f.campaign === campaign;
+  return !shared && Object.keys(f).some(k => !["weather", "soundscape", "needs_portrait"].includes(k));
+};
 const collections = [
   ["actors",    game.actors],
   ["journal",   game.journal],
