@@ -125,6 +125,7 @@ def test_stable_creature_skips_turn_without_rolling_again():
 
 
 def test_solo_dead_pc_gets_costly_setback_and_event():
+    """The end-of-combat check that follows every turn applies it, so the fight ends with it."""
     f = _foundry()
     f.execute_js = AsyncMock(return_value={"result": {"hp": 0, "isDead": True, "isStable": False,
                                                         "successes": 0, "failures": 3}})
@@ -136,7 +137,11 @@ def test_solo_dead_pc_gets_costly_setback_and_event():
                       state_tracker=MagicMock(), db=db)
     loop._pc_tokens = [_token(actor_uuid="Actor.IMmMlM4zG7QSuMQ7", name="Beringar")]
 
-    assert asyncio.run(loop._maybe_death_save(loop._pc_tokens[0])) is True
+    hero = loop._pc_tokens[0]
+    loop._live_tokens = AsyncMock(return_value=[hero])
+    assert asyncio.run(loop._maybe_death_save(hero)) is True
+    f.apply_solo_death_setback.assert_not_awaited()
+    assert asyncio.run(loop._check_combat_end()) is True
     f.apply_solo_death_setback.assert_awaited_once_with("Actor.IMmMlM4zG7QSuMQ7")
     db.record_typed_event.assert_awaited_once()
     event = db.record_typed_event.await_args
@@ -156,7 +161,8 @@ def test_solo_setback_can_be_disabled(monkeypatch):
     loop._pc_tokens = [_token(actor_uuid="Actor.IMmMlM4zG7QSuMQ7", name="Beringar")]
     monkeypatch.setattr("combat.loop.settings.solo_death_setback", False)
 
-    assert asyncio.run(loop._maybe_death_save(loop._pc_tokens[0])) is True
+    loop._live_tokens = AsyncMock(return_value=list(loop._pc_tokens))
+    assert asyncio.run(loop._check_combat_end()) is True
     f.apply_solo_death_setback.assert_not_awaited()
 
 

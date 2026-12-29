@@ -571,7 +571,14 @@ async def execute_update_hp(
         logger.info(f"[Damage] {target} took {damage} damage")
     else:
         logger.info(f"[Heal] {target} healed {-damage} HP")
-    return {"type": "update_hp", "actor_uuid": target, "damage": damage, "result": result, "hp_before": hp_before}
+    # Foundry's reply names the exact values it changed; without them, read the sheet.
+    changed = ((result.get("results") if isinstance(result, dict) else None) or [{}])[0]
+    if changed.get("oldValue") is not None and changed.get("newValue") is not None:
+        hp_before, hp_after = changed["oldValue"], changed["newValue"]
+    else:
+        hp_after, _ = await _read_hp(foundry, target)
+    return {"type": "update_hp", "actor_uuid": target, "damage": damage, "result": result,
+            "hp_before": hp_before, "hp_after": hp_after}
 
 
 
@@ -929,7 +936,8 @@ async def _player_actor_name_strict(actor_uuid: str, foundry: FoundryClient) -> 
     now = _t.monotonic()
     if not _pc_uuid_cache or now - _pc_uuid_cache_at > 30:
         try:
-            actors = await foundry.get_actors(world_only=True)
+            # strict: the default answers [] on failure, which would read as "nobody here is a player".
+            actors = await foundry.get_actors(world_only=True, strict=True)
             _pc_uuid_cache = {
                 a.get("uuid", "").lower(): a.get("name", "")
                 for a in actors if a.get("has_player_owner") and a.get("uuid")
@@ -1401,6 +1409,10 @@ async def _split_targets_by_ownership(target_token_ids: list, foundry: FoundryCl
     deferred_names = []
     players_roll_own = getattr(settings, "players_roll_own", True)
     for token_id in resolved_targets:
+        if players_roll_own and not scene_tokens:
+            # get_scene_tokens answers [] when it fails, so nobody can be shown not to be a player.
+            deferred_names.append(token_id)
+            continue
         try:
             pc_name = await _player_actor_name_strict(token_actor_uuid.get(token_id, ""), foundry) if players_roll_own else None
         except _PlayerLookupFailed:

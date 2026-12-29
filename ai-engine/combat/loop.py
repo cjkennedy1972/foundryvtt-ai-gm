@@ -1586,8 +1586,10 @@ You may issue up to 2-3 actions for this turn. Use:
                     del self._dead_pc_tokens[token_id]
                     logger.info(f"[Combat] {live.get('name', 'Unknown')} is back on their feet")
 
-            alive_pc = list(restored)
+            self._pc_tokens = restored + self._pc_tokens
+            alive_pc = []
             newly_dead = []
+            captured = []
             for token in self._pc_tokens:
                 t = token_map.get(token["id"], token)
                 if t is not token:
@@ -1608,12 +1610,23 @@ You may issue up to 2-3 actions for this turn. Use:
                             is_stable = (status.get("result") or {}).get("isStable", False)
                         except Exception:
                             logger.warning("[Combat] Death-save status unreadable for %s; treating as still dying", uuid, exc_info=True)
-                    if is_dead or is_stable:
+                    if is_dead and await self._maybe_apply_solo_death_setback(t):
+                        captured.append(t)
+                    elif is_dead or is_stable:
                         newly_dead.append(t)
                     else:
                         alive_pc.append(t)  # still dying, needs death save
                 else:
                     alive_pc.append(t)
+
+            # A captured hero is out of the fight, so it ends unless the rest of the party fights on.
+            party_captured = bool(captured) and not alive_pc
+            if party_captured:
+                newly_dead += captured
+                self._round_log.append(
+                    f"{', '.join(t.get('name', 'Unknown') for t in captured)} fell but was captured alive, not killed")
+            else:
+                alive_pc += captured
 
             # Capture whether each side had combatants BEFORE updating the
             # lists, otherwise the end conditions can never be true.
@@ -1633,7 +1646,7 @@ You may issue up to 2-3 actions for this turn. Use:
             alive_hostile = [t for t in alive_npc if self._is_hostile_token(t)]
             alive_friendly = [t for t in alive_npc if self._is_friendly_token(t)]
 
-            if (had_pc or had_friendly) and not alive_pc and not alive_friendly:
+            if party_captured or ((had_pc or had_friendly) and not alive_pc and not alive_friendly):
                 self._outcome = "defeat"
                 return True
             if had_hostile and not alive_hostile:
@@ -1687,8 +1700,7 @@ You may issue up to 2-3 actions for this turn. Use:
         if not status or (status.get("hp") or 0) > 0:
             return False
         if status.get("isDead"):
-            if await self._maybe_apply_solo_death_setback(token):
-                return True
+            # _check_combat_end, right after this turn, applies any solo setback and ends the fight.
             logger.info(
                 f"[Combat] {actor_name} is dead — skipping turn"
             )
@@ -1703,7 +1715,8 @@ You may issue up to 2-3 actions for this turn. Use:
     def _solo_setback_enabled(self) -> bool:
         """Use the explicit setting, or enable it automatically for one PC."""
         configured = getattr(settings, "solo_death_setback", None)
-        return len(self._pc_tokens) == 1 if configured is None else bool(configured)
+        party = len(self._pc_tokens) + len(self._dead_pc_tokens)
+        return party == 1 if configured is None else bool(configured)
 
     async def _maybe_apply_solo_death_setback(self, token: Dict[str, Any]) -> bool:
         """Turn a solo PC's lethal result into a costly, recoverable setback."""

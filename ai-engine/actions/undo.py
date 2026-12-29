@@ -2,12 +2,13 @@
 
 The AI-GM runs unattended, so nothing is approved in advance (see actions.audit);
 the counterpart is being able to take one back. The dispatcher records a restore
-point after each successful action that has a clean inverse — hit points and
-token movement — and undo_last() applies the newest one.
+point after each successful action that has a clean inverse, and undo_last()
+applies the newest one.
 
 HP is restored to the exact prior value rather than by inverting the damage:
 Foundry clamps hp.value to [0, max], so "heal back the damage" overshoots after a
-killing blow. The ledger lives in memory for the life of the engine process, which
+killing blow. It is restored only while the sheet still shows what the action left:
+after any later change the prior value would erase that change too. The ledger lives in memory for the life of the engine process, which
 outlasts Foundry reloads; a restart clears it.
 """
 
@@ -52,18 +53,37 @@ class UndoLedger:
         return [{"type": e["type"], "label": e["label"]} for e in list(self._entries)[::-1][:n]]
 
 
+def _hp_point(action_type: str, changes: List[tuple]) -> Optional[Dict[str, Any]]:
+    """A restore point for (uuid, name, before, after) HP changes, or None when there are none to take back."""
+    targets: Dict[str, Dict[str, Any]] = {}
+    for uuid, name, before, after in changes:
+        if not uuid or before is None or after is None:
+            continue
+        # An actor hit twice by one action goes back to where it was before the first hit.
+        first = targets.setdefault(uuid, {"actor_uuid": uuid, "name": name or uuid, "hp_before": before})
+        first["hp_after"] = after
+    if not targets:
+        return None
+    who = ", ".join(f"{t['name']} (was {t['hp_before']} HP)" for t in targets.values())
+    return {"type": action_type, "label": f"HP change on {who}",
+            "restore": {"kind": "hp", "targets": list(targets.values())}}
+
+
 def restore_point(action_type: str, kwargs: Dict[str, Any], result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The ledger entry for a successful action, or None when it cannot be undone."""
     if action_type == "update_hp":
         # get_actors only exposes hp.value, so only that path can be read back and restored.
-        if kwargs.get("hp_path", "hp.value") != "hp.value" or result.get("hp_before") is None:
+        if kwargs.get("hp_path", "hp.value") != "hp.value":
             return None
         uuid = result.get("actor_uuid") or kwargs["actor_uuid"]
-        return {
-            "type": action_type,
-            "label": f"HP change on {uuid} (was {result['hp_before']} HP)",
-            "restore": {"kind": "hp", "actor_uuid": uuid, "hp_before": result["hp_before"]},
-        }
+        return _hp_point(action_type, [(uuid, uuid, result.get("hp_before"), result.get("hp_after"))])
+    if action_type in ("attack_with_item", "opportunity_attack", "use_save_item", "environmental_save"):
+        if action_type == "opportunity_attack":
+            result = result.get("result") or {}
+        return _hp_point(action_type, [
+            (r.get("targetUuid"), r.get("targetName"), r.get("targetHpBefore"), r.get("targetHpAfter"))
+            for r in result.get("results") or [result]
+            if r.get("targetHpBefore") != r.get("targetHpAfter")])
     if action_type == "move_token":
         moved = result.get("result") or {}
         if moved.get("fromX") is None or moved.get("fromY") is None:
@@ -112,17 +132,28 @@ async def undo_last(ledger: UndoLedger, foundry: FoundryClient) -> Dict[str, Any
         r = entry["restore"]
         try:
             if r["kind"] == "hp":
-                current, _ = await _read_hp(foundry, r["actor_uuid"])
-                if current is None:
-                    return {"success": False, "error": f"Could not read the current HP of {r['actor_uuid']}."}
-                if current != r["hp_before"]:
+                # Check everyone before changing anyone, so a refusal leaves nobody half-restored.
+                pending = []
+                for t in r["targets"]:
+                    current, _ = await _read_hp(foundry, t["actor_uuid"])
+                    if current is None:
+                        return {"success": False, "error": f"Could not read the current HP of {t['actor_uuid']}."}
+                    if current == t["hp_before"]:
+                        continue                        # already back, e.g. by an earlier attempt that stopped halfway
+                    if current != t["hp_after"]:
+                        ledger.discard(entry)           # it can never be restored, and would block older entries
+                        return {"success": False, "error": (
+                            f"HP of {t['name']} has changed since (now {current}, was {t['hp_after']} after the action), "
+                            "so it was not undone. The next undo takes the action before it.")}
+                    pending.append((t, current))
+                for t, current in pending:
                     # Positive damage lowers HP; this lands exactly on hp_before whatever Foundry clamped.
-                    written = await _apply_hp_once(foundry, "hp.value", current - r["hp_before"], r["actor_uuid"])
+                    written = await _apply_hp_once(foundry, "hp.value", current - t["hp_before"], t["actor_uuid"])
                     if isinstance(written, dict) and written.get("success") is False:
                         return {"success": False, "error": f"Foundry refused the HP restore: {written.get('error') or written}"}
-                    now, _ = await _read_hp(foundry, r["actor_uuid"])
-                    if now != r["hp_before"]:
-                        return {"success": False, "error": f"HP is {now} after the restore, expected {r['hp_before']}."}
+                    now, _ = await _read_hp(foundry, t["actor_uuid"])
+                    if now != t["hp_before"]:
+                        return {"success": False, "error": f"HP is {now} after the restore, expected {t['hp_before']}."}
             elif r["kind"] == "condition":
                 # dnd5e 6 can hold a second copy of the status and re-adds its own right after the first is
                 # removed, so remove until it is gone and give it a moment to settle before calling it stuck.

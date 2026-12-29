@@ -52,7 +52,8 @@ def test_restore_point_exhaustion_unchanged_level_is_none():
 def _hp_ledger():
     ledger = UndoLedger()
     ledger.record({"type": "update_hp", "label": "hp",
-                   "restore": {"kind": "hp", "actor_uuid": "Actor.a", "hp_before": 10}})
+                   "restore": {"kind": "hp", "targets": [
+                       {"actor_uuid": "Actor.a", "name": "A", "hp_before": 10, "hp_after": 4}]}})
     return ledger
 
 
