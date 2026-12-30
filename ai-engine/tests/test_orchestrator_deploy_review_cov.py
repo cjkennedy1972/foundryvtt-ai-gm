@@ -359,7 +359,7 @@ def enc_foundry(actors=(), tokens_fail=False):
     f.canvas_create = AsyncMock(side_effect=RuntimeError("canvas") if tokens_fail else None)
     f.canvas_get = AsyncMock(return_value=[])
     f.get_scene_by_name = AsyncMock(return_value=None)
-    f._send = AsyncMock(return_value={"data": {"uuid": "J.enc"}})
+    f.create_entity = AsyncMock(return_value={"type": "create-result", "uuid": "J.enc"})
     return f
 
 
@@ -501,14 +501,13 @@ def test_encounter_brief_journal_content_and_failure():
            "monsters": [{"name": "Lich", "count": 1, "cr": 10, "hp": 135, "ac": 17}]}
     res = run(o.deploy_encounters({"encounters": [enc], "scenes": [{"name": "S"}]}, f, scene_dep("S"), {}))
     assert res[0]["journal_uuid"] == "J.enc"
-    _, kw = f._send.await_args.args, f._send.await_args.kwargs
-    data = kw["data"]
+    entity_type, data = f.create_entity.await_args.args
     body = data["pages"][0]["text"]["content"]
-    assert f._send.await_args.args == ("create",) and kw["entityType"] == "JournalEntry" and data["name"] == "[Encounter] Boss"
+    assert entity_type == "JournalEntry" and data["name"] == "[Encounter] Boss"
     assert "#8e44ad" in body and "DEADLY" in body and "500 XP" in body and "<strong>Lich</strong>" in body and "HP 135 / AC 17" in body
     assert "focus healer" in body and "<li>gem</li>" in body
     assert data["flags"]["ai-gm"] == {"type": "encounter_brief", "act": 2, "linked_scene": "S", "difficulty": "deadly"}
-    f._send = AsyncMock(side_effect=RuntimeError("relay"))
+    f.create_entity = AsyncMock(side_effect=RuntimeError("relay"))
     res = run(o.deploy_encounters({"encounters": [enc], "scenes": [{"name": "S"}]}, f, scene_dep("S"), {}))
     assert res[0]["journal_created"] is False and res[0]["status"] == "partial" and res[0]["errors"] == ["journal: relay"]
 
