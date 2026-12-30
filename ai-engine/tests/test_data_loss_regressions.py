@@ -84,6 +84,37 @@ def test_teardown_in_a_shared_world_deletes_only_what_is_provably_this_campaigns
     assert _teardown() == {"a_npc"}
 
 
+class _WorldWithJournals(_NodeFoundry):
+    """Answers a create the way the Playwright transport does: the fields sit at the top level."""
+
+    def __init__(self):
+        super().__init__()
+        self.created = []
+
+    async def create_entity(self, entity_type, data):
+        self.created.append((entity_type, data))
+        return {"type": "create-result", "uuid": f"{entity_type}.j{len(self.created)}", "entity": data}
+
+
+def test_an_encounter_journal_names_its_campaign_and_records_its_id():
+    foundry, orch, result = _WorldWithJournals(), CampaignOrchestrator(), {"errors": []}
+    orch._deploying_campaign = "Camp A"
+    asyncio.run(orch._encounter_write_brief({"name": "Ambush"}, "Ambush", result, foundry, "Road", {}))
+    (_, journal), = foundry.created
+    assert journal["flags"]["ai-gm"]["campaign"] == "Camp A"
+    assert result["journal_uuid"] == "JournalEntry.j1"
+
+
+def test_teardown_removes_recorded_encounter_journals(vault):
+    _campaign(vault, "Camp A", world="W", deployment={"encounters": [
+        {"name": "Ambush", "journal_uuid": "JournalEntry.j1"}, {"name": "Unrecorded", "journal_uuid": ""}]})
+    foundry = _NodeFoundry()
+    foundry.execute_js = AsyncMock(return_value={"result": {}})
+    asyncio.run(CampaignOrchestrator().teardown_campaign("Camp A", foundry))
+    by_uuid = foundry.execute_js.await_args_list[-1].args[0]
+    assert '{"JournalEntry": ["JournalEntry.j1"]}' in by_uuid
+
+
 @needs_node
 def test_teardown_in_a_dedicated_world_spares_player_characters_and_the_users_actors(vault):
     _campaign(vault, "Camp A", world="W")

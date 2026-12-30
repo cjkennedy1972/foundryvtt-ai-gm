@@ -1023,11 +1023,8 @@ class DeploymentMixin:
                 ],
                 "flags": journal_flags,
             }
-            je_result = await foundry_client._send(
-                "create", entityType="JournalEntry", data=journal_data
-            )
-            je_uuid = (je_result.get("data", {}) or {}).get("uuid", "")
-            enc_result["journal_uuid"] = je_uuid
+            created = await self._create_entity(foundry_client, "JournalEntry", journal_data)
+            enc_result["journal_uuid"] = created.get("uuid", "")
             enc_result["journal_created"] = True
         except Exception as e:
             enc_result["errors"].append(f"journal: {e}")
@@ -1212,6 +1209,10 @@ class DeploymentMixin:
                             skipped.append(f"{item.get('name', uuid)} ({section})")
                             continue
                         uuids.setdefault(doc_type, []).append(uuid)
+                # An encounter records its brief next to the fight itself, not as a journal entry.
+                briefs = [e["journal_uuid"] for e in state.get("encounters", []) if e.get("journal_uuid")]
+                if briefs:
+                    uuids.setdefault("JournalEntry", []).extend(briefs)
 
                 if skipped:
                     logger.info(
