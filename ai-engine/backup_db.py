@@ -9,10 +9,10 @@ Usage:
 
 Defaults:
     --max-backups: 30 (oldest backups are pruned)
-    --db-path:     env VAR DATABASE_URL or defaults to the game database path
+    --db-path:     env VAR DATABASE_URL, or the engine's SQLITE_DB setting
 
 Environment Variables:
-    DATABASE_URL:  Path to the SQLite database (default: ./data/game.db)
+    DATABASE_URL:  Path to the SQLite database (default: the engine's SQLITE_DB)
     BACKUP_DIR:    Directory for backups (default: ./backups)
 """
 
@@ -27,7 +27,13 @@ from pathlib import Path
 
 def get_backup_config():
     """Read database path and backup directory from env or defaults."""
-    db_path = os.environ.get("DATABASE_URL", "./data/game.db")
+    db_path = os.environ.get("DATABASE_URL")
+    if not db_path:
+        # The engine's own setting, found from this file: cron starts in another folder.
+        from config import Settings
+
+        engine = Path(__file__).resolve().parent
+        db_path = str(engine / Settings(_env_file=os.environ.get("AIGM_ENV_FILE", engine / ".env")).sqlite_db)
     backup_dir = os.environ.get("BACKUP_DIR", "./backups")
     return db_path, backup_dir
 
@@ -89,10 +95,8 @@ def main():
                         help="Override BACKUP_DIR env var")
     args = parser.parse_args()
 
-    db_path = args.db_path or os.environ.get("DATABASE_URL", "./data/game.db")
-    backup_dir = args.backup_dir or os.environ.get("BACKUP_DIR", "./backups")
-
-    backup_db(db_path, backup_dir, args.max_backups)
+    db_path, backup_dir = get_backup_config()
+    backup_db(args.db_path or db_path, args.backup_dir or backup_dir, args.max_backups)
 
 
 if __name__ == "__main__":

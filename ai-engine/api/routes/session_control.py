@@ -84,7 +84,7 @@ def create_session_control_router(app_state) -> APIRouter:
             if not listener:
                 raise HTTPException(status_code=400, detail="Chat listener not available")
 
-            listener._running = False
+            await listener.pause()
             logger.info("Session paused via API")
             return {"status": "paused"}
         except HTTPException:
@@ -101,7 +101,8 @@ def create_session_control_router(app_state) -> APIRouter:
             if not listener:
                 raise HTTPException(status_code=400, detail="Chat listener not available")
 
-            listener._running = True
+            await listener.resume()
+            listener._reset_idle_timer()
             logger.info("Session resumed via API")
             return {"status": "running"}
         except HTTPException:
@@ -123,7 +124,7 @@ def create_session_control_router(app_state) -> APIRouter:
                 raise HTTPException(status_code=400, detail="No active session")
 
             # Trigger idle beat
-            await listener._run_proactive_action(reason="gm-triggered-idle-beat")
+            await listener._process_proactive_action(reason="gm-triggered-idle-beat")
             logger.info("Idle beat triggered via API")
             return {"status": "idle-beat-triggered"}
         except HTTPException:
@@ -209,36 +210,21 @@ def create_session_control_router(app_state) -> APIRouter:
             if not recap:
                 raise HTTPException(status_code=400, detail="Failed to generate session recap")
 
-            # Create Foundry journal entry
-            import json
             from datetime import datetime
 
-            journal_data = {
-                "name": f"Session {session_id} Recap - {datetime.now().strftime('%Y-%m-%d')}",
-                "type": "text",
-                "content": recap,
-            }
+            from foundry.narrative import FoundryNarrativeSink
 
-            # Execute Foundry RPC to create journal entry
-            result = await foundry_client.execute_js(
-                f"""
-                const je = await JournalEntry.create({{
-                    name: {json.dumps(journal_data['name'])},
-                    content: {json.dumps(journal_data['content'])},
-                }});
-                ({{'journal_id': je.id, 'created': true}})
-                """
-            )
-
-            if result.get("created"):
-                logger.info(f"Session recap exported to journal {result.get('journal_id')}")
-                return {
-                    "success": True,
-                    "journal_id": result.get("journal_id"),
-                    "message": "Session recap exported to Foundry journal",
-                }
-            else:
+            entry = await FoundryNarrativeSink(foundry_client).journal_entry(
+                f"Session {session_id} Recap - {datetime.now().strftime('%Y-%m-%d')}", recap)
+            journal_id = str(entry.get("uuid") or "").rsplit(".", 1)[-1]
+            if not journal_id:
                 raise HTTPException(status_code=500, detail="Failed to create journal entry")
+            logger.info(f"Session recap exported to journal {journal_id}")
+            return {
+                "success": True,
+                "journal_id": journal_id,
+                "message": "Session recap exported to Foundry journal",
+            }
 
         except HTTPException:
             raise

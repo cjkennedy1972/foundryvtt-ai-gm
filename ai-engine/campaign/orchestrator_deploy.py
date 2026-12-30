@@ -876,6 +876,9 @@ class DeploymentMixin:
             else:
                 blocked = self._wall_blocked_squares(scene_setup)
 
+            # By ID, so a scene switch that failed above cannot put them on another map.
+            scene_id = next((s["uuid"].split(".")[-1] for s in deployment.get("scenes", [])
+                             if s.get("name") == linked_scene and s.get("uuid")), None)
             token_offset = 0  # stagger fallback positions across monster groups
             for monster_group in enc.get("monsters", []):
                 monster_name = monster_group.get("name", "Unknown")
@@ -949,7 +952,7 @@ class DeploymentMixin:
                         token_data["actorLink"] = False
 
                     try:
-                        await foundry_client.canvas_create("tokens", token_data)
+                        await foundry_client.canvas_create("tokens", token_data, scene_id=scene_id)
                         enc_result["tokens_placed"] += 1
                         logger.info(
                             f"[Encounter] Placed '{label}' at grid ({gx},{gy}) "

@@ -110,18 +110,18 @@ def test_split_sentences_does_not_split_on_lowercase_continuation():
 
 
 # ---------------------------------------------------------------------------
-# _wav_duration / _duration_from_url
+# _audio_duration / _duration_from_url
 # ---------------------------------------------------------------------------
 
 def test_wav_duration_computes_from_frames_and_framerate(tmp_path):
     wav_path = tmp_path / "clip.wav"
     _write_wav(wav_path, framerate=16000, nframes=8000)
 
-    assert playback._wav_duration(wav_path) == pytest.approx(0.5)
+    assert playback._audio_duration(wav_path) == pytest.approx(0.5)
 
 
 def test_wav_duration_returns_fallback_for_missing_file(tmp_path):
-    assert playback._wav_duration(tmp_path / "does-not-exist.wav") == 3.0
+    assert playback._audio_duration(tmp_path / "does-not-exist.wav") == 3.0
 
 
 def test_duration_from_url_without_service_returns_fallback():

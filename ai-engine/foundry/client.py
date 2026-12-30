@@ -49,6 +49,7 @@ class FoundryClient:
         # transport callback. A handler (e.g. chat) may itself issue requests and await their
         # replies, so running it inline could block the callback that delivers them.
         self._event_queue: asyncio.Queue = asyncio.Queue()
+        self._hook_lock = asyncio.Lock()
         self._event_worker_task: Optional[asyncio.Task] = None
         # Background task tracking — all tasks spawned in this client are tracked here, so
         # they are cancelled on disconnect and do not survive shutdown.
@@ -161,24 +162,30 @@ class FoundryClient:
         while True:
             channel, data = await self._event_queue.get()
             try:
-                # Snapshot: `await handler(data)` yields, and a timing-out
-                # wait_for_hook removes its own handler from this same list
-                # (see the finally in wait_for_hook). Mutating mid-iteration
-                # shifted the index and skipped the next handler, so a sibling
-                # waiter silently missed the event it was waiting for.
-                for handler in list(self._handlers.get(channel, [])):
-                    try:
-                        await handler(data)
-                    except Exception as e:
-                        logger.error(f"Handler error on channel {channel}: {e}", exc_info=True)
+                await self._run_handlers(channel, data)
             finally:
                 self._event_queue.task_done()
+
+    async def _run_handlers(self, channel: str, data: dict):
+        # A copy: a handler that unregisters while the loop awaits would make it skip the next one.
+        for handler in list(self._handlers.get(channel, [])):
+            try:
+                await handler(data)
+            except Exception as e:
+                logger.error(f"Handler error on channel {channel}: {e}", exc_info=True)
+
+    async def _run_hook(self, data: dict):
+        async with self._hook_lock:     # pause and unpause stay in order
+            await self._run_handlers("hooks", data)
 
     async def _dispatch_event(self, message: dict):
         """Route an event pushed by the transport to the handlers registered on its channel."""
         msg_type = message.get("type", "")
         channel = _EVENT_TYPE_TO_CHANNEL.get(msg_type)
-        if channel and channel in self._handlers:
+        if channel == "hooks":
+            # The only hook sent is Foundry's pause button, which has to interrupt the turn holding the queue.
+            self._spawn_background_task(self._run_hook(message))
+        elif channel and channel in self._handlers:
             self._event_queue.put_nowait((channel, message))
 
     async def _connect_playwright(self) -> bool:
@@ -263,69 +270,9 @@ class FoundryClient:
         if handler not in self._handlers[channel]:
             self._handlers[channel].append(handler)
 
-    async def wait_for_hook(self, hook_name: str, timeout: float = 10.0) -> bool:
-        """Wait for a specific Foundry hook to fire, replacing sleep-based waits.
-
-        Subscribes to the hooks channel and waits for the named hook, returning
-        when it fires or timeout expires. Used to properly synchronize scene
-        operations (canvas ready, token created, etc.) instead of sleeping.
-
-        ponytail: global event handler, per-scene handlers if hooks become noisy
-        """
-        await self.subscribe_to_channel("hooks")
-
-        hook_fired = asyncio.Event()
-
-        # Async because the event worker awaits every handler; a plain function
-        # here raised "await None" TypeErrors on each hook event.
-        async def handler(event: dict):
-            if event.get("hook") == hook_name:
-                hook_fired.set()
-
-        self.subscribe("hooks", handler)
-
-        try:
-            await asyncio.wait_for(hook_fired.wait(), timeout=timeout)
-            return True
-        except asyncio.TimeoutError:
-            logger.warning(f"Hook '{hook_name}' did not fire within {timeout}s")
-            return False
-        finally:
-            # Deregister — otherwise every call leaks a permanent handler that
-            # runs on all future hook events.
-            try:
-                self._handlers.get("hooks", []).remove(handler)
-            except ValueError:
-                pass
-
     async def activate_scene_and_wait(self, scene_name: str, timeout: float = 10.0) -> dict:
-        """Activate a scene while listening for its canvas-ready hook.
-
-        The listener is installed before activation. Registering it after
-        ``set_active_scene`` returns is racy because Foundry can emit
-        ``canvasReady`` during ``Scene.activate()`` itself.
-        """
-        await self.subscribe_to_channel("hooks")
-
-        hook_fired = asyncio.Event()
-
-        async def handler(event: dict):
-            if event.get("hook") == "canvasReady":
-                hook_fired.set()
-
-        self.subscribe("hooks", handler)
-        try:
-            result = await self.set_active_scene(scene_name)
-            try:
-                await asyncio.wait_for(hook_fired.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
-                logger.warning(f"Hook 'canvasReady' did not fire within {timeout}s")
-            return result
-        finally:
-            try:
-                self._handlers.get("hooks", []).remove(handler)
-            except ValueError:
-                pass
+        """Activate a scene and return once its canvas is drawn, or after timeout seconds."""
+        return await self.set_active_scene(scene_name, canvas_timeout=timeout)
 
     # --- FoundryVTT API methods ---
 
@@ -779,7 +726,7 @@ class FoundryClient:
             raise RuntimeError(f"Foundry did not return the scene's creatures: {res}")
         return creatures
 
-    async def set_active_scene(self, scene_name: str) -> dict:
+    async def set_active_scene(self, scene_name: str, canvas_timeout: float = 10.0) -> dict:
         # Resolve the name inside Foundry (sees ALL scenes, tolerant of a
         # missing leading "The", case, and partial matches) then activate it.
         # The LLM often drops articles (e.g. "Summit Gatehouse" vs
@@ -795,6 +742,10 @@ class FoundryClient:
             "||game.scenes.find(s=>norm(s.name).includes(norm(want))||norm(want).includes(norm(s.name)));"
             "if(!sc)return{ok:false,error:'Scene not found',available:game.scenes.map(s=>s.name)};"
             "await sc.activate();"
+            # activate() returns before this client has drawn the map, and canvas writes need it drawn.
+            f"const until=Date.now()+{int(canvas_timeout * 1000)};"
+            "while(!game.settings.get('core','noCanvas')&&!(canvas.ready&&canvas.scene?.id===sc.id)&&Date.now()<until)"
+            "  await new Promise(r=>setTimeout(r,50));"
             # Auto-place player-character tokens not already on this scene so
             # players keep vision/control when the GM moves the party.
             "let placedPCs=0;"
@@ -983,12 +934,12 @@ class FoundryClient:
         # Foundry verbatim, so "animal_handling" reached it as a skill that
         # does not exist. Normalise before looking up.
         normalised = (skill or "").strip().lower().replace("_", " ").replace("-", " ")
-        skill_code = self._SKILL_ABBR.get(normalised, skill)
-        return await self._send(
-            "skill-check",
-            actorUuid=actor_uuid,
-            skill=skill_code,
-        )
+        params = {"actorUuid": actor_uuid, "skill": self._SKILL_ABBR.get(normalised, skill)}
+        if advantage is True:
+            params["advantage"] = True
+        elif advantage is False:
+            params["disadvantage"] = True
+        return await self._send("skill-check", **params)
 
     # D&D 5e ability name -> the abbreviation the Foundry's ability-save expects.
     _ABILITY_ABBR = {
@@ -1407,18 +1358,20 @@ class FoundryClient:
         "regions": "Region",
     }
 
-    async def canvas_create(self, doc_type: str, data: Any) -> dict:
+    async def canvas_create(self, doc_type: str, data: Any, scene_id: Optional[str] = None) -> dict:
         """Create canvas embedded documents.
 
         doc_type: 'walls', 'lights', 'sounds', 'tokens', 'tiles',
                   'drawings', 'notes', 'regions'
         data: list of document dicts, or a single dict (auto-wrapped)
+        scene_id: the scene to add them to; the active one when omitted
         """
         if isinstance(data, dict):
             data = [data]
         class_name = self._CANVAS_DOC_CLASS.get(doc_type, doc_type)
+        target = {"sceneId": scene_id} if scene_id else {}
         return await self._send(
-            "create-canvas-document", documentType=doc_type, className=class_name, data=data,
+            "create-canvas-document", documentType=doc_type, className=class_name, data=data, **target,
             _timeout=settings.relay_rpc_timeout_canvas,
         )
 

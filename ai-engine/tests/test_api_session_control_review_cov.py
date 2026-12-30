@@ -6,7 +6,6 @@ it as a 500 named "HTTPException". The client was told the server broke when
 it had in fact sent a request the engine could not act on.
 """
 
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -32,8 +31,9 @@ def _client(app_state):
 
 def _listener(**kw):
     l = MagicMock()
-    l._running = True
-    l._run_proactive_action = AsyncMock()
+    l.pause = AsyncMock()
+    l.resume = AsyncMock()
+    l._process_proactive_action = AsyncMock()
     for k, v in kw.items():
         setattr(l, k, v)
     return l
@@ -56,7 +56,7 @@ class TestRefusalsAre400Not500:
         st.db.get_active_session.return_value = None
         r = _client(st).post("/api/session/idle-beat")
         assert r.status_code == 400 and r.json()["detail"] == "No active session"
-        listener._run_proactive_action.assert_not_awaited()
+        listener._process_proactive_action.assert_not_awaited()
 
     def test_settlement_query_without_world_clock_is_400(self):
         st = _app_state(chat_listener=SimpleNamespace())  # no _world_clock attribute
@@ -64,23 +64,24 @@ class TestRefusalsAre400Not500:
 
 
 class TestHappyPaths:
-    def test_pause_and_resume_flip_the_listener(self):
+    def test_pause_and_resume_call_the_listener(self):
         listener = _listener()
         c = _client(_app_state(chat_listener=listener))
         assert c.post("/api/session/pause").json() == {"status": "paused"}
-        assert listener._running is False
+        listener.pause.assert_awaited_once()
         assert c.post("/api/session/resume").json() == {"status": "running"}
-        assert listener._running is True
+        listener.resume.assert_awaited_once()
+        listener._reset_idle_timer.assert_called_once()
 
     def test_idle_beat_fires_proactive_action(self):
         listener = _listener()
         st = _app_state(chat_listener=listener)
         st.db.get_active_session.return_value = "s1"
         assert _client(st).post("/api/session/idle-beat").json() == {"status": "idle-beat-triggered"}
-        listener._run_proactive_action.assert_awaited_once_with(reason="gm-triggered-idle-beat")
+        listener._process_proactive_action.assert_awaited_once_with(reason="gm-triggered-idle-beat")
 
     def test_idle_beat_failure_is_500_with_type_only(self):
-        listener = _listener(_run_proactive_action=AsyncMock(side_effect=RuntimeError("/secret")))
+        listener = _listener(_process_proactive_action=AsyncMock(side_effect=RuntimeError("/secret")))
         st = _app_state(chat_listener=listener)
         st.db.get_active_session.return_value = "s1"
         r = _client(st).post("/api/session/idle-beat")
@@ -141,7 +142,7 @@ class TestExportRecap:
             campaign_memory=AsyncMock(), foundry_client=AsyncMock(), **kw)
         st.db.get_active_session_info.return_value = {"session_id": 7, "campaign": "C"}
         st.campaign_memory.session_notes.return_value = "Recap"
-        st.foundry_client.execute_js.return_value = {"created": True, "journal_id": "J1"}
+        st.foundry_client.create_entity.return_value = {"type": "create-result", "uuid": "JournalEntry.J1"}
         return st
 
     def test_no_session_memory_or_foundry_or_recap_are_each_400(self):
@@ -158,19 +159,19 @@ class TestExportRecap:
         st.campaign_memory.session_notes.return_value = ""
         r = _client(st).post("/api/session/export-recap")
         assert r.status_code == 400
-        st.foundry_client.execute_js.assert_not_awaited()
+        st.foundry_client.create_entity.assert_not_awaited()
 
-    def test_creates_journal_with_json_escaped_content(self):
+    def test_creates_journal_with_the_recap_as_data(self):
         st = self._state()
         st.campaign_memory.session_notes.return_value = 'He said "}); drop();//'
         r = _client(st).post("/api/session/export-recap")
         assert r.json()["journal_id"] == "J1"
-        js = st.foundry_client.execute_js.await_args.args[0]
-        assert json.dumps('He said "}); drop();//') in js
+        page = st.foundry_client.create_entity.await_args.args[1]["pages"][0]
+        assert page["text"]["content"] == 'He said "}); drop();//'
 
     def test_journal_creation_failure_is_500(self):
         st = self._state()
-        st.foundry_client.execute_js.return_value = {"created": False}
+        st.foundry_client.create_entity.return_value = {}
         assert _client(st).post("/api/session/export-recap").status_code == 500
 
     def test_unexpected_error_is_500_with_type_only(self):

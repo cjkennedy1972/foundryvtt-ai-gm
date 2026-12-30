@@ -199,7 +199,7 @@ def _kinds(client):
 def test_enrich_scenes_skips_categories_scene_already_has():
     summary, client = _enrich({"result": {"walls": 3, "lights": 0, "sounds": 2}})
     assert _kinds(client) == ["lights"]
-    client.configure_scene.assert_awaited_once_with({"darkness": 0.5})
+    client.configure_scene.assert_awaited_once_with({"darkness": 0.5}, scene_name="Crypt")
     assert summary == {"enriched": 1, "skipped": 0, "errors": []}
 
 

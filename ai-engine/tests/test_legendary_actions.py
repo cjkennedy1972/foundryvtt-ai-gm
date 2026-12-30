@@ -211,6 +211,7 @@ def test_the_lair_is_asked_for_one_action_a_round_not_three():
     of the following effects ... can't use the same effect two rounds in a
     row." The prompt asked for 1-3, so a lair ran at up to triple rate."""
     f = _foundry()
+    f.execute_js = AsyncMock(return_value={"result": ["tok2"]})     # the dragon has a lair
     loop = _loop(f, llm_actions=[{"type": "narrate", "text": "The floor cracks."}])
     loop._round_number = 2
 

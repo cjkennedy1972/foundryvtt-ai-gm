@@ -339,6 +339,15 @@ return {{ok: true, ability, dc, results}};
 """
 
 
+def get_lair_token_ids() -> str:
+    """Token ids on the current scene whose creature is alive and has a lair."""
+    return """
+const scene = game.scenes.active ?? game.scenes.viewed;
+return (scene?.tokens ?? []).filter(t => t.actor?.system?.resources?.lair?.value
+  && t.actor.system.attributes?.hp?.value > 0).map(t => t.id);
+"""
+
+
 def get_legendary_resource(actor_uuid: str) -> str:
     """Current/max legendary-action resource for an actor, read from the
     live sheet (system.resources.legact) instead of a per-monster table —

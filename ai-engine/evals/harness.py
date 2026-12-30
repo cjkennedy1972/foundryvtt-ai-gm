@@ -107,7 +107,7 @@ class MockFoundryClient:
         self._record("list_scene_names")
         return list(self._scenes)
 
-    async def set_active_scene(self, scene_name: str) -> dict:
+    async def set_active_scene(self, scene_name: str, canvas_timeout: float = 10.0) -> dict:
         self._record("set_active_scene", scene_name=scene_name)
         return {"success": True}
 
@@ -160,10 +160,6 @@ class MockFoundryClient:
     async def configure_scene(self, updates: dict, scene_name: str = None, **kw) -> dict:
         self._record("configure_scene", updates=updates, scene_name=scene_name)
         return {"success": True}
-
-    async def wait_for_hook(self, hook_name: str, timeout: float = 10, **kw) -> bool:
-        self._record("wait_for_hook", hook=hook_name)
-        return True
 
     async def request_long_rest(self, actor_uuid: str, **kw) -> dict:
         self._record("request_long_rest", actor_uuid=actor_uuid)

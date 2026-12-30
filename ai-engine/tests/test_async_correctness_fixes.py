@@ -45,7 +45,7 @@ class TestEventDispatchSnapshot:
     """client.py iterated the live handler list across an await.
 
     Drives the real _event_worker: a handler that deregisters a sibling
-    mid-dispatch (what wait_for_hook's timeout does) must not skip it.
+    mid-dispatch must not skip it.
     """
 
     @pytest.mark.asyncio

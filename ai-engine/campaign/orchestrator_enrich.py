@@ -7,6 +7,7 @@ regenerating it: see campaign/enrichment.py for the merge rules.
 """
 
 import asyncio
+import copy
 import logging
 import os
 import time
@@ -209,6 +210,8 @@ class LoreEnrichmentMixin:
         added = await asyncio.to_thread(self._store_reference_maps, out_dir, new)
         for m in added:
             progress(f"Kept reference map '{m['title']}' ({m['width']}x{m['height']})")
+        if added:
+            await self._reload(store, data)     # converting large maps takes a while
         data["reference_maps"] = data.get("reference_maps", []) + added
         if added:
             await store.save(data)
@@ -309,10 +312,9 @@ class LoreEnrichmentMixin:
         per_section = {s: {"added": 0, "enriched": 0} for s in LORE_SECTIONS}
         changed: Dict[str, Dict[str, Any]] = {s: {} for s in LORE_SECTIONS}
         conflicts: List[Dict[str, str]] = []
-        world_added = history_added = False
+        additions: List[Tuple[str, str]] = []
         # A forced re-run replaces this source's earlier section: work out what
         # is new against the documents without it, and put it back if nothing is.
-        world_before, history_before = world_md, history_md
         world_md, history_md = strip_section(world_md, title), strip_section(history_md, title)
         queue = [(g, 0) for g in self._batch_notes(notes, _NOTES_GROUP_CHARS)]
         while queue:
@@ -339,29 +341,39 @@ class LoreEnrichmentMixin:
                                "piece still hit max_tokens after 3 tries; keeping what came back")
             w_add, h_add = (drop_conflicting_lines(t, delta_conflicts) for t in (w_add, h_add))
             world_md, history_md = append_section(world_md, w_add, title), append_section(history_md, h_add, title)
-            world_added |= bool(w_add.strip())
-            history_added |= bool(h_add.strip())
+            additions.append((w_add, h_add))
             conflicts += [{"entity": "", "field": "world", **c} for c in delta_conflicts]
 
         results: List[Dict[str, Any]] = []
         for batch in self._batch_notes(notes, _ENTITY_GROUP_CHARS):
             results += await self._enrich_entities_split(llm_client, endpoint, headers, batch, progress)
+        merges = []
+        draft = copy.deepcopy(data)     # each batch is matched against the ones before it
         for incoming in results:
             for section in LORE_SECTIONS:
                 items = [i for i in incoming.get(section, []) if isinstance(i, dict)]
-                existing = data.setdefault(section, [])
+                existing = draft.get(section, [])
                 aliases = await self._enrich_aliases(llm_client, section, existing, items)
-                before = {e.get("name"): e for e in existing}
-                data[section], stats, found = merge_entities(existing, items, sid, aliases)
-                changed[section].update({e["name"]: e for e in data[section]
-                                         if e["name"] not in before or lore_view(before[e["name"]]) != lore_view(e)})
-                for k in totals:
-                    totals[k] += stats[k]
-                    per_section[section][k] += stats[k]
-                conflicts += [{"field": section, **c} for c in found]
+                draft[section], _, _ = merge_entities(existing, copy.deepcopy(items), sid, aliases)
+                merges.append((section, items, aliases))
 
-        world_md = world_md if world_added else world_before
-        history_md = history_md if history_added else history_before
+        # The model has taken minutes, and the campaign may have been edited meanwhile. Apply what it
+        # found to the files as they are now.
+        await self._reload(store, data)
+        for section, items, aliases in merges:
+            existing = data.setdefault(section, [])
+            before = {e.get("name"): e for e in existing}
+            data[section], stats, found = merge_entities(existing, items, sid, aliases)
+            changed[section].update({e["name"]: e for e in data[section] if e.get("name")
+                                     and (e["name"] not in before or lore_view(before[e["name"]]) != lore_view(e))})
+            for k in totals:
+                totals[k] += stats[k]
+                per_section[section][k] += stats[k]
+            conflicts += [{"field": section, **c} for c in found]
+        world_md, world_added = self._add_lore(
+            await self._read_lore_file(store, "Worldbuilding.md"), [w for w, _ in additions], title)
+        history_md, history_added = self._add_lore(
+            await self._read_lore_file(store, "History.md"), [h for _, h in additions], title)
         data["sources"] = [s for s in data.get("sources", []) if s.get("id") != sid] + [{
             "id": sid, "title": title, "type": src["type"], "path": src["path"],
             "fingerprint": src.get("fingerprint") or source_fingerprint(src["pages"]),
@@ -372,6 +384,27 @@ class LoreEnrichmentMixin:
         return {"id": sid, "title": title, "chunks": len(chunks), "world_added": world_added,
                 "history_added": history_added, "entities": per_section, "conflicts": queued,
                 "_world": world_md, "_history": history_md}
+
+    @staticmethod
+    async def _reload(store: CampaignStore, data: Dict[str, Any]) -> None:
+        """Refresh data from campaign.json, keeping fingerprints worked out during this run."""
+        found = {s.get("id"): s["fingerprint"] for s in data.get("sources", []) if s.get("fingerprint")}
+        fresh = await store.load()
+        for s in fresh.get("sources", []):
+            if not s.get("fingerprint") and s.get("id") in found:
+                s["fingerprint"] = found[s["id"]]
+        data.clear()
+        data.update(fresh)
+
+    @staticmethod
+    def _add_lore(md: str, additions: List[str], title: str) -> Tuple[str, bool]:
+        """md with this source's section replaced by the additions, and whether there were any."""
+        if not any(a.strip() for a in additions):
+            return md, False
+        md = strip_section(md, title)
+        for addition in additions:
+            md = append_section(md, addition, title)
+        return md, True
 
     @staticmethod
     def _reset_notes_dir(notes_dir) -> None:

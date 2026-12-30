@@ -289,7 +289,6 @@ def test_mock_foundry_records_calls_and_serves_fixtures():
         assert (await f.place_token(actor_name="Orc", x=1, y=2))["tokenId"] == "tok_Orc"
         assert (await f.roll("1d20"))["total"] == 15
         assert (await f.scan_world())["modules"][0]["id"] == "midi-qol"
-        assert await f.wait_for_hook("x") is True
         got = []
 
         async def handler(data):

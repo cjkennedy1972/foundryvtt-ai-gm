@@ -321,9 +321,15 @@ async def test_friendly_ally_turn_context_and_friendly_fire_guard(monkeypatch):
     assert "[🔴 NPC] Baaz" in ctx
 
     sent = loop.dispatcher.execute_batch.await_args.args[0]
-    assert len(sent) == 2
-    assert sent[0]["type"] == "attack_with_item" and sent[0]["target_token_id"] == "t_foe"
-    assert sent[1]["type"] == "use_save_item" and sent[1]["target_token_ids"] == ["t_foe"]
+    # The save is a second action, so the turn ends with the attack.
+    assert [(a["type"], a["target_token_id"]) for a in sent] == [("attack_with_item", "t_foe")]
+
+    # Alone, the save keeps only its hostile target.
+    loop.llm.generate.return_value = {"actions": [
+        {"type": "use_save_item", "caster_uuid": "Actor.t_rovina", "item_name": "Wave", "target_token_ids": ["t_pc", "t_foe"]}]}
+    await loop._process_npc_turn(rovina)
+    sent = loop.dispatcher.execute_batch.await_args.args[0]
+    assert [(a["type"], a["target_token_ids"]) for a in sent] == [("use_save_item", ["t_foe"])]
 
 
 @pytest.mark.asyncio
@@ -903,9 +909,8 @@ async def test_neutral_npc_prompt_and_guard_block_harm_to_pcs_and_allies(monkeyp
     assert "[🟡 NEUTRAL] Town Guard" in ctx
 
     sent = loop.dispatcher.execute_batch.await_args.args[0]
-    assert len(sent) == 2
-    assert sent[0]["type"] == "environmental_save" and sent[0]["target_token_ids"] == ["t_foe"]
-    assert sent[1]["type"] == "attack_with_item" and sent[1]["target_token_id"] == "t_foe"
+    # One action a turn: the save came first, so the attack is dropped.
+    assert [(a["type"], a["target_token_ids"]) for a in sent] == [("environmental_save", ["t_foe"])]
 
     # Hostile NPCs are NOT restricted from attacking PCs or friendly allies.
     hostile_attack = {"type": "attack_with_item", "target_token_id": "t_pc"}
