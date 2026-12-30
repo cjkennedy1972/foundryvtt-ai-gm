@@ -125,12 +125,42 @@ def get_npc_record(npc_name: str):
     return _npc_registry.get_npc_by_name(npc_name) if _npc_registry else None
 
 
-def _wav_duration(path: Path) -> float:
-    """Return playback duration in seconds for a WAV file."""
+_MP3_KBPS = {   # by bitrate index: MPEG-1 layer III, then MPEG-2 and 2.5
+    True: (0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320),
+    False: (0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160),
+}
+
+
+def _mp3_duration(data: bytes) -> float:
+    """Seconds of audio in an MP3, added up frame by frame. 0.0 when there are no frames."""
+    pos, seconds = 0, 0.0
+    if data[:3] == b"ID3" and len(data) > 10:
+        pos = 10 + (data[6] << 21 | data[7] << 14 | data[8] << 7 | data[9])
+    while pos + 4 <= len(data):
+        head = int.from_bytes(data[pos:pos + 4], "big")
+        version, layer = head >> 19 & 3, head >> 17 & 3
+        bitrate, rate = head >> 12 & 15, head >> 10 & 3
+        if head >> 21 != 0x7FF or version == 1 or layer != 1 or bitrate in (0, 15) or rate == 3:
+            pos += 1    # not a frame header
+            continue
+        mpeg1 = version == 3
+        hz = (44100, 48000, 32000)[rate] // {3: 1, 2: 2, 0: 4}[version]
+        samples = 1152 if mpeg1 else 576
+        pos += samples // 8 * _MP3_KBPS[mpeg1][bitrate] * 1000 // hz + (head >> 9 & 1)
+        seconds += samples / hz
+    return seconds
+
+
+def _audio_duration(path: Path) -> float:
+    """Return playback duration in seconds for a WAV or MP3 file."""
     try:
         with _wave.open(str(path), "rb") as wf:
             return wf.getnframes() / wf.getframerate()
-    except Exception:
+    except (_wave.Error, EOFError, OSError, ZeroDivisionError):
+        pass    # not a WAV
+    try:
+        return _mp3_duration(path.read_bytes()) or 3.0
+    except OSError:
         return 3.0  # safe fallback
 
 
@@ -139,7 +169,7 @@ def _duration_from_url(url: str) -> float:
     if _tts_service is None:
         return 3.0
     filename = url.rsplit("/", 1)[-1]
-    return _wav_duration(Path(_tts_service.audio_dir) / filename)
+    return _audio_duration(Path(_tts_service.audio_dir) / filename)
 
 
 def _browser_payload(text: str, voice_name: str) -> dict:

@@ -374,8 +374,8 @@ async def test_dead_pc_slot_is_skipped_silently_and_wraps_the_round():
     loop._turn_order, loop._running, loop._current_turn_index = ["n", "d"], True, 1
     calls = _drive(loop, stop_after=1)
     await loop._process_turns()
-    # dead PC skipped with no announcement, round wrapped, then NPC acted in round 2
-    assert calls == [("npc", "n", 2)]
+    # dead PC skipped with no announcement, round wrapped as usual, then NPC acted in round 2
+    assert calls == [("lair", None, 2), ("npc", "n", 2)]
     assert [c.args[0] for c in loop._announce_current_turn.await_args_list] == ["Gob"]
     assert loop._round_number == 2
 

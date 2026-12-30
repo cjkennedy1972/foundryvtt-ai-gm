@@ -419,6 +419,19 @@ def test_import_progress_callback_exception_is_swallowed(tmp_path):
     assert cb.called and res["status"] == "error"
 
 
+@pytest.mark.parametrize("result", [{"status": "error"}, {"status": "complete", "deploy_error": "x"},
+                                    {"status": "complete", "save_error": "x"}])
+def test_a_build_that_reports_failure_keeps_the_import_checkpoint(tmp_path, monkeypatch, result):
+    o = _orch(monkeypatch, tmp_path, ["Ch1", "Ch2"])
+    o._fetch_world_rolltables = AsyncMock(return_value={})
+    o._fetch_world_document_index = AsyncMock(return_value=[])
+    o.build_campaign = AsyncMock(return_value={**result, "steps": []})
+    stub = _Stub([{"campaign": {"name": "C"}, "scenes": [{"name": "A"}], "npcs": []}, {"scenes": [{"name": "B"}], "npcs": []}])
+    run(o.import_campaign(str(tmp_path / "product"), "C", llm_client=stub, foundry_client=MagicMock(), journal_pack="pk"))
+    saved = json.loads((tmp_path / "campaign_assets" / "c" / "import_checkpoint.json").read_text())
+    assert saved["chapter_idx"] == 2
+
+
 def test_import_build_failure_checkpoints_then_resume_skips_generation(tmp_path, monkeypatch):
     o = _orch(monkeypatch, tmp_path, ["Ch1", "Ch2"])
     o._fetch_world_rolltables = AsyncMock(return_value={"Ch1": [{"name": "Rumours", "description": "", "results": ["a rumour"]}]})

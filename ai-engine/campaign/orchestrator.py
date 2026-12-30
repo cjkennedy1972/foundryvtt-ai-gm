@@ -601,6 +601,8 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             s["name"] for s in deployment.get("scenes", []) if s.get("status") == "linked"
         }
 
+        scene_ids = {s.get("name"): (s.get("uuid") or "").split(".")[-1] or None for s in deployment.get("scenes", [])}
+
         for scene in campaign_data.get("scenes", []):
             scene_name = scene.get("name", "")
             setup = scene.get("scene_setup")
@@ -642,10 +644,15 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
 
             # Switch to the scene
             try:
-                await foundry_client.activate_scene_and_wait(scene_name, timeout=7)
+                switched = await foundry_client.activate_scene_and_wait(scene_name, timeout=7)
+                if isinstance(switched, dict) and switched.get("ok") is False:
+                    raise RuntimeError(switched.get("error", "not found"))
             except Exception as e:
                 logger.warning(f"[Enrich] Could not switch to '{scene_name}': {e}")
-                errors_this_scene.append(f"scene switch: {e}")
+                summary["errors"].append(f"'{scene_name}': scene switch: {e}")
+                summary["skipped"] += 1
+                continue
+            scene_id = scene_ids.get(scene_name)
 
             # Skip categories the scene already has — enrichment runs at build,
             # redeploy, and regenerate, and blindly re-creating walls/lights/
@@ -668,7 +675,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             # Apply scene config (darkness, fog, vision)
             if scene_config:
                 try:
-                    await foundry_client.configure_scene(scene_config)
+                    await foundry_client.configure_scene(scene_config, scene_name=scene_name)
                     logger.info(f"[Enrich] '{scene_name}': configured {list(scene_config.keys())}")
                 except Exception as e:
                     logger.warning(f"[Enrich] Scene config failed for '{scene_name}': {e}")
@@ -677,7 +684,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             # Place walls
             if walls:
                 try:
-                    wall_res = await foundry_client.canvas_create("walls", walls)
+                    wall_res = await foundry_client.canvas_create("walls", walls, scene_id=scene_id)
                     # canvas_create doesn't always raise on failure — Foundry
                     # can reply success:False without type:"error" (same class
                     # of bug as the token-move silent failure) — so check it.
@@ -695,7 +702,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             # Place lights
             if lights:
                 try:
-                    light_res = await foundry_client.canvas_create("lights", lights)
+                    light_res = await foundry_client.canvas_create("lights", lights, scene_id=scene_id)
                     if isinstance(light_res, dict) and light_res.get("success") is False:
                         raise RuntimeError(light_res.get("error", "canvas_create returned success=False"))
                     logger.info(f"[Enrich] '{scene_name}': placed {len(lights)} lights")
@@ -706,7 +713,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
             # Place sounds
             if sounds:
                 try:
-                    sound_res = await foundry_client.canvas_create("sounds", sounds)
+                    sound_res = await foundry_client.canvas_create("sounds", sounds, scene_id=scene_id)
                     if isinstance(sound_res, dict) and sound_res.get("success") is False:
                         raise RuntimeError(sound_res.get("error", "canvas_create returned success=False"))
                     logger.info(f"[Enrich] '{scene_name}': placed {len(sounds)} sounds")
@@ -729,7 +736,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
                         "return true;"
                     )
                     await foundry_client.execute_js(clear_js)
-                    tile_res = await foundry_client.canvas_create("tiles", trap_docs)
+                    tile_res = await foundry_client.canvas_create("tiles", trap_docs, scene_id=scene_id)
                     if isinstance(tile_res, dict) and tile_res.get("success") is False:
                         raise RuntimeError(tile_res.get("error", "canvas_create returned success=False"))
                     logger.info(f"[Enrich] '{scene_name}': placed {len(trap_docs)} trap tile(s)")
@@ -748,6 +755,13 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
         return summary
 
     # ─── Master Pipeline ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def _keep_requested_name(campaign_data: Dict[str, Any], requested: Optional[str]) -> str:
+        """The campaign's name: the one asked for, else the model's. Folders and world links go by the first."""
+        if requested:
+            campaign_data["campaign"]["name"] = requested
+        return campaign_data["campaign"].get("name") or "Unnamed"
 
     async def build_campaign(
         self,
@@ -866,7 +880,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
                     f"Keys present: {list(campaign_data.keys()) if isinstance(campaign_data, dict) else type(campaign_data).__name__}"
                 )
             result["campaign_data"] = campaign_data
-            campaign_name = campaign_data.get("campaign", {}).get("name", campaign_name or "Unnamed")
+            campaign_name = self._keep_requested_name(campaign_data, campaign_name)
             progress(f"✅ Campaign '{campaign_name}' loaded from import", step="generate", detail="import")
         else:
             progress("🏗️ Generating campaign structure via LLM...", step="generate")
@@ -880,7 +894,7 @@ class CampaignOrchestrator(AssetPipelineMixin, DeploymentMixin, WorldImportMixin
                         f"Keys present: {list(campaign_data.keys()) if isinstance(campaign_data, dict) else type(campaign_data).__name__}"
                     )
                 result["campaign_data"] = campaign_data
-                campaign_name = campaign_data.get("campaign", {}).get("name", "Unnamed")
+                campaign_name = self._keep_requested_name(campaign_data, campaign_name)
                 progress(f"✅ Campaign '{campaign_name}' generated", step="generate", detail="complete")
                 if checkpoint:
                     await checkpoint.save(

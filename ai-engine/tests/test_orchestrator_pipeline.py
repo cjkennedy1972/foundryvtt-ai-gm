@@ -430,17 +430,18 @@ def test_enrich_scenes_canvas_create_success_false_is_treated_as_a_failure():
     assert any("bad coords" in e for e in summary["errors"])
 
 
-def test_enrich_scenes_a_failed_scene_switch_does_not_abort_enrichment():
+def test_enrich_scenes_a_failed_scene_switch_skips_only_that_scene():
     client = _deploy_client()
-    client.activate_scene_and_wait = AsyncMock(side_effect=RuntimeError("switch failed"))
-    campaign_data = {"scenes": [_setup_scene("Crypt")]}
-    deployment = {"scenes": [{"name": "Crypt", "status": "created"}]}
+    client.activate_scene_and_wait = AsyncMock(side_effect=[RuntimeError("switch failed"), {"ok": True}])
+    campaign_data = {"scenes": [_setup_scene("Crypt"), _setup_scene("Hall")]}
+    deployment = {"scenes": [{"name": n, "uuid": f"Scene.{n}", "status": "created"} for n in ("Crypt", "Hall")]}
 
     summary = asyncio.run(CampaignOrchestrator().enrich_scenes(campaign_data, client, deployment))
 
     assert any("scene switch" in e for e in summary["errors"])
-    # Placement is still attempted even though the switch failed.
-    assert client.canvas_create.await_count == 3
+    # Nothing of the Crypt may land on whichever map is showing.
+    assert {c.kwargs["scene_id"] for c in client.canvas_create.await_args_list} == {"Hall"}
+    assert (summary["enriched"], summary["skipped"]) == (1, 1)
 
 
 def test_enrich_scenes_on_progress_exception_is_swallowed():
@@ -503,7 +504,7 @@ def test_enrich_scenes_trap_tile_failure_is_recorded_without_aborting():
 def test_enrich_scenes_trap_tile_success_false_is_treated_as_a_failure():
     client = _deploy_client()
 
-    async def flaky_canvas_create(kind, docs):
+    async def flaky_canvas_create(kind, docs, scene_id=None):
         if kind == "tiles":
             return {"success": False, "error": "bad tile coords"}
         return {"success": True}

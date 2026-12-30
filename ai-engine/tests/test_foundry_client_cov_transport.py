@@ -281,15 +281,15 @@ def test_playwright_event_and_state_callbacks():
         async def h(_):
             pass
 
-        c.subscribe("hooks", h)
-        await c._on_playwright_event({"type": "hook", "hook": "canvasReady"})
+        c.subscribe("chat-events", h)
+        await c._on_playwright_event({"type": "chat-event"})
         c._on_playwright_state(True)
         up = c.is_connected
         c._on_playwright_state(False)
         return c, up
 
     c, up = run(scenario())
-    assert c._event_queue.get_nowait()[0] == "hooks"
+    assert c._event_queue.get_nowait()[0] == "chat-events"
     assert up is True and c.is_connected is False
 
 

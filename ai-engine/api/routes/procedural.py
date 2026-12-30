@@ -12,7 +12,7 @@ logger = logging.getLogger("ai-gm")
 router = APIRouter(prefix="/api/procedural", tags=["procedural"])
 
 
-@router.get("/encounter")
+@router.post("/encounter")  # not a GET: main.py's cross-site check skips those, and this places monsters
 async def generate_encounter(
     difficulty: str = "medium",
     party_level: int = Query(5, ge=1, le=20), party_size: int = Query(4, ge=1, le=20),

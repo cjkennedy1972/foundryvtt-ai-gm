@@ -69,10 +69,9 @@ class TestSessionControlAPI:
         assert data["turn_count"] == 5
 
     def test_pause_session(self):
-        """Pause endpoint sets _running to False."""
+        """Pause endpoint pauses the listener."""
         app_state = MagicMock()
-        listener = MagicMock()
-        listener._running = True
+        listener = MagicMock(pause=AsyncMock())
         app_state.chat_listener = listener
 
         app = FastAPI()
@@ -83,13 +82,12 @@ class TestSessionControlAPI:
         response = client.post("/api/session/pause")
         assert response.status_code == 200
         assert response.json()["status"] == "paused"
-        assert listener._running is False
+        listener.pause.assert_awaited_once()
 
     def test_resume_session(self):
-        """Resume endpoint sets _running to True."""
+        """Resume endpoint resumes the listener."""
         app_state = MagicMock()
-        listener = MagicMock()
-        listener._running = False
+        listener = MagicMock(resume=AsyncMock())
         app_state.chat_listener = listener
 
         app = FastAPI()
@@ -100,7 +98,7 @@ class TestSessionControlAPI:
         response = client.post("/api/session/resume")
         assert response.status_code == 200
         assert response.json()["status"] == "running"
-        assert listener._running is True
+        listener.resume.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_list_settlements(self):

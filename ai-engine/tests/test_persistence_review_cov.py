@@ -394,7 +394,8 @@ def test_backup_config_and_cli_args(tmp_path, monkeypatch):
     assert backup_db.get_backup_config() == ("/x/env.db", "/x/envbk")
     monkeypatch.delenv("DATABASE_URL")
     monkeypatch.delenv("BACKUP_DIR")
-    assert backup_db.get_backup_config() == ("./data/game.db", "./backups")
+    monkeypatch.setenv("SQLITE_DB", "/engine.db")
+    assert backup_db.get_backup_config() == ("/engine.db", "./backups")
     seen = {}
     monkeypatch.setattr(backup_db, "backup_db", lambda *a: seen.setdefault("args", a))
     monkeypatch.setattr("sys.argv", ["backup_db.py", "--db-path", "/a.db", "--backup-dir", "/b", "--max-backups", "7"])
@@ -405,3 +406,7 @@ def test_backup_config_and_cli_args(tmp_path, monkeypatch):
     monkeypatch.setattr("sys.argv", ["backup_db.py"])
     backup_db.main()
     assert seen["args"] == ("/env.db", "./backups", 30)
+    seen.clear()
+    monkeypatch.delenv("DATABASE_URL")
+    backup_db.main()
+    assert seen["args"] == ("/engine.db", "./backups", 30)

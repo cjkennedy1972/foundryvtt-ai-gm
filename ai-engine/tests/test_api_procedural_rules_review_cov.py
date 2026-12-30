@@ -37,16 +37,16 @@ def _client(state, *routers):
 class TestEncounter:
     def test_uninitialised_components_are_503_not_500(self, state):
         c = _client(state, procedural_routes)
-        assert c.get("/api/procedural/encounter").status_code == 503
+        assert c.post("/api/procedural/encounter").status_code == 503
         state.action_dispatcher = AsyncMock()
-        assert c.get("/api/procedural/encounter").status_code == 503
+        assert c.post("/api/procedural/encounter").status_code == 503
         state.action_dispatcher.execute.assert_not_awaited()
 
     def test_dispatches_a_validated_generate_encounter_action(self, state):
         state.action_dispatcher = AsyncMock()
         state.action_dispatcher.execute.return_value = {"success": True}
         state.foundry_client = object()
-        r = _client(state, procedural_routes).get(
+        r = _client(state, procedural_routes).post(
             "/api/procedural/encounter", params={"difficulty": "hard", "party_level": 7, "party_size": 3})
         assert r.json() == {"success": True}
         state.action_dispatcher.execute.assert_awaited_once_with({
@@ -56,7 +56,7 @@ class TestEncounter:
         state.action_dispatcher = AsyncMock()
         state.action_dispatcher.execute.side_effect = RuntimeError("/secret")
         state.foundry_client = object()
-        b = _client(state, procedural_routes).get("/api/procedural/encounter").json()
+        b = _client(state, procedural_routes).post("/api/procedural/encounter").json()
         assert b["success"] is False and "secret" not in str(b)
 
 

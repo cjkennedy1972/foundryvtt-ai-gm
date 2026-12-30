@@ -31,10 +31,6 @@
       "scene_name": "The Sunken Crypt"
     },
     {
-      "method": "wait_for_hook",
-      "hook": "canvasReady"
-    },
-    {
       "method": "configure_scene",
       "updates": {
         "tokenVision": false

@@ -490,7 +490,9 @@ class WorldImportMixin:
                 "warnings": map_match["warnings"] + token_match["warnings"],
             }
             build_result["steps"] = result["steps"] + build_result.get("steps", [])
-            if checkpoint_path.exists():
+            if build_result.get("status") != "complete" or build_result.get("deploy_error") or build_result.get("save_error"):
+                _save_checkpoint(len(chapter_groups))   # build_campaign reports most failures instead of raising
+            elif checkpoint_path.exists():
                 checkpoint_path.unlink()
             return build_result
 

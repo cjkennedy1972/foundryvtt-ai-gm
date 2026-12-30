@@ -26,16 +26,17 @@ def _session_client(listener, session_id=None):
 
 
 def test_pause_stops_the_listener():
-    listener = SimpleNamespace(_running=True)
+    listener = SimpleNamespace(pause=AsyncMock())
     r = _session_client(listener).post("/api/session/pause")
-    assert r.status_code == 200 and listener._running is False
+    assert r.status_code == 200
+    listener.pause.assert_awaited_once()
 
 
 def test_idle_beat_without_active_session_is_400_and_runs_nothing():
-    listener = SimpleNamespace(_running=True, _run_proactive_action=AsyncMock())
+    listener = SimpleNamespace(_process_proactive_action=AsyncMock())
     r = _session_client(listener, session_id=None).post("/api/session/idle-beat")
     assert r.status_code == 400
-    listener._run_proactive_action.assert_not_called()
+    listener._process_proactive_action.assert_not_called()
 
 
 def test_exactly_max_cached_scenes_evicts_nothing():

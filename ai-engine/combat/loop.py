@@ -175,13 +175,26 @@ def _withhold_unconfirmed_narration(actions: List[Dict[str, Any]]) -> List[Dict[
     return kept
 
 
+# What a creature can spend its action on. cast_spell is not here: it only spends the slot, and the
+# attack or save beside it is the spell's effect.
+_ACTION_GROUPS = {"attack_with_item": "attack", "opportunity_attack": "attack", "grapple": "attack",
+                  "use_save_item": "save", "environmental_save": "save"}
+
+
 def _limit_multiattack_actions(actions: List[Dict[str, Any]], attack_limit: int) -> List[Dict[str, Any]]:
-    """Keep at most ``attack_limit`` attack actions in an NPC turn."""
-    remaining = max(1, int(attack_limit))
+    """Keep one action's worth of an NPC turn: up to ``attack_limit`` attacks, or one save-based action."""
+    # ponytail: a Multiattack that mixes both (Frightful Presence, then claws) loses its second half.
+    # Read the Multiattack text if that matters.
+    group, remaining = None, max(1, int(attack_limit))
     limited = []
     for action in actions:
-        if action.get("type") == "attack_with_item":
-            if remaining <= 0:
+        kind = _ACTION_GROUPS.get(action.get("type"))
+        if kind:
+            if group is None:
+                group = kind
+                if kind == "save":
+                    remaining = 1
+            if kind != group or remaining <= 0:
                 continue
             remaining -= 1
         limited.append(action)
@@ -728,10 +741,8 @@ class CombatLoop:
                 if await self._check_combat_end():
                     await self._end_combat()
                     break
-                if self._current_turn_index >= len(self._turn_order):
-                    self._current_turn_index = 0
-                    self._round_number += 1
-                    logger.info(f"[Combat] Started round {self._round_number}")
+                if self._current_turn_index >= len(self._turn_order) and not await self._start_next_round():
+                    break
                 await self._sync_foundry_combat_turn()
                 continue
 
@@ -808,31 +819,37 @@ class CombatLoop:
 
             # Check if round is complete
             if self._current_turn_index >= len(self._turn_order):
-                self._current_turn_index = 0
-                self._round_number += 1
-                logger.info(f"[Combat] Started round {self._round_number}")
-
-                # Check if we've hit the round cap (stalemate)
-                if self._round_number > settings.combat_round_cap:
-                    stalemate_msg = f"⚔️ **Combat stalemate reached after round {settings.combat_round_cap}.** Neither side has broken through. GM must intervene (end encounter, shift tactics, or manually resolve)."
-                    await self.foundry.chat_message(stalemate_msg, speaker="GM")
-                    logger.info(f"[Combat] {stalemate_msg}")
-                    await self._end_combat()
+                if not await self._start_next_round():
                     break
 
-                # Lair actions happen at initiative count 20 (start of each round)
-                try:
-                    await self._maybe_lair_actions()
-                except Exception as le:
-                    logger.error(f"[Combat] _maybe_lair_actions failed for round {self._round_number}: {le}", exc_info=True)
-
-                if self._on_turn_start_callback:
-                    await self._on_turn_start_callback({
-                        "type": "round_started",
-                        "round": self._round_number
-                    })
-
             await self._sync_foundry_combat_turn()
+
+    async def _start_next_round(self) -> bool:
+        """Begin the next round. False when the round cap ended the fight instead."""
+        self._current_turn_index = 0
+        self._round_number += 1
+        logger.info(f"[Combat] Started round {self._round_number}")
+
+        # Check if we've hit the round cap (stalemate)
+        if self._round_number > settings.combat_round_cap:
+            stalemate_msg = f"⚔️ **Combat stalemate reached after round {settings.combat_round_cap}.** Neither side has broken through. GM must intervene (end encounter, shift tactics, or manually resolve)."
+            await self.foundry.chat_message(stalemate_msg, speaker="GM")
+            logger.info(f"[Combat] {stalemate_msg}")
+            await self._end_combat()
+            return False
+
+        # Lair actions happen at initiative count 20 (start of each round)
+        try:
+            await self._maybe_lair_actions()
+        except Exception as le:
+            logger.error(f"[Combat] _maybe_lair_actions failed for round {self._round_number}: {le}", exc_info=True)
+
+        if self._on_turn_start_callback:
+            await self._on_turn_start_callback({
+                "type": "round_started",
+                "round": self._round_number
+            })
+        return True
 
     async def _process_npc_turn(self, token: Dict[str, Any]):
         """Process an NPC's turn — LLM decides their action."""
@@ -1782,6 +1799,15 @@ You may issue up to 2-3 actions for this turn. Use:
             if not isinstance(legact, dict) or (legact.get("value") or 0) <= 0:
                 continue
 
+            # The turn that just ended may have killed it; the stored HP is from before.
+            try:
+                live = {t["id"]: t for t in await self._live_tokens()}
+            except Exception as e:
+                logger.debug(f"[Combat] Could not refresh HP before {actor_name}'s legendary action: {e}")
+                live = {}
+            if self._get_hp_from_token(live.get(token.get("id"), token)) <= 0:
+                continue
+
             remaining = legact["value"]
             if self._is_friendly_token(token):
                 ally_note = (
@@ -1851,7 +1877,7 @@ You may spend ONE legendary action right now (`attack_with_item`, `roll`, or `mo
 
     async def _maybe_lair_actions(self) -> None:
         """At the start of each round (initiative count 20), environmental lair
-        actions may occur if any legendary NPCs in the fight have them defined.
+        actions may occur if a living creature in the fight has a lair.
 
         Lair actions are not tied to a specific creature — they affect the
         environment. The engine prompts for descriptive narration rather than
@@ -1861,6 +1887,17 @@ You may spend ONE legendary action right now (`attack_with_item`, `roll`, or `mo
         never the same effect twice running, so a lair was handing out up to
         three times the effects the rules allow every round of a boss fight.
         """
+        from foundry import scripts
+
+        try:
+            res = await self.foundry.execute_js(scripts.get_lair_token_ids())
+        except Exception as e:
+            logger.debug(f"[Combat] Lair check failed for round {self._round_number}: {e}")
+            return
+        in_lair = res.get("result") if isinstance(res, dict) else None
+        if not isinstance(in_lair, list) or not any(t.get("id") in in_lair for t in self._npc_tokens):
+            return
+
         lair_context = """
 ## LAIR ACTIONS (Initiative Count 20)
 The environment itself may respond. If any legendary creature in this lair has
@@ -1888,7 +1925,9 @@ Return an action array with `narrate` action(s) describing the lair's response
             logger.debug(f"[Combat] Lair-actions LLM call failed for round {self._round_number}: {e}")
             return
 
-        actions = result.get("actions", []) if isinstance(result, dict) else []
+        # Narration only, as the prompt asks: nothing here bounds a lair's damage.
+        actions = [a for a in (result.get("actions", []) if isinstance(result, dict) else [])
+                   if a.get("type") == "narrate"]
         if actions:
             await self._dispatch(stamp_model_origin(actions))
             logger.info(f"[Combat] Round {self._round_number}: Lair actions executed")

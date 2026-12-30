@@ -615,6 +615,8 @@ async def test_legendary_pass_costs_nothing_and_spend_failure_is_swallowed(monke
 async def test_lair_actions_dispatch_llm_actions_and_tolerate_failures():
     loop = _loop()
     loop._round_number = 4
+    loop._npc_tokens = [_tok("dragon", "Dragon")]
+    loop.foundry.execute_js.return_value = {"result": ["dragon"]}
     loop.llm.generate.return_value = {"actions": [{"type": "narrate", "text": "the ceiling shakes"}]}
     await loop._maybe_lair_actions()
     loop.dispatcher.execute_batch.assert_awaited_once_with([{"type": "narrate", "text": "the ceiling shakes", "source": "model_turn"}])
@@ -627,6 +629,8 @@ async def test_lair_actions_dispatch_llm_actions_and_tolerate_failures():
     loop.llm.generate.return_value = None
     await loop._maybe_lair_actions()
     loop.llm.generate.side_effect = RuntimeError("down")
+    await loop._maybe_lair_actions()
+    loop.foundry.execute_js.side_effect = RuntimeError("no page")
     await loop._maybe_lair_actions()
     loop.dispatcher.execute_batch.assert_not_called()
 

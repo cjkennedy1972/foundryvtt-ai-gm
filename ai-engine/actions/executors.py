@@ -1297,13 +1297,18 @@ async def execute_grapple(
         message = f"🤝 **{grappler_name}** attempts to grapple **{target_name}**! "
         message += f"({grappler_name} rolls {initiator_roll} vs {target_name} rolls {target_roll}) "
 
+        error = None
         if success:
-            message += f"— **Grapple succeeds!** {target_name} is grappled."
-            # Apply grappled condition to target
             try:
                 await foundry.apply_condition(target_uuid, "grappled")
             except Exception as e:
-                logger.debug(f"[Grapple] Could not apply grappled condition: {e}")
+                if "already has status" not in str(e):
+                    logger.warning(f"[Grapple] Could not apply grappled condition: {e}")
+                    success, error = False, f"Grappled condition not applied: {e}"
+        if success:
+            message += f"— **Grapple succeeds!** {target_name} is grappled."
+        elif error:
+            message += f"— {grappler_name} wins the contest, but the grapple could not be applied in Foundry."
         else:
             message += f"— Grapple fails! {target_name} breaks free."
 
@@ -1320,6 +1325,7 @@ async def execute_grapple(
             "success": success,
             "grappler_roll": initiator_roll,
             "target_roll": target_roll,
+            **({"error": error} if error else {}),
         }
     except Exception as e:
         logger.error(f"[Grapple] Exception: {e}", exc_info=True)
@@ -2033,13 +2039,6 @@ async def execute_setup_scene(
             await foundry.set_active_scene(scene_name)
             results["scene_switch"] = "ok"
             logger.info(f"[Setup] Switched to scene: {scene_name}")
-            # Wait for canvas to be ready instead of sleeping. canvasReady is the
-            # only scene-activation hook the Foundry's REST API module actually
-            # forwards (see FORWARDED_HOOKS in its eventChannels.ts); fall back
-            # to a short sleep if it doesn't fire for some other reason.
-            hook_fired = await foundry.wait_for_hook("canvasReady", timeout=10)
-            if not hook_fired:
-                await asyncio.sleep(1)  # fallback if the hook doesn't fire
         except Exception as e:
             logger.warning(f"[Setup] Could not switch to scene '{scene_name}': {e}")
             results["scene_switch_error"] = str(e)

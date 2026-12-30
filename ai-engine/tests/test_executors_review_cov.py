@@ -20,7 +20,7 @@ ASYNC = ("chat_message", "roll", "execute_js", "get_actors", "get_scene_tokens",
          "increase_attribute", "start_encounter", "end_encounter", "use_spell_slot", "check_spell_ritual",
          "break_concentration", "apply_condition", "contested_check", "get_passive_perception",
          "configure_scene", "clear_canvas_layer", "canvas_create", "place_token", "set_active_scene",
-         "wait_for_hook", "upload_file", "create_entity", "add_effect", "request_skill_check")
+         "upload_file", "create_entity", "add_effect", "request_skill_check")
 
 
 def F(**over):
@@ -510,10 +510,9 @@ def test_passive_perception_defaults_to_ten_when_foundry_cannot_say():
 
 # ── grapple ─────────────────────────────────────────────────────────────────
 
-def test_grapple_success_applies_the_condition_and_tolerates_the_condition_failing():
+def test_grapple_success_applies_the_condition():
     f = F()
     f.contested_check.return_value = {"initiatorName": "Orc", "targetName": "Elf", "initiatorRoll": 17, "targetRoll": 9, "initiatorSuccess": True}
-    f.apply_condition.side_effect = RuntimeError("relay")
     out = run(ex.execute_grapple("Actor.o", "Actor.e", reason="in the doorway", foundry=f))
     assert out["success"] is True and (out["grappler_roll"], out["target_roll"]) == (17, 9)
     msg = f.chat_message.await_args.args[0]
@@ -717,15 +716,8 @@ def test_configure_scene_maps_arguments_to_foundry_fields_and_always_pins_token_
     assert f.configure_scene.await_args.args[0] == {"tokenVision": True}
 
 
-def test_setup_scene_runs_each_stage_and_records_results(monkeypatch):
-    sleeps = []
-
-    async def sleep(s):
-        sleeps.append(s)
-
-    monkeypatch.setattr(ex.asyncio, "sleep", sleep)
+def test_setup_scene_runs_each_stage_and_records_results():
     f = F()
-    f.wait_for_hook.return_value = False                 # canvasReady never fired: fall back to a short sleep
     f.place_token.side_effect = [{"ok": 1}, {"error": "no actor"}, RuntimeError("boom")]
     app = SimpleNamespace(scene_awareness=MagicMock())
     app.scene_awareness.on_scene_change = AsyncMock()
@@ -734,7 +726,7 @@ def test_setup_scene_runs_each_stage_and_records_results(monkeypatch):
         tokens=[{"actor_name": "A"}, {"name": "B", "x": 5}, {"actor_name": "C"}, {"x": 1}], darkness=0.2, grid_size=64,
         clear_walls=True, clear_lights=True, clear_tokens=True, narrate="The door creaks.", foundry=f, app_state=app))
     r = out["results"]
-    assert sleeps == [1] and r["scene_switch"] == "ok" and r["background"] == "bg.png"
+    assert r["scene_switch"] == "ok" and r["background"] == "bg.png"
     assert r["scene_config"] == {"darkness": 0.2, "grid": {"size": 64}}
     assert (r["walls"], r["lights"], r["sounds"], r["tokens"], r["narrated"]) == (1, 1, 1, 1, True)
     assert [c.args[0] for c in f.clear_canvas_layer.await_args_list] == ["walls", "lights", "tokens"]

@@ -10,13 +10,10 @@ from api.routes.session_control import create_session_control_router
 
 
 class _BrokenListener:
-    @property
-    def _running(self):
-        return True
-
-    @_running.setter
-    def _running(self, v):
+    async def pause(self):
         raise OSError("flag store gone")
+
+    resume = pause
 
 
 def _client(listener):

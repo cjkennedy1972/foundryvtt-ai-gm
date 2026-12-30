@@ -16,6 +16,7 @@ Plus a campaign registry file for easy listing and management.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 CAMPAIGNS_DIR_NAME = "Campaigns"
 REGISTRY_FILE_NAME = "_registry.json"
+GENERATED_FILE_NAME = ".generated.json"
 
 
 def resolve_vault_path(campaign_vault_path: str) -> Path:
@@ -73,13 +75,53 @@ async def ensure_campaign_dirs(campaign_folder: Path) -> Dict[str, Path]:
     return dirs
 
 
+def _note_records(campaign_folder: Path) -> Dict[str, str]:
+    """{note path: hash of the text last generated for it}."""
+    try:
+        records = json.loads((campaign_folder / GENERATED_FILE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return records if isinstance(records, dict) else {}
+
+
+def _note_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _write_note(campaign_folder: Path, note: Path, content: str) -> None:
+    """Write a generated note, unless the user has edited it since it was last generated.
+
+    A note with no record (from before records were kept, or made by hand) could be either, so it is
+    copied to <name>.md.bak first.
+    """
+    data = content.encode("utf-8")
+    records = _note_records(campaign_folder)
+    key = note.relative_to(campaign_folder).as_posix()
+    current = note.read_bytes() if note.exists() else None
+    if current is not None and current != data:
+        if key not in records:
+            backup = note.with_name(note.name + ".bak")
+            if backup.exists():
+                backup = backup.with_name(f"{backup.name}.{time.time_ns()}")
+            shutil.copy2(note, backup)
+        elif records[key] != _note_hash(current):
+            logger.warning(f"Kept the edited note {note}; it was not regenerated")
+            return
+    note.write_bytes(data)
+    records[key] = _note_hash(data)
+    record_file = campaign_folder / GENERATED_FILE_NAME
+    tmp = record_file.with_name(record_file.name + ".tmp")
+    tmp.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, record_file)
+
+
 async def save_campaign_index(campaign_folder: Path, campaign_data: Dict[str, Any]) -> str:
     """Save the main campaign index note to Obsidian. Returns file path."""
     from campaign.generator import campaign_to_markdown
 
     content = campaign_to_markdown(campaign_data)
     index_file = campaign_folder / "Index.md"
-    await asyncio.to_thread(index_file.write_text, content, encoding="utf-8")
+    await asyncio.to_thread(_write_note, campaign_folder, index_file, content)
     logger.info(f"Saved campaign index: {index_file}")
     return str(index_file)
 
@@ -98,7 +140,7 @@ async def save_npc_notes(campaign_folder: Path, campaign_data: Dict[str, Any]) -
         safe_name = _sanitize_filename(note_name)
         npc_file = npcs_dir / f"{safe_name}.md"
         content = build_npc_markdown(campaign_name, npc)
-        await asyncio.to_thread(npc_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, npc_file, content)
         saved.append(str(npc_file))
 
         # Copy portrait if available
@@ -124,7 +166,7 @@ async def save_location_notes(campaign_folder: Path, campaign_data: Dict[str, An
         safe_name = _sanitize_filename(note_name)
         loc_file = locs_dir / f"{safe_name}.md"
         content = build_location_markdown(campaign_name, loc)
-        await asyncio.to_thread(loc_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, loc_file, content)
         saved.append(str(loc_file))
         logger.debug(f"Saved location note: {loc_file}")
     return saved
@@ -144,7 +186,7 @@ async def save_quest_notes(campaign_folder: Path, campaign_data: Dict[str, Any])
         safe_name = _sanitize_filename(note_name)
         quest_file = quests_dir / f"{safe_name}.md"
         content = build_quest_markdown(campaign_name, quest)
-        await asyncio.to_thread(quest_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, quest_file, content)
         saved.append(str(quest_file))
         logger.debug(f"Saved quest note: {quest_file}")
     return saved
@@ -187,7 +229,7 @@ tags: [scene, act-{scene.get('act', '?')}]
 
 {scene.get('description', 'TBD')}
 """
-        await asyncio.to_thread(scene_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, scene_file, content)
         saved.append(str(scene_file))
     return saved
 
@@ -221,7 +263,7 @@ tags: [journal, {entry.get('type', 'note')}, act-{entry.get('act', '?')}]
         if entry.get("quest_id"):
             content += f"\n## Linked Quest\n\nQuest ID: `{entry['quest_id']}`\n"
 
-        await asyncio.to_thread(entry_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, entry_file, content)
         saved.append(str(entry_file))
     return saved
 
@@ -258,7 +300,7 @@ tags: [loot-table, {table.get('table_type', 'treasure')}]
         for entry in table.get("entries", []):
             content += f"### {entry.get('name', 'Unknown Item')} [{entry.get('rarity', 'common')}] {entry.get('type', '')}\n\n{entry.get('description', '')}\n\n"
 
-        await asyncio.to_thread(table_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, table_file, content)
         saved.append(str(table_file))
     return saved
 
@@ -293,7 +335,7 @@ tags: [story-arc, act-{arc.get('act', '?')}]
         if arc.get("transition_to_act2"):
             content += f"\n## Transition\n\n{arc['transition_to_act2']}\n"
 
-        await asyncio.to_thread(arc_file.write_text, content, encoding="utf-8")
+        await asyncio.to_thread(_write_note, campaign_folder, arc_file, content)
         saved.append(str(arc_file))
     return saved
 
@@ -314,7 +356,7 @@ async def save_artifacts(campaign_folder: Path, campaign_data: Dict[str, Any]) -
             content += "\n"
 
     art_file = story_dir / "Artifacts.md"
-    await asyncio.to_thread(art_file.write_text, content, encoding="utf-8")
+    await asyncio.to_thread(_write_note, campaign_folder, art_file, content)
     return str(art_file)
 
 
@@ -332,7 +374,7 @@ async def save_factions(campaign_folder: Path, campaign_data: Dict[str, Any]) ->
         content += f"**Members:** {f.get('members', 'unknown')}\n\n"
 
     faction_file = campaign_folder / "Factions.md"
-    await asyncio.to_thread(faction_file.write_text, content, encoding="utf-8")
+    await asyncio.to_thread(_write_note, campaign_folder, faction_file, content)
     return str(faction_file)
 
 
@@ -391,7 +433,7 @@ async def save_encounter_notes(campaign_folder: Path, campaign_data: Dict[str, A
 
     content = "\n".join(lines)
     enc_file = campaign_folder / "Encounters.md"
-    await asyncio.to_thread(enc_file.write_text, content, encoding="utf-8")
+    await asyncio.to_thread(_write_note, campaign_folder, enc_file, content)
     logger.info(f"Saved encounter notes: {enc_file}")
     return str(enc_file)
 
@@ -727,10 +769,15 @@ async def add_arc_to_vault(
             target = folder / note.relative_to(rendered)
             text = note.read_text(encoding="utf-8")
             if not target.exists():
-                target.write_text(text, encoding="utf-8")
+                _write_note(folder, target, text)
             elif target in (folder / "Index.md", folder / "Encounters.md"):
-                with target.open("a", encoding="utf-8") as f:
-                    f.write(f"\n\n---\n\n{text}")
+                text = f"\n\n---\n\n{text}"
+                current = target.read_bytes()
+                if _note_records(folder).get(target.name) == _note_hash(current):
+                    _write_note(folder, target, current.decode("utf-8") + text)
+                else:
+                    with target.open("a", encoding="utf-8") as f:
+                        f.write(text)
 
     await asyncio.to_thread(
         (folder / "campaign.json").write_text,
@@ -781,22 +828,27 @@ async def sync_assets_to_vault(
     dirs = await ensure_campaign_dirs(campaign_folder)
     assets_dir = Path(assets_dir)
 
+    # (file name, folder it is generated in, vault folder)
     wanted: List[tuple] = []
-    for scene in campaign_data.get("scenes", []) or []:
-        if isinstance(scene, dict) and scene.get("map_file"):
-            wanted.append((assets_dir / scene["map_file"], dirs["maps"] / scene["map_file"]))
-    for loc in campaign_data.get("locations", []) or []:
-        if isinstance(loc, dict) and loc.get("map_file"):
-            wanted.append((assets_dir / loc["map_file"], dirs["maps"] / loc["map_file"]))
-    for npc in campaign_data.get("npcs", []) or []:
-        if isinstance(npc, dict) and npc.get("portrait_file"):
-            wanted.append((
-                assets_dir / "portraits" / npc["portrait_file"],
-                dirs["portraits"] / npc["portrait_file"],
-            ))
+    for section, key, source_dir, target_dir in (
+        ("scenes", "map_file", assets_dir, dirs["maps"]),
+        ("locations", "map_file", assets_dir, dirs["maps"]),
+        ("npcs", "portrait_file", assets_dir / "portraits", dirs["portraits"]),
+    ):
+        for item in campaign_data.get(section, []) or []:
+            if isinstance(item, dict) and item.get(key):
+                wanted.append((item[key], source_dir, target_dir))
 
     copied, missing = 0, []
-    for source, target in wanted:
+    for name, source_dir, target_dir in wanted:
+        try:
+            # The names can come from the model, so neither end may leave its folder.
+            source = validate_contained_path(name, str(source_dir), allow_absolute=False)
+            target = validate_contained_path(name, str(target_dir), allow_absolute=False)
+        except ValueError as e:
+            logger.warning(f"Skipped a campaign image: {e}")
+            missing.append(str(name))
+            continue
         if not source.is_file():
             missing.append(source.name)
             continue

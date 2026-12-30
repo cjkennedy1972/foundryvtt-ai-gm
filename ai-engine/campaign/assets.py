@@ -48,6 +48,8 @@ async def upload_image(
     raises — callers decide how upload failures affect their summary.
     """
     try:
+        if Path(filename).name != filename:     # it can come from the model, and names a file on this machine
+            raise ValueError(f"Not a plain file name: {filename}")
         img_bytes = await asyncio.to_thread(img_path.read_bytes)
         upload = await foundry_client.upload_file(
             file_bytes=img_bytes,
