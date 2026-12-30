@@ -23,6 +23,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +36,8 @@ logger = logging.getLogger(__name__)
 CAMPAIGNS_DIR_NAME = "Campaigns"
 REGISTRY_FILE_NAME = "_registry.json"
 GENERATED_FILE_NAME = ".generated.json"
+# ponytail: one lock for every campaign; note writes are short. Use one per folder if they ever queue up.
+_notes_lock = threading.Lock()
 
 
 def resolve_vault_path(campaign_vault_path: str) -> Path:
@@ -75,10 +78,22 @@ async def ensure_campaign_dirs(campaign_folder: Path) -> Dict[str, Path]:
     return dirs
 
 
+def _inside(folder: Path, name: Any) -> Path:
+    """The absolute path of name in folder. Raises ValueError if it is anywhere else.
+
+    Written as a startswith check because CodeQL does not recognise validate_contained_path as one.
+    """
+    root = os.path.abspath(folder)
+    full = os.path.abspath(os.path.join(root, name))
+    if not full.startswith(root + os.sep):
+        raise ValueError(f"'{name}' is outside {root}")
+    return Path(full)
+
+
 def _note_records(campaign_folder: Path) -> Dict[str, str]:
     """{note path: hash of the text last generated for it}."""
     try:
-        records = json.loads((campaign_folder / GENERATED_FILE_NAME).read_text(encoding="utf-8"))
+        records = json.loads(_inside(campaign_folder, GENERATED_FILE_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return records if isinstance(records, dict) else {}
@@ -94,9 +109,15 @@ def _write_note(campaign_folder: Path, note: Path, content: str) -> None:
     A note with no record (from before records were kept, or made by hand) could be either, so it is
     copied to <name>.md.bak first.
     """
-    data = content.encode("utf-8")
-    records = _note_records(campaign_folder)
     key = note.relative_to(campaign_folder).as_posix()
+    note = _inside(campaign_folder, key)
+    data = content.encode("utf-8")
+    with _notes_lock:   # the notes of a campaign share one record file
+        _write_note_locked(campaign_folder, note, key, data)
+
+
+def _write_note_locked(campaign_folder: Path, note: Path, key: str, data: bytes) -> None:
+    records = _note_records(campaign_folder)
     current = note.read_bytes() if note.exists() else None
     if current is not None and current != data:
         if key not in records:
@@ -109,7 +130,7 @@ def _write_note(campaign_folder: Path, note: Path, content: str) -> None:
             return
     note.write_bytes(data)
     records[key] = _note_hash(data)
-    record_file = campaign_folder / GENERATED_FILE_NAME
+    record_file = _inside(campaign_folder, GENERATED_FILE_NAME)
     tmp = record_file.with_name(record_file.name + ".tmp")
     tmp.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, record_file)
@@ -766,15 +787,16 @@ async def add_arc_to_vault(
         arc = {**arc_data, "campaign": {**arc_data.get("campaign", {}), "name": name}}
         rendered = Path((await sync_campaign_to_vault(arc, tmp))["campaign_folder"])
         for note in rendered.rglob("*.md"):
-            target = folder / note.relative_to(rendered)
+            name_in_folder = note.relative_to(rendered).as_posix()
+            target = _inside(folder, name_in_folder)
             text = note.read_text(encoding="utf-8")
             if not target.exists():
-                _write_note(folder, target, text)
-            elif target in (folder / "Index.md", folder / "Encounters.md"):
+                _write_note(folder, folder / name_in_folder, text)
+            elif name_in_folder in ("Index.md", "Encounters.md"):
                 text = f"\n\n---\n\n{text}"
                 current = target.read_bytes()
-                if _note_records(folder).get(target.name) == _note_hash(current):
-                    _write_note(folder, target, current.decode("utf-8") + text)
+                if _note_records(folder).get(name_in_folder) == _note_hash(current):
+                    _write_note(folder, folder / name_in_folder, current.decode("utf-8") + text)
                 else:
                     with target.open("a", encoding="utf-8") as f:
                         f.write(text)

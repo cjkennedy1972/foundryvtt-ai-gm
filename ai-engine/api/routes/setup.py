@@ -107,7 +107,9 @@ def _env_value(value: str) -> str:
 
 def _update_env(text: str, config: SetupEnvRequest) -> str:
     """text with only the submitted settings replaced, or added when it lacks them."""
-    for field in sorted(config.model_fields_set):
+    for field in SetupEnvRequest.model_fields:
+        if field not in config.model_fields_set:
+            continue
         line = f"{field.upper()}={_env_value(getattr(config, field))}"
         text, found = re.subn(rf"(?im)^[ \t]*(?:export[ \t]+)?{field}[ \t]*=.*$", lambda _: line, text)
         if not found:

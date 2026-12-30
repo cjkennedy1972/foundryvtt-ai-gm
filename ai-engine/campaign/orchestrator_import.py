@@ -10,6 +10,7 @@ import asyncio
 import json
 from collections import Counter
 import logging
+import os
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Set, Tuple
 
@@ -227,9 +228,12 @@ class WorldImportMixin:
             # is checkpointed to disk as soon as it's merged in, so a retry
             # resumes after the last completed chapter instead of chapter 1.
             chapter_labels = [label for label, _ in chapter_groups]
-            checkpoint_path = (
-                Path("./campaign_assets") / sanitize_filename(campaign_name.lower()) / "import_checkpoint.json"
-            )
+            assets_root = os.path.abspath("./campaign_assets")
+            checkpoint_file = os.path.abspath(
+                os.path.join(assets_root, sanitize_filename(campaign_name.lower()), "import_checkpoint.json"))
+            if not checkpoint_file.startswith(assets_root + os.sep):
+                raise ValueError(f"Campaign '{campaign_name}' is outside the asset directory")
+            checkpoint_path = Path(checkpoint_file)
             if checkpoint_path.exists():
                 try:
                     checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))

@@ -186,19 +186,23 @@ def _limit_multiattack_actions(actions: List[Dict[str, Any]], attack_limit: int)
     # ponytail: a Multiattack that mixes both (Frightful Presence, then claws) loses its second half.
     # Read the Multiattack text if that matters.
     group, remaining = None, max(1, int(attack_limit))
-    limited = []
-    for action in actions:
+    keep, last = [True] * len(actions), True
+    for i, action in enumerate(actions):
         kind = _ACTION_GROUPS.get(action.get("type"))
         if kind:
             if group is None:
                 group = kind
                 if kind == "save":
                     remaining = 1
-            if kind != group or remaining <= 0:
-                continue
-            remaining -= 1
-        limited.append(action)
-    return limited
+            keep[i] = last = kind == group and remaining > 0
+            remaining -= keep[i]
+    # A cast goes with the next attack or save, or the last one when none follows: no effect, no slot spent.
+    for i in reversed(range(len(actions))):
+        if actions[i].get("type") in _ACTION_GROUPS:
+            last = keep[i]
+        elif actions[i].get("type") == "cast_spell":
+            keep[i] = last
+    return [action for action, kept in zip(actions, keep) if kept]
 
 
 def current_phase_results(results):

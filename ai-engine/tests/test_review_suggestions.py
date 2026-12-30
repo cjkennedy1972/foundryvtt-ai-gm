@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import wave
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -266,6 +267,20 @@ def test_an_unedited_index_still_updates_after_an_arc_is_added(tmp_path):
     assert not list(tmp_path.rglob("*.bak"))
 
 
+def test_notes_written_at_the_same_time_are_all_recorded(tmp_path):
+    notes = [tmp_path / f"{i}.md" for i in range(200)]
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda note: sync._write_note(tmp_path, note, note.name), notes))
+    assert set(json.loads((tmp_path / ".generated.json").read_text())) == {n.name for n in notes}
+
+
+def test_a_note_outside_the_campaign_folder_is_refused(tmp_path):
+    (tmp_path / "c").mkdir()
+    with pytest.raises(ValueError):
+        sync._write_note(tmp_path / "c", tmp_path / "c" / ".." / "x.md", "text")
+    assert not (tmp_path / "x.md").exists()
+
+
 # 10. Long jobs. The import checkpoint case is in test_orchestrator_import_review_cov.py.
 
 def test_enrichment_keeps_edits_made_while_it_runs(tmp_path):
@@ -393,6 +408,11 @@ def test_lair_actions_only_narrate():
     (["attack_with_item", "use_save_item", "attack_with_item"], ["attack_with_item", "attack_with_item"]),
     (["attack_with_item", "grapple", "attack_with_item"], ["attack_with_item", "grapple"]),
     (["cast_spell", "use_save_item", "move_token"], ["cast_spell", "use_save_item", "move_token"]),
+    # A spell slot is only spent when the spell's effect survives.
+    (["attack_with_item", "cast_spell", "use_save_item"], ["attack_with_item"]),
+    (["attack_with_item", "use_save_item", "cast_spell"], ["attack_with_item"]),
+    (["use_save_item", "cast_spell"], ["use_save_item", "cast_spell"]),
+    (["cast_spell", "narrate"], ["cast_spell", "narrate"]),
 ])
 def test_an_npc_turn_is_one_action_group(offered, kept):
     assert [a["type"] for a in _limit_multiattack_actions([{"type": t} for t in offered], 2)] == kept
